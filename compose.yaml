@@ -1,0 +1,36 @@
+name: samsung-health
+services:
+  samsung-health:
+    build: .
+    image: j2h4u/samsung-health:local
+    restart: unless-stopped
+    environment:
+      SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+    volumes:
+      - /srv/samsung-health:/data
+    networks:
+      - mcp-private-noauth
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 80), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  samsung-login:
+    profiles: [login]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.login
+    init: true
+    environment:
+      SAMSUNG_ACCOUNT_MASTER_STATE: /data/.config/samsung-account/master.json
+      SAMSUNG_VNC_PASSWORD: ${SAMSUNG_VNC_PASSWORD:-}
+    volumes:
+      - /srv/samsung-health:/data
+    ports:
+      - "127.0.0.1:6080:6080"
+
+networks:
+  mcp-private-noauth:
+    external: true
