@@ -8,6 +8,8 @@ docker compose up -d --build --wait samsung-health
 
 The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`. Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
 
+Both services use the account-verified manifest catalog at `/srv/samsung-health/.local/share/samsung-health-cloud/manifests.json`. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
+
 To start a temporary login session, place a certificate for the LAN IP and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
 
 ```sh

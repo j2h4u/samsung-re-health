@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+      SAMSUNG_HEALTH_CATALOG: /data/.local/share/samsung-health-cloud/manifests.json
     volumes:
       - /srv/samsung-health/.local:/data/.local
     networks:
@@ -24,6 +25,7 @@ services:
     command: ["status"]
     environment:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+      SAMSUNG_HEALTH_CATALOG: /data/.local/share/samsung-health-cloud/manifests.json
     volumes:
       - /srv/samsung-health:/data
 
