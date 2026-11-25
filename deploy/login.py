@@ -6,6 +6,16 @@ from contextlib import ExitStack
 from pathlib import Path
 
 
+def wait_for(path: Path, processes: list[subprocess.Popen], timeout: int) -> None:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if any(process.poll() is not None for process in processes):
+            raise SystemExit("A login service exited. See the container logs.")
+        if time.monotonic() >= deadline:
+            raise SystemExit("Login session timed out.")
+        time.sleep(0.2)
+
+
 def start_login() -> None:
     home = Path.home()
     password = os.environ["SAMSUNG_VNC_PASSWORD"]
@@ -19,22 +29,30 @@ def start_login() -> None:
         stdout=subprocess.DEVNULL,
     )
     password_file.chmod(0o600)
-    subprocess.run(["samsung-re-health", "install-handler"], check=True, stdout=subprocess.DEVNULL)
-    response = json.loads(subprocess.check_output(["samsung-re-health", "auth-start"]))
-    login_url = response["data"]["login_url"]
+    handler = json.loads(subprocess.check_output(["samsung-re-health", "install-handler"]))
+    callback = Path(handler["data"]["redirect_file"])
+    callback.unlink(missing_ok=True)
+    connected = home / "vnc-connected"
+    connected.unlink(missing_ok=True)
     browser = next(Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]).glob("chromium-*/chrome-linux*/chrome"))
+    browser_command = [
+        str(browser),
+        "--no-sandbox",
+        "--no-first-run",
+        "--disable-dev-shm-usage",
+        f"--user-data-dir={home / 'profile'}",
+    ]
 
     commands = [
-        ["x11vnc", "-localhost", "-rfbport", "5900", "-rfbauth", str(password_file), "-forever"],
-        ["websockify", "--web=/usr/share/novnc", "6080", "127.0.0.1:5900"],
         [
-            str(browser),
-            "--no-sandbox",
-            "--no-first-run",
-            "--disable-dev-shm-usage",
-            f"--user-data-dir={home / 'profile'}",
-            login_url,
+            "x11vnc", "-localhost", "-rfbport", "5900", "-rfbauth", str(password_file),
+            "-forever", "-afteraccept", f"touch {connected}",
         ],
+        [
+            "websockify", "--web=/usr/share/novnc", "--ssl-only", "--cert=/tls/cert.pem",
+            "--key=/tls/key.pem", "6080", "127.0.0.1:5900",
+        ],
+        [*browser_command, "about:blank"],
     ]
     with ExitStack() as stack:
         processes = []
@@ -42,9 +60,13 @@ def start_login() -> None:
             process = subprocess.Popen(command)
             stack.callback(process.terminate)
             processes.append(process)
-        while all(process.poll() is None for process in processes):
-            time.sleep(1)
-        raise SystemExit("A login service exited. See the container logs.")
+        wait_for(connected, processes, timeout=1800)
+        response = json.loads(subprocess.check_output(["samsung-re-health", "auth-start"]))
+        login_url = response["data"]["login_url"]
+        if subprocess.run([*browser_command, login_url], timeout=15).returncode:
+            raise SystemExit("Unable to open the Samsung sign-in page.")
+        wait_for(callback, processes, timeout=900)
+        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
 
 
 if __name__ == "__main__":

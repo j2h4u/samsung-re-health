@@ -6,18 +6,17 @@ From the repository root on the `deploy` branch:
 docker compose up -d --build --wait samsung-health
 ```
 
-The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`. Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700.
+The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`. Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
 
-To start a temporary login session, set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
+To start a temporary login session, place a certificate for the LAN IP and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
 
 ```sh
 docker compose --profile login up -d --build --force-recreate samsung-login
 ```
 
-Open `http://127.0.0.1:6080/vnc.html` from the LAN and complete Samsung sign-in in the displayed Chromium window. Confirm the browser's external application dialog if it appears. The pending login expires after 15 minutes.
+Open `https://127.0.0.1:6080/vnc.html` from the LAN. For a self-signed certificate, verify its SHA-256 fingerprint before accepting it. The 15-minute Samsung session begins after the first authenticated VNC connection. Complete Samsung sign-in in the displayed Chromium window and confirm the browser's external application dialog if it appears. The login service completes the callback exchange and exits.
 
 ```sh
-docker compose exec samsung-health samsung-re-health auth-complete
 docker compose --profile login rm -s -f samsung-login
-docker compose exec samsung-health samsung-re-health init
+docker compose --profile sync run --rm samsung-sync init
 ```

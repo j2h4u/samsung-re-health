@@ -7,7 +7,7 @@ services:
     environment:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
     volumes:
-      - /srv/samsung-health:/data
+      - /srv/samsung-health/.local:/data/.local
     networks:
       - mcp-private-noauth
     healthcheck:
@@ -16,6 +16,16 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  samsung-sync:
+    profiles: [sync]
+    image: j2h4u/samsung-health:local
+    entrypoint: ["samsung-re-health"]
+    command: ["status"]
+    environment:
+      SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+    volumes:
+      - /srv/samsung-health:/data
 
   samsung-login:
     profiles: [login]
@@ -27,7 +37,8 @@ services:
       SAMSUNG_ACCOUNT_MASTER_STATE: /data/.config/samsung-account/master.json
       SAMSUNG_VNC_PASSWORD: ${SAMSUNG_VNC_PASSWORD:-}
     volumes:
-      - /srv/samsung-health:/data
+      - /srv/samsung-health/.config/samsung-account:/data/.config/samsung-account
+      - /srv/samsung-health/.novnc-tls:/tls:ro
     ports:
       - "127.0.0.1:6080:6080"
 
