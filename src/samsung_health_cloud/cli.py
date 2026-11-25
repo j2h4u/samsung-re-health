@@ -7,10 +7,9 @@ import shlex
 import shutil
 import subprocess  # nosec B404
 import sys
-import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from importlib.metadata import PackageNotFoundError, version
 from itertools import islice
 from pathlib import Path
@@ -254,17 +253,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sync = subparsers.add_parser("sync", help="Actualiser le cache local en arrière-plan")
-    sync.add_argument(
-        "--days",
-        type=int,
-        default=14,
-        help="Fenêtre récente à actualiser (défaut: 14 jours)",
-    )
-    sync.add_argument(
-        "--all-history",
-        action="store_true",
-        help="Importer tout l’historique des types usuels",
-    )
     sync.add_argument("--all-types", action="store_true", help="Importer les types du catalogue")
     sync.add_argument("--force", action="store_true", help="Ignorer la fraîcheur du cache")
     sync.add_argument("--max-download-mib", type=int, help="Limite des réponses HTTP (Mio)")
@@ -416,8 +404,6 @@ def _validate_cli_args_early(args: argparse.Namespace) -> None:
     if cmd == "sync":
         if getattr(args, "all_types", False) and getattr(args, "manifest_id", None):
             raise UsageError("cannot combine specific manifest_id with all_types")
-        if not getattr(args, "all_history", False) and (args.days < 1 or args.days > 3650):
-            raise UsageError("days must be between 1 and 3650")
     elif cmd == "read":
         if getattr(args, "page_size", 200) < 1 or getattr(args, "page_size", 200) > 1000:
             raise UsageError("page-size must be between 1 and 1000")
@@ -436,6 +422,10 @@ def _validate_cli_args_early(args: argparse.Namespace) -> None:
         if getattr(args, "offset", 0) < 0:
             raise UsageError("offset must be non-negative")
         _time_bounds(args)
+    elif cmd in ("summary", "steps", "sleep", "heart-rate", "weight"):
+        ZoneInfo(args.timezone)
+        if cmd != "weight":
+            _parse_day(getattr(args, "day", None), timezone=args.timezone)
     elif cmd == "analyze":
         query = getattr(args, "query", "").lower().replace("-", "_")
         _validate_analysis_options(args, query)
@@ -518,16 +508,12 @@ def _sync_cache(
     data_client: CloudDataClient,
     cloud_authorization: str,
     manifests: list[ManifestInfo],
-    since_ms: int | None,
-    until_ms: int | None = None,
     force: bool = False,
     max_age_ms: int = 15 * 60 * 1000,
 ) -> dict:
     syncer = CacheSynchronizer(cache, data_client, cloud_authorization=cloud_authorization)
     return syncer.sync(
         manifests,
-        since_ms=since_ms,
-        until_ms=until_ms,
         force=force,
         max_age_ms=max_age_ms,
     )
@@ -933,47 +919,22 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             else:
                 ids = {resolve_manifest(manifests, args.query).manifest_id}
             selected = [item for item in manifests if item.manifest_id in ids]
-            since_ms, until_ms = _analysis_bounds(args)
-            if query in {"sleep", "night", "sleep_analysis"}:
-                since_ms = int(time.time() * 1000) - 3 * 86_400_000
-                until_ms = int(time.time() * 1000)
-            elif (
-                query in {"activity", "distance", "steps", "step_daily_trend"}
-                and args.compare == "previous"
-            ):
-                since_ms = int(time.time() * 1000) - 15 * 86_400_000
             _sync_cache(
                 cache=cache,
                 data_client=data_client,
                 cloud_authorization=state.cloud_token,
                 manifests=selected,
-                since_ms=None if args.all_history else since_ms,
-                until_ms=until_ms,
                 max_age_ms=15 * 60 * 1000,
             )
             return _analysis_report(args, cache, manifests), 0
 
         if args.command == "data":
             manifest = resolve_manifest(manifests, args.query)
-            status = cache.sync_status(manifest.manifest_id)
-            if args.since:
-                since_ms = parse_instant_ms(args.since, timezone=args.timezone)
-            elif status is None:
-                since_ms = None
-            else:
-                since_ms = int(time.time() * 1000) - 30 * 86_400_000
-            until_ms = (
-                parse_until_ms(args.until, timezone=args.timezone)
-                if args.until
-                else int(time.time() * 1000)
-            )
             _sync_cache(
                 cache=cache,
                 data_client=data_client,
                 cloud_authorization=state.cloud_token,
                 manifests=[manifest],
-                since_ms=since_ms,
-                until_ms=until_ms,
             )
             query_since = parse_instant_ms(args.since, timezone=args.timezone) if args.since else 0
             query_until = (
@@ -1003,18 +964,12 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             }, 0
 
         if args.command == "sync":
-            if args.days < 1:
-                raise UsageError("days must be positive")
             selected = _selected_manifests(manifests, all_types=args.all_types)
-            now_ms = int(time.time() * 1000)
-            since_ms = None if args.all_history else now_ms - args.days * 86_400_000
             result = _sync_cache(
                 cache=cache,
                 data_client=data_client,
                 cloud_authorization=state.cloud_token,
                 manifests=selected,
-                since_ms=since_ms,
-                until_ms=now_ms,
                 force=args.force,
                 max_age_ms=0,
             )
@@ -1022,14 +977,6 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             return result, (0 if result["failed_manifests"] == 0 else 6)
 
         if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
-            tz = ZoneInfo(args.timezone)
-            day = (
-                _parse_day(getattr(args, "day", None), timezone=tz)
-                if args.command != "weight"
-                else datetime.now(tz).date()
-            )
-            window_start = datetime.combine(day - timedelta(days=1), datetime.min.time(), tz)
-            window_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), tz)
             selected_ids = {
                 "steps": (STEP_DAILY,),
                 "sleep": (SLEEP,),
@@ -1042,18 +989,11 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
                 for manifest in _selected_manifests(manifests)
                 if manifest.manifest_id in selected_ids
             ]
-            since_ms = (
-                0
-                if args.command == "weight" and cache.total_records(WEIGHT) == 0
-                else int(window_start.timestamp() * 1000)
-            )
             _sync_cache(
                 cache=cache,
                 data_client=data_client,
                 cloud_authorization=state.cloud_token,
                 manifests=selected,
-                since_ms=since_ms,
-                until_ms=int(window_end.timestamp() * 1000),
             )
             return _report_from_cache(
                 args.command,

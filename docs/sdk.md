@@ -44,7 +44,7 @@ from samsung_health_cloud import HealthConfig, SamsungHealthClient
 config = HealthConfig(timezone="UTC")
 with SamsungHealthClient(config=config) as client:
     status = client.status()
-    result = client.sync(days=7)
+    result = client.sync()
     analysis = client.analyze("activity", period="week", compare="previous")
 ```
 
@@ -116,14 +116,12 @@ Reports token presence and expiry metadata without returning secret values.
 ```python
 client.sync(
     manifest_id=None,
-    days=14,  # integer 1..3650
-    all_history=False,
     all_types=False,
     force=False,
 )
 ```
 
-A specific `manifest_id` cannot be combined with `all_types=True`. `all_history=True` cannot be combined with a non-default `days`. With no manifest and no `all_types`, the client synchronizes the core analysis types. The private service may ignore requested time bounds, so use full-history/all-type sync sparingly.
+A specific `manifest_id` cannot be combined with `all_types=True`. With no manifest and no `all_types`, the client synchronizes the core analysis types. The first sync downloads a full snapshot; later syncs apply changes from the saved server checkpoint. Existing records absent from the initial snapshot remain in the mirror; deletions before migration cannot be recovered.
 
 ## Errors
 

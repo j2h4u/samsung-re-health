@@ -138,8 +138,7 @@ def test_docs_explain_sqlite_refresh_and_external_scheduler_boundary() -> None:
     for docs in (readme, cli_docs):
         assert "SQLite" in docs
         assert "no built-in daemon or scheduler" in docs or "does not install a daemon" in docs
-        assert "sync --all-types --days 14" in docs
-        assert "sync --all-types --all-history --force" in docs
+        assert "sync --all-types" in docs
         assert (
             "Deleting an external scheduled task" in docs
             or "Removing an external scheduler" in docs

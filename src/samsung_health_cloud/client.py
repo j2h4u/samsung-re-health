@@ -357,20 +357,11 @@ class SamsungHealthClient(SamsungHealthLocalClient):
         self,
         manifest_id: str | None = None,
         *,
-        days: int = 14,
-        all_history: bool = False,
         all_types: bool = False,
         force: bool = False,
     ) -> dict[str, object]:
         if manifest_id and all_types:
             raise UsageError("cannot combine specific manifest_id with all_types=True")
-        if all_history:
-            if days != 14:
-                raise UsageError("cannot combine explicit days with all_history=True")
-        else:
-            if not isinstance(days, int) or isinstance(days, bool) or days < 1 or days > 3650:
-                raise UsageError("days must be an integer between 1 and 3650")
-
         state = self._service.initialize()
         manifests = self._catalog_store.load()
         if not manifests:
@@ -395,12 +386,7 @@ class SamsungHealthClient(SamsungHealthLocalClient):
 
         data_client = CloudDataClient(self._http_client, profile=self.config.device_profile)
         syncer = CacheSynchronizer(self._cache, data_client, cloud_authorization=state.cloud_token)
-        now_ms = int(time.time() * 1000)
-        since_ms = 0 if all_history else max(0, now_ms - days * 86_400_000)
-
         return syncer.sync(
             target_manifests,
-            since_ms=since_ms,
-            until_ms=None,
             force=force,
         )

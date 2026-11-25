@@ -56,7 +56,7 @@ def test_cli_exposes_complete_read_only_commands():
     sleep = parser.parse_args(["sleep", "2026-08-28"])
     heart_rate = parser.parse_args(["heart-rate", "2026-08-28"])
     weight = parser.parse_args(["weight"])
-    sync = parser.parse_args(["sync", "--days", "30", "--force"])
+    sync = parser.parse_args(["sync", "--force"])
     cache_status = parser.parse_args(["cache-status"])
     types = parser.parse_args(["types", "sleep"])
     data = parser.parse_args(
@@ -95,7 +95,7 @@ def test_cli_exposes_complete_read_only_commands():
     assert sleep.command == "sleep"
     assert heart_rate.command == "heart-rate"
     assert weight.command == "weight"
-    assert sync.days == 30 and sync.force is True
+    assert sync.force is True
     assert cache_status.command == "cache-status"
     assert types.filter == "sleep"
     assert data.query == "exercise" and data.limit == 50 and data.offset == 100
@@ -255,8 +255,14 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
                     "expiresAt": 9_999_999_999,
                 },
             )
+        if "/events" in url:
+            return httpx.Response(
+                200, json={"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False}
+            )
         if "documents" in url or "data" in url:
-            return httpx.Response(200, json={"documents": [], "nextPageToken": None})
+            return httpx.Response(
+                200, json={"documents": [], "pagingStartedAt": 100, "hasNext": False}
+            )
         return httpx.Response(200, json={})
 
     monkeypatch.setattr(
@@ -281,8 +287,6 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
             "--cache",
             str(cache_path),
             "sync",
-            "--days",
-            "7",
         ]
     )
     assert res_sync == 0

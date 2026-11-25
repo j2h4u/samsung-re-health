@@ -24,7 +24,6 @@ __all__ = [
 ]
 
 MAX_RECORD_LIMIT = 50
-MAX_SYNC_DAYS = 90
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
 
 
@@ -239,12 +238,6 @@ class SamsungHealthMcpServer:
                             "type": "string",
                             "description": "Specific manifest to synchronize (or omitted for core types)",
                         },
-                        "days": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_SYNC_DAYS,
-                            "description": f"Days of recent history to sync (1-{MAX_SYNC_DAYS}, default: 14)",
-                        },
                         "force": {
                             "type": "boolean",
                             "description": "Force sync ignoring cache freshness",
@@ -369,7 +362,6 @@ class SamsungHealthMcpServer:
     def _tool_sync(
         self,
         manifest_id: str | None = None,
-        days: int = 14,
         force: bool = False,
         **_kwargs: Any,
     ) -> Any:
@@ -377,12 +369,9 @@ class SamsungHealthMcpServer:
             len(manifest_id) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
         ):
             raise UsageError("invalid manifest_id parameter")
-        clamped_days = days
         with SamsungHealthClient(config=self.config) as client:
             return client.sync(
                 manifest_id=manifest_id,
-                days=clamped_days,
-                all_history=False,
                 force=force,
             )
 

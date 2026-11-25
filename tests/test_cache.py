@@ -73,4 +73,5 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
         schema = " ".join(
             row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
         )
-    assert "token" not in schema.lower()
+    assert "authorization" not in schema.lower()
+    assert "cloud_token" not in schema.lower()

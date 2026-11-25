@@ -32,13 +32,19 @@ def test_bundled_catalog_sync_uses_supported_schema(
     assert target is not None
 
     def handler(request):
+        if request.url.path.endswith("/events"):
+            return httpx.Response(
+                200, json={"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False}
+            )
         status = 200 if int(request.url.params["schemaRevision"]) == new_revision else 400
-        return httpx.Response(status, json={"documents": []})
+        return httpx.Response(
+            status, json={"documents": [], "pagingStartedAt": 100, "hasNext": False}
+        )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         cache = HealthCache(tmp_path / "synthetic.sqlite3")
         syncer = CacheSynchronizer(cache, CloudDataClient(http), cloud_authorization="synthetic")
-        result = syncer.sync([target], since_ms=0, until_ms=None, force=True)
+        result = syncer.sync([target], force=True)
     assert result["failed_manifests"] == 0
     assert result["synced_manifests"] == 1
 

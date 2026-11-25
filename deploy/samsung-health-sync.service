@@ -4,5 +4,5 @@ Description=Synchronize Samsung Health into the local MCP mirror
 [Service]
 Type=oneshot
 WorkingDirectory=%h/repos/j2h4u/samsung-re-health
-ExecStart=/usr/bin/docker compose --profile sync run --rm --no-deps -T --name samsung-health-auto-sync samsung-sync sync --days 1 --all-types --max-download-mib 512
+ExecStart=/usr/bin/docker compose --profile sync run --rm --no-deps -T --name samsung-health-auto-sync samsung-sync sync --all-types --max-download-mib 512
 TimeoutStartSec=20min

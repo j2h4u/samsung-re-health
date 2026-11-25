@@ -103,7 +103,7 @@ class CloudDataClient:
                 request=response.request,
             )
 
-    def list_documents(
+    def _list_data(
         self,
         *,
         manifest_id: str,
@@ -114,6 +114,7 @@ class CloudDataClient:
         e2ee_state: str = "disabled",
         start_time: int | None = None,
         end_time: int | None = None,
+        checkpoint: int | None = None,
     ) -> dict[str, Any]:
         if not _MANIFEST_PATTERN.fullmatch(manifest_id):
             raise ValueError("invalid Samsung Health manifest id")
@@ -138,7 +139,12 @@ class CloudDataClient:
         if end_time is not None:
             params["end_time"] = str(end_time)
 
-        target_url = f"{self.base_url}/data/v3/{manifest_id}/documents"
+        if checkpoint is not None:
+            if not isinstance(checkpoint, int) or isinstance(checkpoint, bool) or checkpoint < 0:
+                raise ValueError("checkpoint must be a non-negative integer")
+            params = {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
+        endpoint = "events" if checkpoint is not None else "documents"
+        target_url = f"{self.base_url}/data/v3/{manifest_id}/{endpoint}"
         _validate_endpoint_url(target_url)
 
         response = safe_http_call(
@@ -160,7 +166,7 @@ class CloudDataClient:
         _validate_response_url(
             response,
             expected_host=expected_host,
-            expected_path=f"/data/v3/{manifest_id}/documents",
+            expected_path=f"/data/v3/{manifest_id}/{endpoint}",
             operation="document GET",
             expected_query=str(httpx.QueryParams(params)),
         )
@@ -175,6 +181,46 @@ class CloudDataClient:
         if not isinstance(payload, dict):
             raise SamsungHealthCloudError("document GET returned an invalid payload")
         return payload
+
+    def list_documents(
+        self,
+        *,
+        manifest_id: str,
+        schema_revision: int,
+        cloud_authorization: str,
+        limit: int = 1,
+        page_token: str | None = None,
+        e2ee_state: str = "disabled",
+        start_time: int | None = None,
+        end_time: int | None = None,
+    ) -> dict[str, Any]:
+        return self._list_data(
+            manifest_id=manifest_id,
+            schema_revision=schema_revision,
+            cloud_authorization=cloud_authorization,
+            limit=limit,
+            page_token=page_token,
+            e2ee_state=e2ee_state,
+            start_time=start_time,
+            end_time=end_time,
+        )
+
+    def list_events(
+        self,
+        *,
+        manifest_id: str,
+        schema_revision: int,
+        cloud_authorization: str,
+        checkpoint: int,
+        limit: int = 1000,
+    ) -> dict[str, Any]:
+        return self._list_data(
+            manifest_id=manifest_id,
+            schema_revision=schema_revision,
+            cloud_authorization=cloud_authorization,
+            checkpoint=checkpoint,
+            limit=limit,
+        )
 
     def iter_pages(
         self,

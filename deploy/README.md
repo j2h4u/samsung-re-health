@@ -10,9 +10,9 @@ The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noaut
 
 Both services use the account-verified manifest catalog at `/srv/samsung-health/.local/share/samsung-health-cloud/manifests.json`. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
-The user timer runs the sync container daily at 03:20 Asia/Almaty. Install the supplied service and timer under `~/.config/systemd/user/`, reload the user manager, and enable `samsung-health-sync.timer`. Start `samsung-health-sync.service` for an immediate run and use `journalctl --user -u samsung-health-sync.service` to inspect the outcome.
+The user timer runs the sync container daily at 03:20 Asia/Almaty. Install the supplied service and timer under `~/.config/systemd/user/` and reload the user manager. Start `samsung-health-sync.service` for the first run and inspect the outcome with `journalctl --user -u samsung-health-sync.service`. Check that a second run fetches only changes before enabling `samsung-health-sync.timer`.
 
-The sync requests a one-day window. Samsung can return older documents, so each run has a 512 MiB budget for response bodies as transferred. Reaching the budget exits with a partial failure and leaves existing history in SQLite. The counters distinguish downloaded documents, changed rows, and downloaded bytes.
+The first sync of each data type downloads a snapshot and records Samsung's checkpoint. An existing mirror goes through this step once because the previous sync did not store cloud checkpoints. Later runs fetch updates and deletions since the last saved checkpoint. Each run has a 512 MiB budget for transferred response bodies. If a run reaches the budget, a later run can continue from the last committed checkpoint.
 
 To start a temporary login session, place a certificate for the LAN IP and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
 

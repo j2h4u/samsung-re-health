@@ -48,6 +48,13 @@ class HealthCache:
                     ON documents(manifest_id, end_time, start_time);
                 CREATE INDEX IF NOT EXISTS documents_update
                     ON documents(manifest_id, update_time);
+                CREATE TABLE IF NOT EXISTS sync_checkpoints (
+                    manifest_id TEXT PRIMARY KEY, checkpoint INTEGER NOT NULL, schema_revision INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sync_snapshots (
+                    manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL,
+                    page_token TEXT NOT NULL, started INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sync_state (
                     manifest_id TEXT PRIMARY KEY,
                     schema_revision INTEGER NOT NULL,
@@ -91,23 +98,13 @@ class HealthCache:
         data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         return cls._document_id(envelope, data_json)
 
-    def prune_manifest_except(self, manifest_id: str, keep_ids: Iterable[str]) -> int:
-        with self._connect() as db:
-            db.execute(
-                "CREATE TEMP TABLE IF NOT EXISTS sync_keep_ids(document_id TEXT PRIMARY KEY)"
-            )
-            db.execute("DELETE FROM sync_keep_ids")
-            db.executemany(
-                "INSERT OR IGNORE INTO sync_keep_ids(document_id) VALUES (?)",
-                ((item,) for item in keep_ids),
-            )
-            cursor = db.execute(
-                "DELETE FROM documents WHERE manifest_id = ? AND document_id NOT IN (SELECT document_id FROM sync_keep_ids)",
-                (manifest_id,),
-            )
-            return cursor.rowcount
-
     def upsert_documents(self, manifest_id: str, envelopes: Iterable[dict]) -> int:
+        with self._connect() as db:
+            return self._upsert_documents(db, manifest_id, envelopes)
+
+    def _upsert_documents(
+        self, db: sqlite3.Connection, manifest_id: str, envelopes: Iterable[dict]
+    ) -> int:
         rows = []
         for envelope in envelopes:
             data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
@@ -140,9 +137,9 @@ class HealthCache:
             )
         if not rows:
             return 0
-        with self._connect() as db:
-            db.executemany(
-                """
+        before = db.total_changes
+        db.executemany(
+            """
                 INSERT INTO documents (
                     manifest_id, document_id, start_time, end_time, create_time,
                     update_time, data_json, envelope_json, need_to_decrypt,
@@ -160,9 +157,72 @@ class HealthCache:
                     has_download_urls=excluded.has_download_urls
                 WHERE documents.envelope_json IS NOT excluded.envelope_json
                 """,
-                rows,
+            rows,
+        )
+        return db.total_changes - before
+
+    def checkpoint(self, manifest_id: str, schema_revision: int | None = None) -> int | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT checkpoint, schema_revision FROM sync_checkpoints WHERE manifest_id = ?",
+                (manifest_id,),
+            ).fetchone()
+            return (
+                row[0] if row and (schema_revision is None or row[1] == schema_revision) else None
             )
-            return db.total_changes
+
+    def snapshot_progress(self, manifest_id: str, schema_revision: int) -> tuple[str, int] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT page_token, started FROM sync_snapshots WHERE manifest_id = ? AND schema_revision = ?",
+                (manifest_id, schema_revision),
+            ).fetchone()
+            return (row[0], row[1]) if row else None
+
+    def snapshot_page(
+        self,
+        manifest_id: str,
+        schema_revision: int,
+        documents: list[dict],
+        started: int,
+        next_token: str | None,
+    ) -> int:
+        with self._connect() as db:
+            written = self._upsert_documents(db, manifest_id, documents)
+            if next_token:
+                db.execute(
+                    "INSERT OR REPLACE INTO sync_snapshots VALUES (?, ?, ?, ?)",
+                    (manifest_id, schema_revision, next_token, started),
+                )
+            else:
+                db.execute(
+                    "INSERT OR REPLACE INTO sync_checkpoints VALUES (?, ?, ?)",
+                    (manifest_id, started, schema_revision),
+                )
+                db.execute("DELETE FROM sync_snapshots WHERE manifest_id = ?", (manifest_id,))
+            return written
+
+    def apply_events(
+        self,
+        manifest_id: str,
+        documents: list[dict],
+        deleted_ids: list[str],
+        checkpoint: int,
+        schema_revision: int,
+    ) -> tuple[int, int]:
+        with self._connect() as db:
+            written = self._upsert_documents(db, manifest_id, documents)
+            deleted = 0
+            for document_id in deleted_ids:
+                deleted += db.execute(
+                    "DELETE FROM documents WHERE manifest_id = ? AND document_id = ?",
+                    (manifest_id, document_id),
+                ).rowcount
+            db.execute(
+                "INSERT OR REPLACE INTO sync_checkpoints VALUES (?, ?, ?)",
+                (manifest_id, checkpoint, schema_revision),
+            )
+            return written, deleted
 
     def records(self, manifest_id: str, *, since_ms: int, until_ms: int) -> list[dict]:
         with self._connect() as db:

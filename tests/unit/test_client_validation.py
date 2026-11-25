@@ -33,17 +33,6 @@ def test_sync_argument_validation(tmp_path: Path):
     with pytest.raises(UsageError, match="all_types"):
         client.sync(manifest_id="sleep", all_types=True)
 
-    # days out of bounds
-    with pytest.raises(UsageError, match="days"):
-        client.sync(days=0)
-
-    with pytest.raises(UsageError, match="days"):
-        client.sync(days=4000)
-
-    # all_history combined with explicit days
-    with pytest.raises(UsageError, match="all_history"):
-        client.sync(all_history=True, days=30)
-
 
 def test_analyze_argument_validation(tmp_path: Path):
     client = SamsungHealthLocalClient(HealthConfig(cache_path=tmp_path / "cache.sqlite3"))

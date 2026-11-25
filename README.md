@@ -134,8 +134,8 @@ Commands return versioned JSON envelopes by default.
 # Check local files, catalog and free space
 samsung-re-health doctor
 
-# Download the most recent 14 days into the local mirror
-samsung-re-health sync --days 14
+# Refresh the local mirror
+samsung-re-health sync
 
 # Query common daily views
 samsung-re-health summary 2026-08-30
@@ -168,13 +168,10 @@ If you want a broadly populated mirror for reliable offline queries, schedule th
 
 ```bash
 # Low-frequency incremental refresh of all known types
-samsung-re-health sync --all-types --days 14
-
-# Optional, less frequent full-history reconciliation
-samsung-re-health sync --all-types --all-history --force
+samsung-re-health sync --all-types
 ```
 
-The first command is suitable for a daily user-managed task. The full-history form is optional and should run much less often, such as weekly, because it can be expensive and the private service may ignore requested time bounds. Run only one synchronization at a time. Removing an external scheduler does not remove the SQLite mirror or disable on-demand synchronization; it only allows unqueried data in the mirror to become stale.
+A first sync for each type downloads a full snapshot. Later syncs download changes from the saved server checkpoint. Records absent from a migration snapshot are retained. Deletions before migration cannot be recovered from the change stream. Removing an external scheduler leaves the SQLite mirror and on-demand synchronization available.
 
 See [docs/cli.md](docs/cli.md) for every command, selector, output format and exit code.
 
@@ -192,7 +189,7 @@ with SamsungHealthLocalClient(config=config) as local:
 
 # Online synchronization followed by the same local views
 with SamsungHealthClient(config=config) as client:
-    result = client.sync(days=7)
+    result = client.sync()
     print(result)
 ```
 

@@ -167,3 +167,29 @@ def test_list_documents_rejects_redirects_and_prevents_request_replay():
         )
 
     assert requested_hosts == ["api.samsungcloud.com"]
+
+
+def test_list_events_uses_get_and_rejects_redirect_without_replaying_credentials():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.method == "GET"
+        assert request.url.path == "/data/v3/com.samsung.health.sleep/events"
+        assert dict(request.url.params) == {"limit": "25", "lastCheckPoint": "123"}
+        assert request.headers["authorization"] == "Bearer synthetic"
+        return httpx.Response(302, headers={"Location": "https://evil.attacker.com/data"})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client,
+        pytest.raises(SamsungHealthCloudError, match="redirect not allowed"),
+    ):
+        CloudDataClient(client).list_events(
+            manifest_id="com.samsung.health.sleep",
+            schema_revision=18,
+            cloud_authorization="Bearer synthetic",
+            checkpoint=123,
+            limit=25,
+        )
+    assert len(requests) == 1
+    assert requests[0].url.host == "api.samsungcloud.com"

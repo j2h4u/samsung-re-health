@@ -1,124 +1,130 @@
-from __future__ import annotations
-
 from pathlib import Path
 
-from samsung_health_cloud.auth import SamsungHealthCloudError
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.catalog import ManifestInfo
 from samsung_health_cloud.sync import CacheSynchronizer
+
+MANIFEST = ManifestInfo("com.samsung.health.step_count", schema_revision=5, manifest_version=4)
+
+
+def document(doc_id, count=1):
+    return {"data": {"datauuid": doc_id, "start_time": 1000, "count": count}}
 
 
 class FakeDataClient:
     def __init__(self):
         self.calls = []
+        self.pages = []
 
-    def iter_documents(self, **kwargs):
+    def list_documents(self, **kwargs):
         self.calls.append(kwargs)
-        yield {
-            "data": {
-                "datauuid": "one",
-                "start_time": 1000,
-                "update_time": 2000,
-                "count": 42,
-            },
-            "files": [],
-            "downloadUrls": [],
-            "needToDecrypt": False,
-        }
+        return self.pages.pop(0)
+
+    def list_events(self, **kwargs):
+        return self.list_documents(**kwargs)
 
 
-def test_sync_fetches_requested_range_and_populates_cache(tmp_path: Path):
+def test_snapshot_events_resume_and_keep_legacy_records(tmp_path: Path):
     cache = HealthCache(tmp_path / "health.sqlite3")
+    cache.upsert_documents(MANIFEST.manifest_id, [document("legacy"), document("gone")])
     client = FakeDataClient()
-    manifest = ManifestInfo(
-        "com.samsung.health.step_count",
-        schema_revision=5,
-        manifest_version=4,
-        push_id="push",
-    )
-    synchronizer = CacheSynchronizer(
-        cache, client, cloud_authorization="redacted", now_ms=lambda: 10_000
-    )
-
-    result = synchronizer.sync([manifest], since_ms=500, until_ms=3000)
-
+    client.pages = [
+        {"documents": [document("one")], "pagingStartedAt": 100, "hasNext": False},
+        {
+            "updated": [{"id": "one", "document": document("one", 2)}],
+            "deleted": [{"id": "gone", "serverPublishedAt": 101, "documentDeletedAt": 101}],
+            "checkPoint": 101,
+            "hasNext": True,
+        },
+        {"updated": [], "deleted": [], "checkPoint": 101, "hasNext": False},
+    ]
+    sync = CacheSynchronizer(cache, client, cloud_authorization="test", now_ms=lambda: 10000)
+    result = sync.sync([MANIFEST], force=True)
     assert result["synced_manifests"] == 1
-    assert result["fetched_records"] == 1
-    assert result["written_records"] == 1
-    assert cache.total_records() == 1
-    assert client.calls[0]["start_time"] == 500
-    assert client.calls[0]["end_time"] == 3000
+    assert result["bootstrapped_manifests"] == 1
+    assert result["event_pages"] == 2
+    assert cache.checkpoint(MANIFEST.manifest_id) == 101
+    assert {
+        r["datauuid"] for r in cache.records(MANIFEST.manifest_id, since_ms=0, until_ms=3000)
+    } == {"one", "legacy"}
+    assert client.calls[0].get("start_time") is None
+    client.pages = [{"updated": [], "deleted": [], "checkPoint": 101, "hasNext": False}]
+    result = sync.sync([MANIFEST], force=True)
+    assert result["bootstrapped_manifests"] == 0
+    assert client.calls[-1]["checkpoint"] == 101
 
-    repeated = synchronizer.sync([manifest], since_ms=500, until_ms=3000, force=True)
 
-    assert repeated["fetched_records"] == 1
-    assert repeated["written_records"] == 0
+def test_bad_event_page_does_not_advance_checkpoint_or_apply_updates(tmp_path: Path):
+    cache = HealthCache(tmp_path / "health.sqlite3")
+    cache.snapshot_page(MANIFEST.manifest_id, MANIFEST.schema_revision, [], 100, None)
+    client = FakeDataClient()
+    client.pages = [
+        {
+            "updated": [{"id": "one", "document": document("one")}],
+            "deleted": [{"id": "bad"}],
+            "checkPoint": 101,
+            "hasNext": False,
+        }
+    ]
+    sync = CacheSynchronizer(cache, client, cloud_authorization="test")
+    result = sync.sync([MANIFEST], force=True)
+    assert result["failed_manifests"] == 1
+    assert cache.checkpoint(MANIFEST.manifest_id) == 100
+    assert cache.total_records() == 0
 
 
-def test_fresh_sync_is_skipped_unless_forced(tmp_path: Path):
+def test_snapshot_failure_does_not_establish_checkpoint(tmp_path: Path):
     cache = HealthCache(tmp_path / "health.sqlite3")
     client = FakeDataClient()
-    manifest = ManifestInfo(
-        "com.samsung.health.step_count",
-        schema_revision=5,
-        manifest_version=4,
-        push_id="push",
-    )
-    cache.mark_synced(manifest.manifest_id, schema_revision=5, synced_at=9_500, record_count=1)
-    synchronizer = CacheSynchronizer(
-        cache, client, cloud_authorization="redacted", now_ms=lambda: 10_000
-    )
-
-    result = synchronizer.sync([manifest], since_ms=0, until_ms=3000, max_age_ms=1000)
-
-    assert result["skipped_fresh"] == 1
-    assert client.calls == []
+    client.pages = [{"documents": [], "pagingStartedAt": 100, "hasNext": True}]
+    sync = CacheSynchronizer(cache, client, cloud_authorization="test")
+    result = sync.sync([MANIFEST], force=True)
+    assert result["failed_manifests"] == 1
+    assert cache.checkpoint(MANIFEST.manifest_id) is None
 
 
-def test_legacy_404_manifest_is_reported_unavailable_not_as_sync_failure(
-    tmp_path: Path,
-):
-    class MissingDataClient:
-        def iter_documents(self, **kwargs):
-            raise SamsungHealthCloudError("document GET failed with HTTP 404")
-            yield
-
+def test_snapshot_resumes_after_page_failure(tmp_path: Path):
     cache = HealthCache(tmp_path / "health.sqlite3")
-    manifest = ManifestInfo("com.samsung.shealth.sleep", schema_revision=13, manifest_version=11)
-    synchronizer = CacheSynchronizer(
-        cache,
-        MissingDataClient(),
-        cloud_authorization="redacted",
-        now_ms=lambda: 10_000,
-    )
-
-    result = synchronizer.sync([manifest], since_ms=None, until_ms=3000)
-
-    assert result["failed_manifests"] == 0
-    assert result["unavailable_manifests"] == 1
-    assert cache.sync_status(manifest.manifest_id)["error"] == "unavailable: HTTP 404"
-
-
-def test_full_history_sync_prunes_documents_no_longer_present_upstream(tmp_path: Path):
-    cache = HealthCache(tmp_path / "health.sqlite3")
-    manifest = ManifestInfo("com.samsung.health.step_count", schema_revision=5, manifest_version=4)
-    cache.upsert_documents(
-        manifest.manifest_id,
-        [
-            {
-                "data": {"datauuid": "stale", "start_time": 1},
-                "files": [],
-                "downloadUrls": [],
-                "needToDecrypt": False,
-            }
-        ],
-    )
     client = FakeDataClient()
-    synchronizer = CacheSynchronizer(
-        cache, client, cloud_authorization="redacted", now_ms=lambda: 10_000
+    sync = CacheSynchronizer(cache, client, cloud_authorization="test")
+    client.pages = [
+        {
+            "documents": [document("one")],
+            "pagingStartedAt": 100,
+            "hasNext": True,
+            "nextPageToken": "next",
+        },
+        {"documents": [], "pagingStartedAt": 100, "hasNext": True},
+    ]
+    assert sync.sync([MANIFEST], force=True)["failed_manifests"] == 1
+    assert cache.checkpoint(MANIFEST.manifest_id) is None
+    client.pages = [
+        {"documents": [document("two")], "pagingStartedAt": 100, "hasNext": False},
+        {"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False},
+    ]
+    assert sync.sync([MANIFEST], force=True)["synced_manifests"] == 1
+    assert client.calls[-2]["page_token"] == "next"
+    assert cache.total_records() == 2
+
+
+def test_event_changes_and_checkpoint_roll_back_together(tmp_path: Path):
+    import sqlite3
+
+    import pytest
+
+    cache = HealthCache(tmp_path / "health.sqlite3")
+    cache.snapshot_page(
+        MANIFEST.manifest_id, MANIFEST.schema_revision, [document("old")], 100, None
     )
-
-    synchronizer.sync([manifest], since_ms=None, until_ms=3000, force=True)
-
-    rows = cache.records(manifest.manifest_id, since_ms=0, until_ms=3000)
-    assert [row["datauuid"] for row in rows] == ["one"]
+    with sqlite3.connect(cache.path) as db:
+        db.execute(
+            "CREATE TRIGGER reject_checkpoint BEFORE INSERT ON sync_checkpoints BEGIN SELECT RAISE(ABORT, 'test'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        cache.apply_events(
+            MANIFEST.manifest_id, [document("new")], ["old"], 101, MANIFEST.schema_revision
+        )
+    assert cache.checkpoint(MANIFEST.manifest_id) == 100
+    assert [
+        r["datauuid"] for r in cache.records(MANIFEST.manifest_id, since_ms=0, until_ms=3000)
+    ] == ["old"]

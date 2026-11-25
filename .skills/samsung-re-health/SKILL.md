@@ -60,7 +60,7 @@ Add the global `--timezone <IANA zone>` before the subcommand when civil dates m
 | Daily consolidated view | `summary [YYYY-MM-DD]` | Yes unless `--no-sync` |
 | Coverage and fields | `inventory [QUERY]`, `schema [QUERY]` | No |
 | Bounded local records | `data QUERY --limit N --no-sync` | No |
-| Explicit refresh | `sync [--days N|--all-history] [--all-types]` | Cloud GET + local writes |
+| Explicit refresh | `sync [--all-types]` | Cloud GET + local writes |
 
 Selectors:
 
