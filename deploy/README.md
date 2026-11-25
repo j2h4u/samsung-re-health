@@ -16,6 +16,8 @@ docker compose --profile login up -d --build --force-recreate samsung-login
 
 Open `https://127.0.0.1:6080/vnc.html` from the LAN. For a self-signed certificate, verify its SHA-256 fingerprint before accepting it. The 15-minute Samsung session begins after the first authenticated VNC connection. Complete Samsung sign-in in the displayed Chromium window and confirm the browser's external application dialog if it appears. The login service completes the callback exchange and exits.
 
+A local validation failure leaves the callback available in the private account directory. Retry within the same session with `docker compose --profile sync run --rm samsung-sync auth-complete`. A callback is consumed before the request to Samsung and cannot be replayed by the CLI after that point.
+
 ```sh
 docker compose --profile login rm -s -f samsung-login
 docker compose --profile sync run --rm samsung-sync init

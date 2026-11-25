@@ -1,16 +1,24 @@
 from __future__ import annotations
 
+import re
 import secrets
 import time
 import urllib.parse
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .account_paths import resolve_account_master_path, resolve_pending_path
-from .account_storage import read_json, secure_unlink, verify_no_symlink_components, write_json
+from .account_storage import (
+    locked_text,
+    read_json,
+    secure_unlink,
+    verify_no_symlink_components,
+    write_json,
+)
 from .capture_redirect import is_expected_redirect_uri
 from .constants import AUTH_CLIENT_ID, ENTRY_POINT_URL, REDIRECT_URI
 from .credentials import (
@@ -71,6 +79,8 @@ def _validate_sign_in_uri(value: Any) -> str:
 
 
 def _trusted_auth_server_url(value: str) -> str:
+    if re.fullmatch(r"(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+", value):
+        value = f"https://{value}"
     try:
         parsed = urllib.parse.urlsplit(value)
         port = parsed.port
@@ -191,6 +201,18 @@ class AccountBootstrap:
         return f"{sign_in}?locale={urllib.parse.quote(locale, safe='')}&svcParam={encrypted}&mode=C"
 
     def complete(self, redirect_uri: str) -> dict[str, bool | int]:
+        return self._complete(redirect_uri, consume=None)
+
+    def complete_from_file(self, path: Path) -> dict[str, bool | int]:
+        path = verify_no_symlink_components(path)
+        if path in (self.pending_path, self.master_path):
+            raise AuthenticationError("Samsung callback requires its own file")
+        with locked_text(path) as (redirect_uri, consume):
+            return self._complete(redirect_uri, consume=consume)
+
+    def _complete(
+        self, redirect_uri: str, *, consume: Callable[[], None] | None
+    ) -> dict[str, bool | int]:
         pending = read_json(self.pending_path)
         state = ""
         verifier = ""
@@ -209,6 +231,8 @@ class AccountBootstrap:
             age = float("inf")
         if age < -60 or age > _PENDING_MAX_AGE_SECONDS:
             secure_unlink(self.pending_path)
+            if consume is not None:
+                consume()
             raise AuthenticationError("Pending Samsung authentication has expired")
         if not is_expected_redirect_uri(redirect_uri):
             raise AuthenticationError(
@@ -237,6 +261,13 @@ class AccountBootstrap:
             raise AuthenticationError("Unable to decrypt Samsung redirect") from exc
         auth_server = _trusted_auth_server_url(auth_server)
         authenticate_url = f"{auth_server}/auth/oauth2/authenticate"
+        created = None
+        if self.master_path.exists():
+            current = read_json(self.master_path)
+            _validate_master_state_v1(current)
+            created = float(current["created_at"])
+        if consume is not None:
+            consume()
         try:
             response = self.client.post(
                 authenticate_url,
@@ -266,16 +297,11 @@ class AccountBootstrap:
             raise AuthenticationError("Samsung response omitted master user token or user id")
 
         now = time.time()
-        created = now
-        if self.master_path.exists():
-            current = read_json(self.master_path)
-            _validate_master_state_v1(current)
-            created = float(current["created_at"])
         master_state = {
             "schema": _MASTER_SCHEMA,
             "schema_version": 1,
             "generation": str(uuid.uuid4()),
-            "created_at": created,
+            "created_at": created if created is not None else now,
             "updated_at": now,
             "account": {"login_id": login_id, "user_id": user_id},
             "installation": {"physical_address": device_id},

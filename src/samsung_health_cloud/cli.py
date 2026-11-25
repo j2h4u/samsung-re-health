@@ -22,7 +22,6 @@ import platformdirs
 
 from .account_auth import AccountBootstrap
 from .account_paths import resolve_redirect_path
-from .account_storage import consume_text
 from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT, HealthAnalytics
 from .auth import HealthAuth, SamsungHealthCloudError
@@ -800,8 +799,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             account = AccountBootstrap(master_path=args.master_state, client=client)
             if args.command == "auth-start":
                 return {"login_url": account.start(args.country, args.locale)}, 0
-            redirect = consume_text(resolve_redirect_path(args.master_state))
-            return account.complete(redirect), 0
+            return account.complete_from_file(resolve_redirect_path(args.master_state)), 0
 
     store = StateStore(args.state)
     if args.command == "status":

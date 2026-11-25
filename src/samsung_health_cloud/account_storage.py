@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -75,16 +77,20 @@ def read_json(path: str | Path) -> dict[str, Any]:
     return value
 
 
-def consume_text(path: str | Path) -> str:
+@contextmanager
+def locked_text(path: str | Path) -> Iterator[tuple[str, Callable[[], None]]]:
     target = verify_no_symlink_components(path)
     lock_path = target.with_name(f"{target.name}.lock")
     with SidecarLock(lock_path, exclusive=True):
         content = secure_read_file(target, require_private=True)
-        try:
-            target.unlink()
-        except OSError as exc:
-            raise SamsungHealthCloudError(f"unable to consume {target.name}") from exc
-    return content.strip()
+
+        def consume() -> None:
+            try:
+                target.unlink()
+            except OSError as exc:
+                raise SamsungHealthCloudError(f"unable to consume {target.name}") from exc
+
+        yield content.strip(), consume
 
 
 def secure_unlink(path: str | Path) -> None:

@@ -68,7 +68,7 @@ samsung-re-health auth-complete
 samsung-re-health account-status
 ```
 
-`auth-start` performs a no-redirect entry-point request, creates a PKCE verifier and encrypted `svcParam`, and writes private `pending.json`. The browser callback must exactly match the configured `REDIRECT_URI`. `auth-complete` securely consumes the captured `redirect.uri`, rejects pending flows older than 15 minutes, decrypts the callback, performs the no-redirect master authentication exchange, validates the final Samsung URL, and atomically writes `master-state-v1`.
+`auth-start` performs a no-redirect entry-point request, creates a PKCE verifier and encrypted `svcParam`, and writes private `pending.json`. The browser callback must exactly match the configured `REDIRECT_URI`. `auth-complete` rejects pending flows older than 15 minutes, decrypts the callback, and validates the Samsung authority. A local validation error preserves the callback for retry within the same session. The CLI consumes it before the no-redirect HTTPS exchange that writes `master-state-v1`.
 
 The transient files live beside the master state under `samsung-account/`:
 

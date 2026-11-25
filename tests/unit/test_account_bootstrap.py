@@ -15,7 +15,12 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from samsung_health_cloud import cli
-from samsung_health_cloud.account_auth import AccountBootstrap, _validate_response_url
+from samsung_health_cloud.account_auth import (
+    AccountBootstrap,
+    _trusted_auth_server_url,
+    _validate_response_url,
+)
+from samsung_health_cloud.account_storage import write_json, write_text
 from samsung_health_cloud.capture_redirect import is_expected_redirect_uri
 from samsung_health_cloud.capture_redirect import main as capture_main
 from samsung_health_cloud.constants import ENTRY_POINT_URL, REDIRECT_URI
@@ -137,9 +142,11 @@ def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
     )
     pending.chmod(0o600)
     monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
+    callback = master.parent / "redirect.uri"
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert not callback.exists()
         seen.append(request)
         return httpx.Response(
             200,
@@ -150,7 +157,16 @@ def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
     auth = AccountBootstrap(
         master_path=master, client=httpx.Client(transport=httpx.MockTransport(handler))
     )
-    status = auth.complete(_redirect("pending-state-001"))
+    untrusted = _redirect("pending-state-001", auth_server="http://synthetic.samsungosp.com")
+    write_text(callback, untrusted)
+    with pytest.raises(AuthenticationError, match="untrusted authentication server"):
+        auth.complete_from_file(callback)
+    assert callback.read_text(encoding="utf-8") == untrusted
+    assert pending.exists()
+    assert not seen
+
+    write_text(callback, _redirect("pending-state-001", auth_server="synthetic.samsungosp.com"))
+    status = auth.complete_from_file(callback)
 
     assert status == {
         "authenticated": True,
@@ -172,6 +188,7 @@ def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
     if sys.platform != "win32":
         assert stat.S_IMODE(master.stat().st_mode) == 0o600
     assert not pending.exists()
+    assert not callback.exists()
     assert not (tmp_path / "samsung-find").exists()
 
 
@@ -196,9 +213,18 @@ def test_auth_complete_rejects_secret_post_redirect_and_does_not_write_master(
     auth = AccountBootstrap(
         master_path=master, client=httpx.Client(transport=httpx.MockTransport(handler))
     )
+    callback = master.parent / "redirect.uri"
+    write_text(callback, _redirect("s"))
     with pytest.raises(SamsungHealthCloudError, match="redirect"):
-        auth.complete(_redirect("s"))
+        auth.complete_from_file(callback)
     assert not master.exists()
+    assert not callback.exists()
+
+
+@pytest.mark.parametrize("authority", ["samsungosp.com.evil.invalid", "evil@samsungosp.com"])
+def test_auth_complete_rejects_untrusted_or_ambiguous_bare_authority(authority: str):
+    with pytest.raises(AuthenticationError, match="untrusted"):
+        _trusted_auth_server_url(authority)
 
 
 @pytest.mark.parametrize(
@@ -231,9 +257,12 @@ def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch):
             transport=httpx.MockTransport(lambda request: pytest.fail("network called"))
         ),
     )
+    callback = master.parent / "redirect.uri"
+    write_text(callback, f"{REDIRECT_URI}?state=x")
     with pytest.raises(AuthenticationError, match="expired"):
-        auth.complete(f"{REDIRECT_URI}?state=x")
+        auth.complete_from_file(callback)
     assert not pending.exists()
+    assert not callback.exists()
 
 
 def test_capture_redirect_writes_private_account_file_and_rejects_wrong_callback(
@@ -293,16 +322,21 @@ def test_cli_account_status_emits_non_secret_envelope(tmp_path: Path, capsys):
     assert "synthetic-test-user@example.invalid" not in output
 
 
-def test_cli_auth_complete_consumes_redirect_before_validation(tmp_path: Path, capsys):
+def test_cli_auth_complete_keeps_redirect_when_local_validation_fails(
+    tmp_path: Path, capsys, monkeypatch
+):
     master = tmp_path / "samsung-account" / "master.json"
     redirect = master.parent / "redirect.uri"
-    redirect.parent.mkdir(mode=0o700)
-    redirect.write_text("ms-app://wrong?state=synthetic", encoding="utf-8")
-    redirect.chmod(0o600)
+    write_json(
+        master.with_name("pending.json"),
+        {"state": "s", "code_verifier": "v" * 43, "device_id": "d", "created_at": 1000},
+    )
+    write_text(redirect, "ms-app://wrong?state=synthetic")
+    monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
 
     assert cli.main(["--master-state", str(master), "auth-complete"]) == 3
     capsys.readouterr()
-    assert not redirect.exists()
+    assert redirect.exists()
 
 
 @pytest.mark.skipif(

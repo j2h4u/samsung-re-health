@@ -31,10 +31,14 @@ def start_login() -> None:
     password_file.chmod(0o600)
     handler = json.loads(subprocess.check_output(["samsung-re-health", "install-handler"]))
     callback = Path(handler["data"]["redirect_file"])
-    callback.unlink(missing_ok=True)
+    if callback.is_file():
+        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
+        return
     connected = home / "vnc-connected"
     connected.unlink(missing_ok=True)
-    browser = next(Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]).glob("chromium-*/chrome-linux*/chrome"))
+    browser = next(
+        Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]).glob("chromium-*/chrome-linux*/chrome")
+    )
     browser_command = [
         str(browser),
         "--no-sandbox",
@@ -45,12 +49,24 @@ def start_login() -> None:
 
     commands = [
         [
-            "x11vnc", "-localhost", "-rfbport", "5900", "-rfbauth", str(password_file),
-            "-forever", "-afteraccept", f"touch {connected}",
+            "x11vnc",
+            "-localhost",
+            "-rfbport",
+            "5900",
+            "-rfbauth",
+            str(password_file),
+            "-forever",
+            "-afteraccept",
+            f"touch {connected}",
         ],
         [
-            "websockify", "--web=/usr/share/novnc", "--ssl-only", "--cert=/tls/cert.pem",
-            "--key=/tls/key.pem", "6080", "127.0.0.1:5900",
+            "websockify",
+            "--web=/usr/share/novnc",
+            "--ssl-only",
+            "--cert=/tls/cert.pem",
+            "--key=/tls/key.pem",
+            "6080",
+            "127.0.0.1:5900",
         ],
         [*browser_command, "about:blank"],
     ]
