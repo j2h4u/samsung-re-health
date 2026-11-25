@@ -75,3 +75,47 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
         )
     assert "authorization" not in schema.lower()
     assert "cloud_token" not in schema.lower()
+
+
+def test_global_inventory_and_legacy_migration(tmp_path: Path):
+    path = tmp_path / "health.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TABLE documents (
+            manifest_id TEXT NOT NULL, document_id TEXT NOT NULL,
+            start_time INTEGER, end_time INTEGER, create_time INTEGER, update_time INTEGER,
+            data_json TEXT NOT NULL, envelope_json TEXT NOT NULL,
+            need_to_decrypt INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (manifest_id, document_id)
+        )""")
+        db.executemany(
+            "INSERT INTO documents (manifest_id, document_id, data_json, envelope_json, need_to_decrypt) VALUES (?, ?, '{}', ?, ?)",
+            [
+                ("a", "1", '{"files":[{}],"downloadUrls":[]}', 1),
+                ("a", "2", '{"files":[],"downloadUrls":[{}]}', 0),
+                ("b", "3", "{}", 1),
+            ],
+        )
+
+    cache = HealthCache(path)
+    assert cache.global_inventory() == {
+        "manifests_with_records": 2,
+        "records": 3,
+        "encrypted_records": 2,
+        "records_with_files": 1,
+        "records_with_download_urls": 1,
+    }
+    with sqlite3.connect(path) as db:
+        assert [row[2] for row in db.execute("PRAGMA index_info(documents_inventory)")] == [
+            "manifest_id",
+            "need_to_decrypt",
+            "has_files",
+            "has_download_urls",
+        ]
+        db.execute("DELETE FROM documents")
+    assert cache.global_inventory() == {
+        "manifests_with_records": 0,
+        "records": 0,
+        "encrypted_records": 0,
+        "records_with_files": 0,
+        "records_with_download_urls": 0,
+    }

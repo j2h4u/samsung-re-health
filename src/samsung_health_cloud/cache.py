@@ -65,6 +65,9 @@ class HealthCache:
                 """
             )
             columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+            if not {"has_files", "has_download_urls"} <= columns:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
             if "has_files" not in columns:
                 db.execute("ALTER TABLE documents ADD COLUMN has_files INTEGER NOT NULL DEFAULT 0")
                 db.execute(
@@ -77,6 +80,10 @@ class HealthCache:
                 db.execute(
                     "UPDATE documents SET has_download_urls = CASE WHEN json_array_length(json_extract(envelope_json, '$.downloadUrls')) > 0 THEN 1 ELSE 0 END"
                 )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS documents_inventory ON documents"
+                "(manifest_id, need_to_decrypt, has_files, has_download_urls)"
+            )
         os.chmod(self.path, 0o600)
         for suffix in ("-wal", "-shm"):
             sidecar = Path(f"{self.path}{suffix}")
@@ -332,12 +339,18 @@ class HealthCache:
         with self._connect() as db:
             row = db.execute(
                 """
-                SELECT COUNT(DISTINCT manifest_id) AS manifests_with_records,
-                       COUNT(*) AS records,
-                       SUM(need_to_decrypt) AS encrypted_records,
-                       SUM(has_files) AS records_with_files,
-                       SUM(has_download_urls) AS records_with_download_urls
-                FROM documents
+                SELECT COUNT(*) AS manifests_with_records,
+                       SUM(records) AS records,
+                       SUM(encrypted_records) AS encrypted_records,
+                       SUM(records_with_files) AS records_with_files,
+                       SUM(records_with_download_urls) AS records_with_download_urls
+                FROM (
+                    SELECT COUNT(*) AS records,
+                           SUM(need_to_decrypt) AS encrypted_records,
+                           SUM(has_files) AS records_with_files,
+                           SUM(has_download_urls) AS records_with_download_urls
+                    FROM documents GROUP BY manifest_id
+                )
                 """
             ).fetchone()
         return {key: int(row[key] or 0) for key in row.keys()}  # noqa: SIM118
