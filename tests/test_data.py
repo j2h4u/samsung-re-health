@@ -1,8 +1,49 @@
+import gzip
+
 import httpx
 import pytest
 
 from samsung_health_cloud.auth import SamsungHealthCloudError
 from samsung_health_cloud.data import CloudDataClient
+from samsung_health_cloud.exceptions import DownloadBudgetExceeded
+
+
+def test_document_download_budget_counts_compressed_bytes_across_pages():
+    payload = gzip.compress(b'{"documents": [], "nextPageToken": "synthetic-next"}')
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(payload)
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        data = CloudDataClient(client, download_budget_bytes=len(payload))
+        pages = data.iter_pages(
+            manifest_id="com.samsung.health.step_count",
+            schema_revision=5,
+            cloud_authorization="synthetic",
+        )
+        assert next(pages)["documents"] == []
+        with pytest.raises(DownloadBudgetExceeded):
+            next(pages)
+        assert data.downloaded_bytes == len(payload)
+        assert len(requests) == 1
+
+
+def test_document_download_budget_stops_a_page_that_crosses_the_limit():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"documents": []}'))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        data = CloudDataClient(client, download_budget_bytes=8)
+        with pytest.raises(DownloadBudgetExceeded):
+            data.list_documents(
+                manifest_id="com.samsung.health.step_count",
+                schema_revision=5,
+                cloud_authorization="synthetic",
+            )
 
 
 def test_list_documents_is_a_bounded_get_with_cloud_auth():

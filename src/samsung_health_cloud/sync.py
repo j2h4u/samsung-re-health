@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from .auth import SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
+from .exceptions import DownloadBudgetExceeded
 
 
 class CacheSynchronizer:
@@ -37,6 +38,7 @@ class CacheSynchronizer:
             "failed_manifests": 0,
             "unavailable_manifests": 0,
             "fetched_records": 0,
+            "written_records": 0,
             "pruned_records": 0,
             "errors": [],
         }
@@ -69,9 +71,15 @@ class CacheSynchronizer:
                         seen_ids.add(self.cache.document_id(envelope))
                     batch.append(envelope)
                     if len(batch) >= 1000:
-                        fetched += self.cache.upsert_documents(manifest.manifest_id, batch)
+                        fetched += len(batch)
+                        result["written_records"] += self.cache.upsert_documents(
+                            manifest.manifest_id, batch
+                        )
                         batch.clear()
-                fetched += self.cache.upsert_documents(manifest.manifest_id, batch)
+                fetched += len(batch)
+                result["written_records"] += self.cache.upsert_documents(
+                    manifest.manifest_id, batch
+                )
                 if seen_ids is not None:
                     result["pruned_records"] += self.cache.prune_manifest_except(
                         manifest.manifest_id, seen_ids
@@ -96,7 +104,12 @@ class CacheSynchronizer:
                     )
                     result["unavailable_manifests"] += 1
                     continue
-                message = "SamsungHealthCloudError: sync failed"
+                budget_exhausted = isinstance(exc, DownloadBudgetExceeded)
+                message = (
+                    "download budget exhausted"
+                    if budget_exhausted
+                    else "SamsungHealthCloudError: sync failed"
+                )
                 self.cache.mark_synced(
                     manifest.manifest_id,
                     schema_revision=manifest.schema_revision,
@@ -106,6 +119,8 @@ class CacheSynchronizer:
                 )
                 result["failed_manifests"] += 1
                 result["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
+                if budget_exhausted:
+                    break
             except Exception as exc:  # noqa: BLE001 - per-manifest isolation; never include request/token details
                 message = f"{type(exc).__name__}: sync failed"
                 self.cache.mark_synced(

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the Samsung Health MCP mirror daily
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 Asia/Almaty
+Persistent=true
+
+[Install]
+WantedBy=timers.target

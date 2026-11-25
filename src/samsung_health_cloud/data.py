@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .auth import SamsungHealthCloudError, _validate_response_url, safe_http_call
+from .exceptions import DownloadBudgetExceeded
 from .models import DeviceProfile
 from .scsp import APP_VERSION
 
@@ -68,10 +69,39 @@ class CloudDataClient:
         *,
         base_url: str = DATA_URL,
         profile: DeviceProfile | None = None,
+        download_budget_bytes: int | None = None,
     ) -> None:
         self.client = client
         self.base_url = _validate_data_base_url(base_url)
         self.profile = profile or DeviceProfile()
+        self.download_budget_bytes = download_budget_bytes
+        self.downloaded_bytes = 0
+
+    def _get_documents(
+        self, url: str, *, params: dict[str, str], headers: dict[str, str]
+    ) -> httpx.Response:
+        if self.download_budget_bytes is None:
+            response = self.client.get(url, params=params, headers=headers, follow_redirects=False)
+            self.downloaded_bytes += response.num_bytes_downloaded
+            return response
+
+        if self.downloaded_bytes >= self.download_budget_bytes:
+            raise DownloadBudgetExceeded("document download budget exhausted")
+        with self.client.stream(
+            "GET", url, params=params, headers=headers, follow_redirects=False
+        ) as response:
+            body = bytearray()
+            for chunk in response.iter_raw():
+                self.downloaded_bytes += len(chunk)
+                if self.downloaded_bytes > self.download_budget_bytes:
+                    raise DownloadBudgetExceeded("document download budget exhausted")
+                body.extend(chunk)
+            return httpx.Response(
+                response.status_code,
+                headers=response.headers,
+                content=bytes(body),
+                request=response.request,
+            )
 
     def list_documents(
         self,
@@ -113,7 +143,7 @@ class CloudDataClient:
 
         response = safe_http_call(
             "document GET",
-            lambda: self.client.get(
+            lambda: self._get_documents(
                 target_url,
                 params=params,
                 headers={
@@ -123,7 +153,6 @@ class CloudDataClient:
                     "authorization": cloud_authorization,
                     "x-sc-e2ee-state": _E2EE_HEADERS[e2ee_state],
                 },
-                follow_redirects=False,
             ),
         )
         parsed_base = urlparse(self.base_url)

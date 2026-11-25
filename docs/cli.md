@@ -123,10 +123,10 @@ The response contains `manifest_id`, `count`, `offset`, `next_offset`, and `reco
 ## Synchronization
 
 ```bash
-samsung-re-health sync [--days N | --all-history] [--all-types] [--force]
+samsung-re-health sync [--days N | --all-history] [--all-types] [--force] [--max-download-mib N]
 ```
 
-Synchronization writes to the private local SQLite mirror and checkpoint state. Cloud Health documents are fetched through validated HTTPS GET requests; the current client exposes no Health-record create/update/delete operation. This describes the implemented command surface, not every operation available on Samsung's private services. `--force`, `--all-types`, and `--all-history` can be expensive because the private API may ignore time bounds.
+Synchronization writes to the private local SQLite mirror and checkpoint state. Cloud Health documents are fetched through validated HTTPS GET requests; the current client exposes no Health-record create/update/delete operation. This describes the implemented command surface, not every operation available on Samsung's private services. Samsung may ignore time bounds. `--max-download-mib` stops the run with a partial result if the total compressed response bodies reach the configured budget. Check `downloaded_bytes`, `fetched_records`, and `written_records` for actual transfer and write counts.
 
 ### On-demand refresh and external scheduling
 

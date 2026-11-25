@@ -44,9 +44,15 @@ def test_sync_fetches_requested_range_and_populates_cache(tmp_path: Path):
 
     assert result["synced_manifests"] == 1
     assert result["fetched_records"] == 1
+    assert result["written_records"] == 1
     assert cache.total_records() == 1
     assert client.calls[0]["start_time"] == 500
     assert client.calls[0]["end_time"] == 3000
+
+    repeated = synchronizer.sync([manifest], since_ms=500, until_ms=3000, force=True)
+
+    assert repeated["fetched_records"] == 1
+    assert repeated["written_records"] == 0
 
 
 def test_fresh_sync_is_skipped_unless_forced(tmp_path: Path):

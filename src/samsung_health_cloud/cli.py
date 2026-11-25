@@ -267,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync.add_argument("--all-types", action="store_true", help="Importer les types du catalogue")
     sync.add_argument("--force", action="store_true", help="Ignorer la fraîcheur du cache")
+    sync.add_argument("--max-download-mib", type=int, help="Limite des réponses HTTP (Mio)")
 
     subparsers.add_parser("cache-status", help="État synthétique du cache local")
 
@@ -892,7 +893,16 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             return _status(store), 0
 
         profile = _device_profile_from_args(args)
-        data_client = CloudDataClient(client, profile=profile)
+        max_download_mib = getattr(args, "max_download_mib", None)
+        if max_download_mib is not None and max_download_mib < 1:
+            raise UsageError("--max-download-mib must be positive")
+        data_client = CloudDataClient(
+            client,
+            profile=profile,
+            download_budget_bytes=max_download_mib * 1024**2
+            if max_download_mib is not None
+            else None,
+        )
         if args.command == "documents":
             payload = data_client.list_documents(
                 manifest_id=args.manifest_id,
@@ -1008,6 +1018,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
                 force=args.force,
                 max_age_ms=0,
             )
+            result["downloaded_bytes"] = data_client.downloaded_bytes
             return result, (0 if result["failed_manifests"] == 0 else 6)
 
         if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):

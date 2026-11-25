@@ -35,3 +35,7 @@ class SchemaError(SamsungHealthError):
 
 class RateLimitError(SamsungHealthError):
     """Raised when Samsung Cloud rate limits or throttling are encountered."""
+
+
+class DownloadBudgetExceeded(SamsungHealthError):
+    """Raised when a synchronization reaches its allowed HTTP response bytes."""

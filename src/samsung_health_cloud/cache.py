@@ -158,10 +158,11 @@ class HealthCache:
                     need_to_decrypt=excluded.need_to_decrypt,
                     has_files=excluded.has_files,
                     has_download_urls=excluded.has_download_urls
+                WHERE documents.envelope_json IS NOT excluded.envelope_json
                 """,
                 rows,
             )
-        return len(rows)
+            return db.total_changes
 
     def records(self, manifest_id: str, *, since_ms: int, until_ms: int) -> list[dict]:
         with self._connect() as db:
