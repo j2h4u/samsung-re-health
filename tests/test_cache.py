@@ -37,6 +37,27 @@ def test_upsert_replaces_same_cloud_document_and_keeps_database_private(tmp_path
 
     assert [row["count"] for row in rows] == [25]
     assert (tmp_path / "health.sqlite3").stat().st_mode & 0o777 == 0o600
+    with sqlite3.connect(tmp_path / "health.sqlite3") as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+        assert "data_json" not in columns
+        envelope_json = db.execute("SELECT envelope_json FROM documents").fetchone()[0]
+        assert '"count":25' in envelope_json
+
+
+def test_data_reads_and_fallback_ids_use_envelope_data(tmp_path: Path):
+    cache = HealthCache(tmp_path / "health.sqlite3")
+    first = {"data": {"datauuid": "doc", "start_time": 1000, "value": 1}, "extra": "before"}
+    changed = {"data": {"datauuid": "doc", "start_time": 1000, "value": 2}, "extra": "before"}
+    fallback = {"data": {"start_time": 1000, "value": 1}, "extra": "before"}
+
+    assert cache.document_id(fallback) == cache.document_id({**fallback, "extra": "after"})
+    assert cache.upsert_documents("manifest", [first]) == 1
+    assert cache.upsert_documents("manifest", [changed]) == 1
+    assert cache.records("manifest", since_ms=0, until_ms=2000) == [changed["data"]]
+    assert cache.manifest_inventory("manifest")["fields"] == ["datauuid", "start_time", "value"]
+    envelope_only = {**changed, "extra": "after"}
+    assert cache.upsert_documents("manifest", [envelope_only]) == 1
+    assert cache.records("manifest", since_ms=0, until_ms=2000) == [changed["data"]]
 
 
 def test_records_are_filtered_by_overlap_and_sorted_chronologically(tmp_path: Path):
@@ -83,16 +104,16 @@ def test_global_inventory_and_legacy_migration(tmp_path: Path):
         db.execute("""CREATE TABLE documents (
             manifest_id TEXT NOT NULL, document_id TEXT NOT NULL,
             start_time INTEGER, end_time INTEGER, create_time INTEGER, update_time INTEGER,
-            data_json TEXT NOT NULL, envelope_json TEXT NOT NULL,
+            envelope_json TEXT NOT NULL,
             need_to_decrypt INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (manifest_id, document_id)
         )""")
         db.executemany(
-            "INSERT INTO documents (manifest_id, document_id, data_json, envelope_json, need_to_decrypt) VALUES (?, ?, '{}', ?, ?)",
+            "INSERT INTO documents (manifest_id, document_id, envelope_json, need_to_decrypt) VALUES (?, ?, ?, ?)",
             [
-                ("a", "1", '{"files":[{}],"downloadUrls":[]}', 1),
-                ("a", "2", '{"files":[],"downloadUrls":[{}]}', 0),
-                ("b", "3", "{}", 1),
+                ("a", "1", '{"data":{},"files":[{}],"downloadUrls":[]}', 1),
+                ("a", "2", '{"data":{},"files":[],"downloadUrls":[{}]}', 0),
+                ("b", "3", '{"data":{},"files":[],"downloadUrls":[]}', 1),
             ],
         )
 

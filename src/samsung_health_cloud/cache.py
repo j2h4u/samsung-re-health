@@ -35,7 +35,6 @@ class HealthCache:
                     end_time INTEGER,
                     create_time INTEGER,
                     update_time INTEGER,
-                    data_json TEXT NOT NULL,
                     envelope_json TEXT NOT NULL,
                     need_to_decrypt INTEGER NOT NULL DEFAULT 0,
                     has_files INTEGER NOT NULL DEFAULT 0,
@@ -127,7 +126,6 @@ class HealthCache:
                     ),
                     data.get("create_time"),
                     data.get("update_time", data.get("create_time")),
-                    data_json,
                     json.dumps(
                         envelope,
                         ensure_ascii=False,
@@ -149,15 +147,14 @@ class HealthCache:
             """
                 INSERT INTO documents (
                     manifest_id, document_id, start_time, end_time, create_time,
-                    update_time, data_json, envelope_json, need_to_decrypt,
+                    update_time, envelope_json, need_to_decrypt,
                     has_files, has_download_urls
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(manifest_id, document_id) DO UPDATE SET
                     start_time=excluded.start_time,
                     end_time=excluded.end_time,
                     create_time=excluded.create_time,
                     update_time=excluded.update_time,
-                    data_json=excluded.data_json,
                     envelope_json=excluded.envelope_json,
                     need_to_decrypt=excluded.need_to_decrypt,
                     has_files=excluded.has_files,
@@ -235,7 +232,7 @@ class HealthCache:
         with self._connect() as db:
             rows = db.execute(
                 """
-                SELECT data_json FROM documents
+                SELECT envelope_json FROM documents
                 WHERE manifest_id = ?
                   AND end_time >= ?
                   AND start_time <= ?
@@ -243,7 +240,11 @@ class HealthCache:
                 """,
                 (manifest_id, since_ms, until_ms),
             ).fetchall()
-        return [json.loads(row["data_json"]) for row in rows]
+        records = []
+        for row in rows:
+            data = json.loads(row["envelope_json"]).get("data")
+            records.append(data if isinstance(data, dict) else {})
+        return records
 
     def mark_synced(
         self,
@@ -318,8 +319,8 @@ class HealthCache:
             field_rows = db.execute(
                 """
                 SELECT DISTINCT fields.key
-                FROM documents, json_each(documents.data_json) AS fields
-                WHERE manifest_id = ?
+                FROM documents, json_each(documents.envelope_json, '$.data') AS fields
+                WHERE manifest_id = ? AND json_type(documents.envelope_json, '$.data') = 'object'
                 ORDER BY fields.key
                 """,
                 (manifest_id,),
