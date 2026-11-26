@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import zipfile
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -90,18 +91,21 @@ def _compare(raw: list[ManifestInfo], effective: list[ManifestInfo], resolved: R
 
 
 def _write_new(path: Path, candidate: list[ManifestInfo]) -> None:
+    temporary = None
     try:
-        with open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
-            try:
-                json.dump({"manifests": [asdict(item) for item in candidate]}, output, indent=2, sort_keys=True)
-                output.write("\n")
-                output.flush()
-                os.fsync(output.fileno())
-            except BaseException:
-                path.unlink(missing_ok=True)
-                raise
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump({"manifests": [asdict(item) for item in candidate]}, output, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.link(temporary, path)
     except OSError:
         raise SamsungHealthCloudError("cannot create candidate; choose a new writable output path") from None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -118,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         if not authorization:
             raise SamsungHealthCloudError("set SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION in the environment")
         raw, effective = _active_catalog(args.active)
-        with httpx.Client() as client:
+        with httpx.Client(trust_env=False) as client:
             resolver = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS)
             active = resolver.resolve([item.manifest_id for item in raw])
             report["active"], candidate = _compare(raw, effective, active)

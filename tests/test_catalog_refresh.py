@@ -30,7 +30,7 @@ def prepare(tmp_path, monkeypatch, rows, *, apk=False, fail_extra=False):
         return httpx.Response(200, json={"list": rows})
 
     real_client = httpx.Client
-    monkeypatch.setattr(catalog_refresh.httpx, "Client", lambda: real_client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(catalog_refresh.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
     args = ["--active", str(active), "--output", str(output)]
     if apk:
         apk_path = tmp_path / "test.apk"
@@ -83,3 +83,19 @@ def test_apk_invalid_xml_isolated(tmp_path):
         archive.writestr("assets/datamanifest/test.xml", '<!DOCTYPE manifest [<!ENTITY x "x">]><manifest id="&x;"/>')
     with pytest.raises(catalog_refresh.SamsungHealthCloudError):
         catalog_refresh._apk_names(path)
+
+
+@pytest.mark.parametrize("failure", ["fsync", "link"])
+def test_failed_publication_leaves_no_partial_output_or_temporary_file(tmp_path, monkeypatch, failure):
+    output = tmp_path / "candidate.json"
+    if failure == "link":
+        output.write_text("existing")
+    else:
+        def fail_fsync(fd):
+            raise OSError("synthetic failure")
+        monkeypatch.setattr(catalog_refresh.os, "fsync", fail_fsync)
+    with pytest.raises(catalog_refresh.SamsungHealthCloudError):
+        catalog_refresh._write_new(output, [catalog_refresh.ManifestInfo(A, 1, 1)])
+    assert sorted(path.name for path in tmp_path.iterdir()) == (["candidate.json"] if failure == "link" else [])
+    if failure == "link":
+        assert output.read_text() == "existing"
