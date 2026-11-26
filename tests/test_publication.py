@@ -81,3 +81,71 @@ def test_publication_waits_for_compound_reader(tmp_path):
             assert live.total_records(manifest.manifest_id) == 0
         assert future.result(timeout=5) == "published"
     assert live.total_records(manifest.manifest_id) == 1
+
+
+def test_active_catalog_export_is_offline_and_create_only(tmp_path, capsys):
+    import json
+
+    from samsung_health_cloud.cli import main
+
+    live = HealthCache(tmp_path / "live.db")
+    manifest = ManifestInfo("com.samsung.health.example", 2, 1)
+    seed(live, manifest)
+    output = tmp_path / "active.json"
+    assert main(["--cache", str(live.path), "manifests", "export", str(output)]) == 0
+    assert json.loads(output.read_text())["manifests"][0]["manifest_id"] == manifest.manifest_id
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert main(["--cache", str(live.path), "manifests", "export", str(output)]) != 0
+    assert json.loads(output.read_text())["manifests"][0]["manifest_id"] == manifest.manifest_id
+    capsys.readouterr()
+
+
+def test_process_crash_rolls_back_publication(tmp_path):
+    import multiprocessing
+    import os
+    import signal
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("requires fork to interrupt the writer")
+    live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
+    manifest = ManifestInfo("com.samsung.health.example", 2, 1)
+    seed(stage, manifest)
+    with live._connect() as db:
+        db.execute(
+            "CREATE TRIGGER pause_state BEFORE INSERT ON sync_state BEGIN SELECT pause_test(); END"
+        )
+    ctx = multiprocessing.get_context("fork")
+    paused = ctx.Event()
+
+    def writer():
+        original = live._connect
+
+        def connect():
+            db = original()
+
+            def pause():
+                paused.set()
+                signal.pause()
+
+            db.create_function("pause_test", 0, pause)
+            return db
+
+        live._connect = connect
+        live.publish_stream(stage.path, manifest)
+
+    process = ctx.Process(target=writer)
+    process.start()
+    try:
+        assert paused.wait(5)
+        os.kill(process.pid, signal.SIGKILL)
+        process.join(5)
+        assert not process.is_alive()
+        assert live.total_records(manifest.manifest_id) == 0
+        assert live.checkpoint(manifest.manifest_id) is None
+        with live._connect() as db:
+            db.execute("DROP TRIGGER pause_state")
+        assert live.publish_stream(stage.path, manifest) == "published"
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
