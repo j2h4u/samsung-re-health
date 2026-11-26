@@ -8,7 +8,7 @@ docker compose up -d --build --wait samsung-health
 
 The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`. Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
 
-Both services use the account-verified manifest catalog at `/srv/samsung-health/.local/share/samsung-health-cloud/manifests.json`. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
+Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
 The user timer runs the sync container daily at 03:20 Asia/Almaty. Install the supplied service and timer under `~/.config/systemd/user/` and reload the user manager. Start `samsung-health-sync.service` for the first run and inspect the outcome with `journalctl --user -u samsung-health-sync.service`. Check that a second run fetches only changes before enabling `samsung-health-sync.timer`.
 

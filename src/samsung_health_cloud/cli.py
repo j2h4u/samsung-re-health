@@ -55,7 +55,6 @@ except PackageNotFoundError:
 
 DEFAULT_MASTER_STATE = default_master_state_path()
 DEFAULT_HEALTH_STATE = Path(platformdirs.user_state_dir("samsung-health-cloud")) / "state.json"
-DEFAULT_CATALOG = Path(platformdirs.user_config_dir("samsung-health-cloud")) / "manifests.json"
 DEFAULT_EXPORT_ROOT = Path.home() / "samsung-health-exports"
 DEFAULT_CACHE = Path(platformdirs.user_data_dir("samsung-health-cloud")) / "health.sqlite3"
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
@@ -89,14 +88,6 @@ def build_parser() -> argparse.ArgumentParser:
         if "SAMSUNG_HEALTH_STATE" in os.environ
         else DEFAULT_HEALTH_STATE,
         help="Path to Health session state",
-    )
-    parser.add_argument(
-        "--catalog",
-        type=Path,
-        default=Path(os.environ["SAMSUNG_HEALTH_CATALOG"])
-        if "SAMSUNG_HEALTH_CATALOG" in os.environ
-        else DEFAULT_CATALOG,
-        help="Path to manifests catalog",
     )
     parser.add_argument(
         "--cache",
@@ -187,6 +178,10 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument("--filter", default="")
     show_parser = manifest_commands.add_parser("show", help="Afficher les métadonnées d’un type")
     show_parser.add_argument("manifest_id")
+    export_parser = manifest_commands.add_parser(
+        "export", help="Export the active catalog for candidate preparation"
+    )
+    export_parser.add_argument("output", type=Path)
 
     read_parser = subparsers.add_parser("read", help="Lire et afficher les documents d’un type")
     read_parser.add_argument("manifest_id")
@@ -352,7 +347,8 @@ def _master_state_for_consumption(path: Path) -> Path:
 
 def _doctor(args: argparse.Namespace) -> dict[str, object]:
     master_state = _master_state_for_consumption(args.master_state)
-    catalog = HealthCache(args.cache).load() if args.cache.exists() else []
+    cache = HealthCache(args.cache) if args.cache.exists() else None
+    catalog = cache.load() if cache and cache.catalog_exists() else []
     usage = shutil.disk_usage(args.state.parent if args.state.parent.exists() else Path.home())
     return {
         "ok": all(
@@ -899,16 +895,23 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
                 "records": rows,
             }, 0
 
-    with httpx.Client(timeout=90.0, follow_redirects=False) as client:
-        if args.command == "manifests":
-            manifests = _catalog(client, args)
-            if args.manifests_command == "list":
-                selected = [
-                    item for item in manifests if args.filter.lower() in item.manifest_id.lower()
-                ]
-                return [asdict(item) for item in selected], 0
-            return asdict(_find_manifest(manifests, args.manifest_id)), 0
+    if args.command == "manifests":
+        manifests = HealthCache(args.cache).load()
+        if args.manifests_command == "list":
+            return [
+                asdict(item)
+                for item in manifests
+                if args.filter.lower() in item.manifest_id.lower()
+            ], 0
+        if args.manifests_command == "export":
+            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"manifests": [asdict(item) for item in manifests]}, stream, indent=2)
+                stream.write("\n")
+            return {"output": str(args.output), "count": len(manifests)}, 0
+        return asdict(_find_manifest(manifests, args.manifest_id)), 0
 
+    with httpx.Client(timeout=90.0, follow_redirects=False) as client:
         state = _service(client, args, store).initialize()
         if args.command == "init":
             return _status(store), 0

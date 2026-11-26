@@ -586,9 +586,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--state", type=Path, default=None, help="Override path to session state")
     parser.add_argument(
-        "--catalog", type=Path, default=None, help="Override path to manifests catalog"
-    )
-    parser.add_argument(
         "--cache",
         "--cache-db",
         dest="cache",
@@ -619,7 +616,6 @@ def main(argv: list[str] | None = None) -> int:
         master_state_path=args.master_state,
         state_path=args.state,
         cache_path=args.cache,
-        catalog_path=args.catalog,
         timezone=args.timezone,
     )
 

@@ -28,7 +28,6 @@ The default output is a versioned JSON success or error envelope with `schema_ve
 
 - `--master-state PATH`: neutral Samsung Account master-state override.
 - `--state PATH`: Health-derived session-state override.
-- `--catalog PATH`: manifest-catalog override.
 - `--cache PATH` / `--cache-db PATH`: SQLite mirror override.
 - `--timezone IANA_ZONE`: civil date/period timezone; default is UTC unless configured through the environment.
 - `--output {json,jsonl,pretty}`: output format.
@@ -78,7 +77,9 @@ samsung-re-health schema [QUERY]
 
 `coverage_percent == 100` means every observed field is surfaced, not that every field is officially documented or every cloud collection is accessible.
 
-The runtime requires a published local catalog and uses its revisions exactly as written. Use `python -m samsung_health_cloud.catalog_refresh` to prepare a verified candidate; publish it only while sync and export processes are stopped. HTTP 400 is not retried with guessed revisions.
+The active catalog lives in the cache database. Export it with `samsung-re-health manifests export active.json`, then pass that file to `python -m samsung_health_cloud.catalog_refresh --active active.json` to prepare a candidate. Export creates a new private file and never changes the active catalog. HTTP 400 is not retried with guessed revisions.
+
+A completed staged stream can be published with `HealthCache(live_path).publish_stream(stage_path, manifest)`. Publication uses a single SQLite transaction for the stream documents, checkpoint, status and catalog entry. The source must have matching metadata, a completed checkpoint, a successful status and no unfinished snapshot. It currently accepts only an empty live stream; existing streams need a separate fenced replacement procedure. A retry reports `already_active` without writing. The sync lock spans catalog selection through the final sync write; a separate publication lock keeps compound local reads consistent without waiting for network sync.
 
 ## Preferred Analysis Interface
 

@@ -69,12 +69,9 @@ class SamsungHealthLocalClient:
     def catalog_store(self) -> HealthCache:
         return self._catalog_store
 
-    def _cache_has_catalog(self) -> bool:
-        with self._cache._connect() as db:
-            return bool(db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone())
-
+    @_publication_read
     def doctor(self) -> dict[str, object]:
-        manifests = self._catalog_store.load() if self._cache_has_catalog() else []
+        manifests = self._catalog_store.load() if self._cache.catalog_exists() else []
         state_dir = self.config.state_path.parent
         usage_dir = state_dir if state_dir.exists() else Path.home()
         usage = shutil.disk_usage(usage_dir)
@@ -90,7 +87,7 @@ class SamsungHealthLocalClient:
 
         state_exists = self.config.state_path.exists()
         cache_exists = self.config.cache_path.exists()
-        catalog_exists = self._cache_has_catalog()
+        catalog_exists = self._cache.catalog_exists()
 
         return {
             "ok": bool(cache_exists or catalog_exists),
@@ -149,6 +146,7 @@ class SamsungHealthLocalClient:
             return self._cache.inventory(resolved.manifest_id)
         return self._cache.global_inventory()
 
+    @_publication_read
     def cache_status(self) -> dict[str, object]:
         summary = self._cache.global_inventory()
         sync_states = self._cache.all_sync_status()
@@ -162,6 +160,7 @@ class SamsungHealthLocalClient:
             "sync_states": sync_states,
         }
 
+    @_publication_read
     def summary(self, day: date | str | None = None) -> dict[str, object]:
         if day is None:
             target_day = datetime.now(tz=self.config.timezone).date()

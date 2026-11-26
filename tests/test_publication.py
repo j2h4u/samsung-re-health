@@ -38,8 +38,7 @@ def test_publish_is_atomic_and_preserves_other_stream(tmp_path):
     assert live.load() == [manifest, other]
     assert live.checkpoint(manifest.manifest_id) == 10
     assert live.total_records(manifest.manifest_id) == 1
-    with pytest.raises(SamsungHealthCloudError):
-        live.publish_stream(stage.path, manifest)
+    assert live.publish_stream(stage.path, manifest) == "already_active"
     assert live.total_records(other.manifest_id) == 1
 
 
@@ -58,4 +57,27 @@ def test_publish_rolls_back_on_insert_failure(tmp_path):
     with live._connect() as db:
         db.execute("DROP TRIGGER reject_state")
     live.publish_stream(stage.path, manifest)
+    assert live.total_records(manifest.manifest_id) == 1
+
+
+def test_publication_waits_for_compound_reader(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
+    manifest = ManifestInfo("com.samsung.health.example", 2, 1)
+    seed(stage, manifest)
+    started = Event()
+
+    def publish():
+        started.set()
+        return live.publish_stream(stage.path, manifest)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with live.publication_lock():
+            future = executor.submit(publish)
+            assert started.wait(2)
+            assert not future.done()
+            assert live.total_records(manifest.manifest_id) == 0
+        assert future.result(timeout=5) == "published"
     assert live.total_records(manifest.manifest_id) == 1

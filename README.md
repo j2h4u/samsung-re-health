@@ -224,7 +224,7 @@ The default locations are selected with `platformdirs`:
 - `samsung-account/master.json`: reusable Samsung Account authorization;
 - `samsung-health-cloud/state.json`: Health-specific tokens and registration state;
 - `samsung-health-cloud/health.sqlite3`: local document mirror;
-- `samsung-health-cloud/manifests.json`: published type catalog.
+- The cache SQLite database contains the published type catalog and health records.
 
 The master state, Health state and mirror are separate. State files use private permissions where the platform supports POSIX modes and reject unsafe symlinks, but they are not encrypted at rest. Anyone able to bypass the user account's filesystem permissions may be able to read health records or reuse a session. The package has no telemetry or intermediary proxy.
 

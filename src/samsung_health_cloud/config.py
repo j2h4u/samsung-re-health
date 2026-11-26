@@ -22,10 +22,6 @@ def _default_cache_path() -> Path:
     return Path(platformdirs.user_data_dir(APP_NAME)) / "health.sqlite3"
 
 
-def _default_catalog_path() -> Path:
-    return Path(platformdirs.user_config_dir(APP_NAME)) / "manifests.json"
-
-
 def _parse_timezone(tz: str | ZoneInfo) -> ZoneInfo:
     if isinstance(tz, ZoneInfo):
         return tz
@@ -40,7 +36,6 @@ class HealthConfig:
     master_state_path: Path = field(default_factory=resolve_master_state_path)
     state_path: Path = field(default_factory=_default_state_path)
     cache_path: Path = field(default_factory=_default_cache_path)
-    catalog_path: Path = field(default_factory=_default_catalog_path)
     timezone: ZoneInfo = field(default_factory=lambda: ZoneInfo("UTC"))
     device_profile: DeviceProfile = field(default_factory=DeviceProfile)
     timeout: float = 30.0
@@ -50,7 +45,6 @@ class HealthConfig:
         master_state_path: Path | str | None = None,
         state_path: Path | str | None = None,
         cache_path: Path | str | None = None,
-        catalog_path: Path | str | None = None,
         timezone: str | ZoneInfo | None = None,
         device_profile: DeviceProfile | None = None,
         timeout: float | None = None,
@@ -82,14 +76,6 @@ class HealthConfig:
             resolved_cache = Path(os.environ["SAMSUNG_HEALTH_CACHE_DB"])
         else:
             resolved_cache = _default_cache_path()
-
-        # catalog_path
-        if catalog_path is not None:
-            resolved_catalog = Path(catalog_path)
-        elif "SAMSUNG_HEALTH_CATALOG" in os.environ:
-            resolved_catalog = Path(os.environ["SAMSUNG_HEALTH_CATALOG"])
-        else:
-            resolved_catalog = _default_catalog_path()
 
         # timezone
         if timezone is not None:
@@ -141,7 +127,6 @@ class HealthConfig:
         object.__setattr__(self, "master_state_path", resolved_master)
         object.__setattr__(self, "state_path", resolved_state)
         object.__setattr__(self, "cache_path", resolved_cache)
-        object.__setattr__(self, "catalog_path", resolved_catalog)
         object.__setattr__(self, "timezone", resolved_tz)
         object.__setattr__(self, "device_profile", resolved_profile)
         object.__setattr__(self, "timeout", numeric_timeout)
@@ -153,7 +138,6 @@ class HealthConfig:
         cache_env = os.environ.get("SAMSUNG_HEALTH_CACHE") or os.environ.get(
             "SAMSUNG_HEALTH_CACHE_DB"
         )
-        catalog_env = os.environ.get("SAMSUNG_HEALTH_CATALOG")
         tz_env = os.environ.get("SAMSUNG_HEALTH_TIMEZONE", "UTC")
         timeout_env = float(os.environ.get("SAMSUNG_HEALTH_TIMEOUT", "30.0"))
 
@@ -182,7 +166,6 @@ class HealthConfig:
             master_state_path=master_env,
             state_path=state_env,
             cache_path=cache_env,
-            catalog_path=catalog_env,
             timezone=tz_env,
             device_profile=profile,
             timeout=timeout_env,

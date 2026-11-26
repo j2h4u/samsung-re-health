@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterable
+from contextlib import ExitStack
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError
@@ -22,7 +23,7 @@ class HealthCache:
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = sqlite3.connect(self.path, timeout=30, uri=True)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
@@ -106,6 +107,10 @@ class HealthCache:
             self.path.with_name(self.path.name + ".publication.lock"), exclusive=exclusive
         )
 
+    def catalog_exists(self) -> bool:
+        with self._connect() as db:
+            return bool(db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone())
+
     def load(self) -> list[ManifestInfo]:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM manifests ORDER BY manifest_id").fetchall()
@@ -113,14 +118,17 @@ class HealthCache:
             raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
         return [ManifestInfo(*row) for row in rows]
 
-    def publish_stream(self, stage: Path, manifest: ManifestInfo) -> None:
+    def publish_stream(self, stage: Path, manifest: ManifestInfo) -> str:
         """Publish a completed staged stream into an empty live stream, atomically."""
         if not stage.is_file() or stage.resolve() == self.path.resolve():
             raise SamsungHealthCloudError("invalid staged cache")
-        stage_cache = HealthCache(stage)
-        with self.sync_lock(), stage_cache.sync_lock(), self.publication_lock(exclusive=True):  # noqa: SIM117
+        with ExitStack() as locks:
+            for path in sorted((self.path.resolve(), stage.resolve())):
+                locks.enter_context(SidecarLock(path.with_name(path.name + ".sync.lock")))
+            locks.enter_context(self.publication_lock(exclusive=True))
             with self._connect() as db:
-                db.execute("ATTACH DATABASE ? AS stage", (str(stage),))
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("ATTACH DATABASE ? AS stage", (stage.resolve().as_uri() + "?mode=ro",))
                 db.execute("BEGIN IMMEDIATE")
                 mid = manifest.manifest_id
                 staged = db.execute(
@@ -149,6 +157,15 @@ class HealthCache:
                     ).fetchone()
                 ):
                     raise SamsungHealthCloudError("staged stream is incomplete or mismatched")
+                old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
+                live_checkpoint = db.execute(
+                    "SELECT * FROM sync_checkpoints WHERE manifest_id = ?", (mid,)
+                ).fetchone()
+                live_state = db.execute(
+                    "SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)
+                ).fetchone()
+                if old and ManifestInfo(*old) == manifest and live_checkpoint and live_state:
+                    return "already_active"
                 for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
                     if db.execute(
                         f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1", (mid,)
@@ -156,15 +173,13 @@ class HealthCache:
                         raise SamsungHealthCloudError(
                             "live stream is not empty; publication requires a fresh stream"
                         )
-                old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
-                if old and ManifestInfo(*old) == manifest:
-                    raise SamsungHealthCloudError("stream revision is already active")
                 for table in ("documents", "sync_state", "sync_checkpoints"):
                     db.execute(
                         f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
                         (mid,),
                     )
                 db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
+                return "published"
 
     @staticmethod
     def _document_id(envelope: dict, data_json: str) -> str:
