@@ -192,7 +192,7 @@ class SamsungHealthMcpServer:
         if self.allow_records:
             self._register_tool(
                 name="samsung_health_read_records",
-                description="Retrieve raw records from local cache with mandatory hard bounding and privacy redaction.",
+                description="Retrieve bounded, privacy-redacted cached records; HRV records include decoded HRV intervals when valid.",
                 input_schema={
                     "type": "object",
                     "required": ["manifest_id"],
@@ -347,7 +347,9 @@ class SamsungHealthMcpServer:
                 offset=clamped_offset,
                 envelope=False,
             )
-            clean_records = redact_raw_records(records)
+            types = client.types(manifest_id)
+            is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
+            clean_records = redact_raw_records(records, hrv=is_hrv)
             return {
                 "manifest_id": manifest_id,
                 "count": len(clean_records),

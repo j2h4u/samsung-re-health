@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import gzip
+import io
 import json
+import math
+import zlib
 from typing import Any
 
 __all__ = ["envelope", "error_envelope", "format_output", "redact_raw_records", "redact_secrets"]
@@ -132,7 +138,45 @@ def redact_secrets(data: Any) -> Any:
     return data
 
 
-def redact_raw_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _hrv_intervals(value: Any) -> list[dict[str, int | float]] | None:
+    # Bound both input and inflated output before parsing untrusted cached data.
+    max_size = 1_048_576
+    if not isinstance(value, str) or len(value) > 4 * ((max_size + 2) // 3):
+        return None
+    try:
+        compressed = base64.b64decode(value, validate=True)
+        if len(compressed) > max_size:
+            return None
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+            decoded = stream.read(max_size + 1)
+        if len(decoded) > max_size:
+            return None
+        intervals = json.loads(decoded)
+    except (ValueError, binascii.Error, OSError, EOFError, RecursionError, zlib.error):
+        return None
+    if not isinstance(intervals, list):
+        return None
+    result = []
+    for interval in intervals:
+        if not isinstance(interval, dict):
+            return None
+        start, end = interval.get("start_time"), interval.get("end_time")
+        rmssd, sdnn = interval.get("rmssd"), interval.get("sdnn")
+        if not (
+            type(start) is int
+            and type(end) is int
+            and 0 <= start <= end < 2**63
+            and all(
+                type(v) in (int, float) and (type(v) is int or math.isfinite(v))
+                for v in (rmssd, sdnn)
+            )
+        ):
+            return None
+        result.append({"start_time": start, "end_time": end, "rmssd": rmssd, "sdnn": sdnn})
+    return result
+
+
+def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> list[dict[str, Any]]:
     """Fail-closed raw record privacy redaction for MCP opt-in record tool."""
     redacted_list: list[dict[str, Any]] = []
     for record in records:
@@ -158,6 +202,10 @@ def redact_raw_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             else:
                 # Unknown key -> fail closed
                 cleaned[k] = "[REDACTED]"
+        if hrv and "binning_data" in record:
+            intervals = _hrv_intervals(record["binning_data"])
+            if intervals is not None:
+                cleaned["hrv_intervals"] = intervals
         redacted_list.append(cleaned)
     return redacted_list
 

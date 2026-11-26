@@ -1,3 +1,6 @@
+import base64
+import gzip
+import json
 from pathlib import Path
 from threading import Event
 
@@ -183,6 +186,69 @@ def test_raw_record_redaction_is_explicit_allowlist_and_fail_closed():
     assert all(
         value == "[REDACTED]" for key, value in record.items() if key not in {"step_count", "stage"}
     )
+
+
+def test_hrv_intervals_are_bounded_typed_and_private(tmp_path, monkeypatch):
+    def encode(data):
+        return base64.b64encode(gzip.compress(data)).decode()
+
+    payload = encode(
+        json.dumps(
+            [
+                {
+                    "start_time": 1700000000000,
+                    "end_time": 1700000060000,
+                    "rmssd": 21.5,
+                    "sdnn": 30,
+                    "device_id": "private",
+                }
+            ]
+        ).encode()
+    )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read_data(self, **kwargs):
+            return [{"datauuid": "private", "binning_data": payload}]
+
+        def types(self, query):
+            return [{"manifest_id": "com.samsung.health.hrv"}]
+
+    monkeypatch.setattr("samsung_health_cloud.mcp_server.SamsungHealthLocalClient", FakeClient)
+    server = create_mcp_server(
+        config=HealthConfig(cache_path=tmp_path / "cache"), allow_records=True
+    )
+    result = invoke_tool(server, "samsung_health_read_records", {"manifest_id": "hrv", "limit": 1})
+    assert result["ok"]
+    assert result["data"]["next_offset"] == 1
+    assert result["data"]["records"] == [
+        {
+            "datauuid": "[REDACTED]",
+            "binning_data": "[REDACTED]",
+            "hrv_intervals": [
+                {"start_time": 1700000000000, "end_time": 1700000060000, "rmssd": 21.5, "sdnn": 30}
+            ],
+        }
+    ]
+    assert "hrv_intervals" not in redact_raw_records([{"binning_data": payload}])[0]
+    for bad in (
+        "invalid!",
+        encode(b"["),
+        encode(b" " * 1_048_577),
+        encode(b'[{"start_time":1,"end_time":2,"rmssd":NaN,"sdnn":1}]'),
+        encode(b'[{"start_time":true,"end_time":2,"rmssd":1,"sdnn":1}]'),
+    ):
+        assert redact_raw_records([{"binning_data": bad}], hrv=True) == [
+            {"binning_data": "[REDACTED]"}
+        ]
 
 
 def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
