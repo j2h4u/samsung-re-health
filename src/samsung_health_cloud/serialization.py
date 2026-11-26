@@ -140,7 +140,7 @@ def redact_secrets(data: Any) -> Any:
 
 def _hrv_intervals(value: Any) -> list[dict[str, int | float]] | None:
     # Bound both input and inflated output before parsing untrusted cached data.
-    max_size = 1_048_576
+    max_size = 32 * 1024
     if not isinstance(value, str) or len(value) > 4 * ((max_size + 2) // 3):
         return None
     try:
@@ -203,9 +203,7 @@ def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> l
                 # Unknown key -> fail closed
                 cleaned[k] = "[REDACTED]"
         if hrv and "binning_data" in record:
-            intervals = _hrv_intervals(record["binning_data"])
-            if intervals is not None:
-                cleaned["hrv_intervals"] = intervals
+            cleaned["hrv_intervals"] = _hrv_intervals(record["binning_data"])
         redacted_list.append(cleaned)
     return redacted_list
 

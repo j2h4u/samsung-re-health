@@ -242,12 +242,12 @@ def test_hrv_intervals_are_bounded_typed_and_private(tmp_path, monkeypatch):
     for bad in (
         "invalid!",
         encode(b"["),
-        encode(b" " * 1_048_577),
+        encode(b" " * (32 * 1024 + 1)),
         encode(b'[{"start_time":1,"end_time":2,"rmssd":NaN,"sdnn":1}]'),
         encode(b'[{"start_time":true,"end_time":2,"rmssd":1,"sdnn":1}]'),
     ):
         assert redact_raw_records([{"binning_data": bad}], hrv=True) == [
-            {"binning_data": "[REDACTED]"}
+            {"binning_data": "[REDACTED]", "hrv_intervals": None}
         ]
 
 

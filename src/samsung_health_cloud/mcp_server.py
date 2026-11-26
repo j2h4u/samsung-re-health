@@ -192,7 +192,7 @@ class SamsungHealthMcpServer:
         if self.allow_records:
             self._register_tool(
                 name="samsung_health_read_records",
-                description="Retrieve bounded, privacy-redacted cached records; HRV records include decoded HRV intervals when valid.",
+                description="Retrieve bounded, privacy-redacted cached records; HRV intervals are decoded or null if invalid or oversized.",
                 input_schema={
                     "type": "object",
                     "required": ["manifest_id"],
