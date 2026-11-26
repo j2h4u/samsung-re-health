@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import time
 from datetime import date, datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any, Self
 
@@ -12,7 +13,6 @@ from .analysis_engine import HealthAnalysisEngine, period_bounds
 from .analytics import HealthAnalytics
 from .auth import HealthAuth
 from .cache import HealthCache
-from .catalog import CatalogStore
 from .config import HealthConfig
 from .credentials import load_master_credentials
 from .data import CloudDataClient
@@ -27,13 +27,31 @@ from .universal import resolve_manifest
 __all__ = ["SamsungHealthClient", "SamsungHealthLocalClient"]
 
 
+def _publication_read(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._cache.publication_lock():
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
+def _sync_locked(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._cache.sync_lock():
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
 class SamsungHealthLocalClient:
     """Offline-only facade for inspecting local mirror, running analytics, and resolving schemas."""
 
     def __init__(self, config: HealthConfig | None = None) -> None:
         self.config = config or HealthConfig()
         self._cache = HealthCache(self.config.cache_path)
-        self._catalog_store = CatalogStore(self.config.catalog_path)
+        self._catalog_store = self._cache
         self._analysis_engine = HealthAnalysisEngine(self._cache, timezone=self.config.timezone)
         self._analytics = HealthAnalytics(self._cache, timezone=self.config.timezone)
 
@@ -48,11 +66,15 @@ class SamsungHealthLocalClient:
         return self._cache
 
     @property
-    def catalog_store(self) -> CatalogStore:
+    def catalog_store(self) -> HealthCache:
         return self._catalog_store
 
+    def _cache_has_catalog(self) -> bool:
+        with self._cache._connect() as db:
+            return bool(db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone())
+
     def doctor(self) -> dict[str, object]:
-        manifests = self._catalog_store.load() if self.config.catalog_path.exists() else []
+        manifests = self._catalog_store.load() if self._cache_has_catalog() else []
         state_dir = self.config.state_path.parent
         usage_dir = state_dir if state_dir.exists() else Path.home()
         usage = shutil.disk_usage(usage_dir)
@@ -68,7 +90,7 @@ class SamsungHealthLocalClient:
 
         state_exists = self.config.state_path.exists()
         cache_exists = self.config.cache_path.exists()
-        catalog_exists = self.config.catalog_path.exists()
+        catalog_exists = self._cache_has_catalog()
 
         return {
             "ok": bool(cache_exists or catalog_exists),
@@ -77,7 +99,7 @@ class SamsungHealthLocalClient:
             "master_state_valid": master_valid,
             "health_state_path": str(self.config.state_path),
             "health_state_present": state_exists,
-            "catalog_path": str(self.config.catalog_path),
+            "catalog_path": str(self.config.cache_path),
             "catalog_present": catalog_exists,
             "catalog_count": len(manifests),
             "cache_db": str(self.config.cache_path),
@@ -119,6 +141,7 @@ class SamsungHealthLocalClient:
                 for item in sorted(matches, key=lambda m: m.manifest_id)
             ]
 
+    @_publication_read
     def inventory(self, manifest_id: str | None = None) -> dict[str, object]:
         if manifest_id:
             manifests = self._catalog_store.load()
@@ -148,6 +171,7 @@ class SamsungHealthLocalClient:
             target_day = day
         return self._analytics.summary(target_day)
 
+    @_publication_read
     def analyze(
         self,
         health_type: str,
@@ -254,6 +278,7 @@ class SamsungHealthLocalClient:
         s, u = period_bounds(sel_period, today, tz=self.config.timezone)
         return self._analysis_engine.generic(resolved.manifest_id, s, u)
 
+    @_publication_read
     def read_data(
         self,
         manifest_id: str,
@@ -352,6 +377,7 @@ class SamsungHealthClient(SamsungHealthLocalClient):
             "registration_id_present": bool(state.registration_id),
         }
 
+    @_sync_locked
     def sync(
         self,
         manifest_id: str | None = None,

@@ -7,6 +7,10 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from .exceptions import SamsungHealthCloudError
+from .file_lock import SidecarLock
+from .models import ManifestInfo
+
 
 class HealthCache:
     """Private SQLite cache of Samsung Health cloud envelopes."""
@@ -28,6 +32,10 @@ class HealthCache:
         with self._connect() as db:
             db.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS manifests (
+                    manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL,
+                    manifest_version INTEGER NOT NULL, push_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS documents (
                     manifest_id TEXT NOT NULL,
                     document_id TEXT NOT NULL,
@@ -88,6 +96,75 @@ class HealthCache:
             sidecar = Path(f"{self.path}{suffix}")
             if sidecar.exists():
                 os.chmod(sidecar, 0o600)
+
+    def sync_lock(self):
+        return SidecarLock(self.path.with_name(self.path.name + ".sync.lock"))
+
+    def publication_lock(self, *, exclusive: bool = False):
+        # Compound reads span connections; this lock excludes only publication, not network sync.
+        return SidecarLock(
+            self.path.with_name(self.path.name + ".publication.lock"), exclusive=exclusive
+        )
+
+    def load(self) -> list[ManifestInfo]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM manifests ORDER BY manifest_id").fetchall()
+        if not rows:
+            raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
+        return [ManifestInfo(*row) for row in rows]
+
+    def publish_stream(self, stage: Path, manifest: ManifestInfo) -> None:
+        """Publish a completed staged stream into an empty live stream, atomically."""
+        if not stage.is_file() or stage.resolve() == self.path.resolve():
+            raise SamsungHealthCloudError("invalid staged cache")
+        stage_cache = HealthCache(stage)
+        with self.sync_lock(), stage_cache.sync_lock(), self.publication_lock(exclusive=True):  # noqa: SIM117
+            with self._connect() as db:
+                db.execute("ATTACH DATABASE ? AS stage", (str(stage),))
+                db.execute("BEGIN IMMEDIATE")
+                mid = manifest.manifest_id
+                staged = db.execute(
+                    "SELECT * FROM stage.manifests WHERE manifest_id = ?", (mid,)
+                ).fetchone()
+                state = db.execute(
+                    "SELECT * FROM stage.sync_state WHERE manifest_id = ?", (mid,)
+                ).fetchone()
+                checkpoint = db.execute(
+                    "SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?", (mid,)
+                ).fetchone()
+                count = db.execute(
+                    "SELECT count(*) FROM stage.documents WHERE manifest_id = ?", (mid,)
+                ).fetchone()[0]
+                if (
+                    not staged
+                    or ManifestInfo(*staged) != manifest
+                    or not state
+                    or state["error"] is not None
+                    or state["schema_revision"] != manifest.schema_revision
+                    or state["record_count"] != count
+                    or not checkpoint
+                    or checkpoint["schema_revision"] != manifest.schema_revision
+                    or db.execute(
+                        "SELECT 1 FROM stage.sync_snapshots WHERE manifest_id = ?", (mid,)
+                    ).fetchone()
+                ):
+                    raise SamsungHealthCloudError("staged stream is incomplete or mismatched")
+                for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
+                    if db.execute(
+                        f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1", (mid,)
+                    ).fetchone():
+                        raise SamsungHealthCloudError(
+                            "live stream is not empty; publication requires a fresh stream"
+                        )
+                old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
+                if old and ManifestInfo(*old) == manifest:
+                    raise SamsungHealthCloudError("stream revision is already active")
+                for table in ("documents", "sync_state", "sync_checkpoints"):
+                    db.execute(
+                        f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
+                        (mid,),
+                    )
+                db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
 
     @staticmethod
     def _document_id(envelope: dict, data_json: str) -> str:

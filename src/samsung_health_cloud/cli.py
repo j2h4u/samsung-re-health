@@ -25,7 +25,7 @@ from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT, HealthAnalytics
 from .auth import HealthAuth, SamsungHealthCloudError
 from .cache import HealthCache
-from .catalog import CatalogStore, ManifestInfo
+from .catalog import ManifestInfo
 from .credentials import default_master_state_path, resolve_master_state_path
 from .data import CloudDataClient
 from .exceptions import (
@@ -352,14 +352,14 @@ def _master_state_for_consumption(path: Path) -> Path:
 
 def _doctor(args: argparse.Namespace) -> dict[str, object]:
     master_state = _master_state_for_consumption(args.master_state)
-    catalog = CatalogStore(args.catalog).load() if args.catalog.exists() else []
+    catalog = HealthCache(args.cache).load() if args.cache.exists() else []
     usage = shutil.disk_usage(args.state.parent if args.state.parent.exists() else Path.home())
     return {
         "ok": all(
             (
                 master_state.exists(),
                 args.state.exists(),
-                args.catalog.exists(),
+                bool(catalog),
                 args.cache.exists(),
             )
         ),
@@ -368,7 +368,7 @@ def _doctor(args: argparse.Namespace) -> dict[str, object]:
         "health_state_mode": oct(args.state.stat().st_mode & 0o777)
         if args.state.exists()
         else None,
-        "catalog_present": args.catalog.exists(),
+        "catalog_present": bool(catalog),
         "catalog_count": len(catalog),
         "cache_present": args.cache.exists(),
         "free_bytes": usage.free,
@@ -445,7 +445,7 @@ def _service(
 
 
 def _catalog(client: httpx.Client, args: argparse.Namespace) -> list[ManifestInfo]:
-    manifests = CatalogStore(args.catalog).load()
+    manifests = HealthCache(args.cache).load()
     if not manifests:
         raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
     return manifests
@@ -776,6 +776,27 @@ def install_account_handler(master_path: str | Path | None = None) -> dict[str, 
 
 
 def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
+    if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
+        cache = HealthCache(args.cache)
+        with cache.publication_lock():
+            return _dispatch_locked(args)
+    if args.command in (
+        "sync",
+        "analyze",
+        "data",
+        "summary",
+        "steps",
+        "sleep",
+        "heart-rate",
+        "weight",
+    ):
+        cache = HealthCache(args.cache)
+        with cache.sync_lock():
+            return _dispatch_locked(args)
+    return _dispatch_locked(args)
+
+
+def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command == "install-handler":
         return install_account_handler(args.master_state), 0
     if args.command == "account-status":
@@ -814,11 +835,18 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
         if args.command == "inventory" and not getattr(args, "query", None):
             return cache.global_inventory(), 0
         if args.command == "analyze" and args.query.lower().replace("-", "_") in {
-            "sleep", "night", "sleep_analysis", "activity", "distance", "steps",
-            "step_daily_trend", "exercise", "workout",
+            "sleep",
+            "night",
+            "sleep_analysis",
+            "activity",
+            "distance",
+            "steps",
+            "step_daily_trend",
+            "exercise",
+            "workout",
         }:
             return _analysis_report(args, cache, []), 0
-        manifests = CatalogStore(args.catalog).load()
+        manifests = HealthCache(args.cache).load()
         if args.command == "types":
             return [
                 asdict(item)
