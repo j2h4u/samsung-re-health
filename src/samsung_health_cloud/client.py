@@ -313,12 +313,13 @@ class SamsungHealthLocalClient:
                 limit=limit,
                 offset=offset,
             )
-        rows = self._cache.records(
+        return self._cache.records(
             resolved.manifest_id,
             since_ms=since_val,
             until_ms=until_val,
+            limit=limit,
+            offset=offset,
         )
-        return rows[offset : offset + limit] if limit is not None else rows[offset:]
 
 
 class SamsungHealthClient(SamsungHealthLocalClient):

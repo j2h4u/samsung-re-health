@@ -338,7 +338,15 @@ class HealthCache:
             )
             return written, deleted
 
-    def records(self, manifest_id: str, *, since_ms: int, until_ms: int) -> list[dict]:
+    def records(
+        self,
+        manifest_id: str,
+        *,
+        since_ms: int,
+        until_ms: int,
+        limit: int = -1,
+        offset: int = 0,
+    ) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
                 """
@@ -347,8 +355,9 @@ class HealthCache:
                   AND end_time >= ?
                   AND start_time <= ?
                 ORDER BY start_time
+                LIMIT ? OFFSET ?
                 """,
-                (manifest_id, since_ms, until_ms),
+                (manifest_id, since_ms, until_ms, limit, offset),
             ).fetchall()
         records = []
         for row in rows:

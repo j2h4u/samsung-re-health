@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 from threading import Event
 
+from conftest import seed_published_catalog
+
 from samsung_health_cloud import HealthConfig
+from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import (
     create_mcp_server,
     invoke_tool,
@@ -12,7 +15,6 @@ from samsung_health_cloud.mcp_server import (
     main,
 )
 from samsung_health_cloud.serialization import redact_raw_records
-from conftest import seed_published_catalog
 
 
 def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
@@ -192,7 +194,7 @@ def test_raw_record_redaction_is_explicit_allowlist_and_fail_closed():
     )
 
 
-def test_hrv_intervals_are_bounded_typed_and_private(tmp_path, monkeypatch):
+def test_hrv_intervals_are_bounded_typed_and_private(tmp_path):
     def encode(data):
         return base64.b64encode(gzip.compress(data)).decode()
 
@@ -210,32 +212,22 @@ def test_hrv_intervals_are_bounded_typed_and_private(tmp_path, monkeypatch):
         ).encode()
     )
 
-    class FakeClient:
-        def __init__(self, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def read_data(self, **kwargs):
-            return [{"datauuid": "private", "binning_data": payload}]
-
-        def types(self, query):
-            return [{"manifest_id": "com.samsung.health.hrv"}]
-
-    monkeypatch.setattr("samsung_health_cloud.mcp_server.SamsungHealthLocalClient", FakeClient)
-    server = create_mcp_server(
-        config=HealthConfig(cache_path=tmp_path / "cache"), allow_records=True
+    manifest = "com.samsung.health.hrv"
+    cache = HealthCache(tmp_path / "cache")
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 0, 1, '')", (manifest,))
+    cache.upsert_documents(
+        manifest,
+        [{"data": {"datauuid": "private", "start_time": 1700000000000, "binning_data": payload}}],
     )
+    server = create_mcp_server(config=HealthConfig(cache_path=cache.path), allow_records=True)
     result = invoke_tool(server, "samsung_health_read_records", {"manifest_id": "hrv", "limit": 1})
     assert result["ok"]
     assert result["data"]["next_offset"] == 1
     assert result["data"]["records"] == [
         {
             "datauuid": "[REDACTED]",
+            "start_time": 1700000000000,
             "binning_data": "[REDACTED]",
             "hrv_intervals": [
                 {"start_time": 1700000000000, "end_time": 1700000060000, "rmssd": 21.5, "sdnn": 30}
