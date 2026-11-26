@@ -149,3 +149,18 @@ def test_process_crash_rolls_back_publication(tmp_path):
         if process.is_alive():
             process.kill()
             process.join()
+
+
+def test_publish_rejects_malformed_staged_document(tmp_path):
+    live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
+    manifest = ManifestInfo("com.samsung.health.example", 2, 1)
+    seed(stage, manifest)
+    with stage._connect() as db:
+        db.execute(
+            "UPDATE documents SET envelope_json = '{}' WHERE manifest_id = ?",
+            (manifest.manifest_id,),
+        )
+    with pytest.raises(SamsungHealthCloudError, match="incomplete or mismatched"):
+        live.publish_stream(stage.path, manifest)
+    assert not live.catalog_exists()
+    assert live.total_records(manifest.manifest_id) == 0

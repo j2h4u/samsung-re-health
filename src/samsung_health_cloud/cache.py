@@ -151,7 +151,15 @@ class HealthCache:
                     or state["schema_revision"] != manifest.schema_revision
                     or state["record_count"] != count
                     or not checkpoint
+                    or type(checkpoint["checkpoint"]) is not int
+                    or checkpoint["checkpoint"] < 0
                     or checkpoint["schema_revision"] != manifest.schema_revision
+                    or db.execute(
+                        "SELECT 1 FROM stage.documents WHERE manifest_id = ? AND "
+                        "CASE WHEN json_valid(envelope_json) THEN "
+                        "coalesce(json_type(envelope_json, '$.data') != 'object', 1) ELSE 1 END LIMIT 1",
+                        (mid,),
+                    ).fetchone()
                     or db.execute(
                         "SELECT 1 FROM stage.sync_snapshots WHERE manifest_id = ?", (mid,)
                     ).fetchone()
