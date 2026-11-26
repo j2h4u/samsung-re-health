@@ -46,7 +46,11 @@ def test_all_observation_outcomes(tmp_path, monkeypatch, capsys):
     result, report, requests = run(tmp_path, monkeypatch, capsys, rows, response)
     assert result == 0
     assert report["counts"] == {s: 1 for s in catalog_observer._STATUSES}
-    assert report["actionable"] == dict(zip(catalog_observer._STATUSES[1:], ([name] for name in NAMES[1:]), strict=True))
+    assert {key: [row["name"] for row in value] for key, value in report["actionable"].items()} == dict(
+        zip(catalog_observer._STATUSES[1:], ([name] for name in NAMES[1:]), strict=True)
+    )
+    assert report["actionable"]["higher"][0]["observed_revision"] == 3
+    assert report["actionable"]["missing"][0]["observed_revision"] is None
     assert len(requests) == 2
 
 

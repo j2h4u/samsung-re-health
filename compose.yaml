@@ -27,6 +27,19 @@ services:
     volumes:
       - /srv/samsung-health:/data
 
+  samsung-catalog:
+    profiles: [catalog]
+    image: j2h4u/samsung-health:local
+    entrypoint: ["python", "-m", "samsung_health_cloud.catalog_observer"]
+    command: ["--authorization-file", "/run/samsung-manifest.env"]
+    volumes:
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/.env
+        target: /run/samsung-manifest.env
+        read_only: true
+        bind:
+          create_host_path: false
+
   samsung-login:
     profiles: [login]
     build:

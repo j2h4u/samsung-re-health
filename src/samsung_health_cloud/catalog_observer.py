@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import stat
 import sys
 from datetime import UTC, datetime
@@ -15,9 +14,8 @@ import httpx
 
 from .catalog_refresh import _DEVICE_HEADERS
 from .exceptions import SamsungHealthCloudError
-from .manifest_resolver import ManifestResolver, Resolution
+from .manifest_resolver import _NAME, ManifestResolver, Resolution
 
-_NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
 _STATUSES = ("unchanged", "higher", "lower", "same_revision_version_changed", "missing", "conflicting")
 
 
@@ -80,7 +78,14 @@ def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tu
                 status = "unchanged"
         counts[status] += 1
         if status != "unchanged":
-            actionable[status].append(entry.name)
+            old_revision, old_version = catalog[entry.name]
+            actionable[status].append({
+                "name": entry.name,
+                "published_revision": old_revision,
+                "published_version": old_version,
+                "observed_revision": entry.manifest.schema_revision if entry.manifest else None,
+                "observed_version": entry.manifest.manifest_version if entry.manifest else None,
+            })
     return counts, actionable
 
 
@@ -88,15 +93,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authorization-file", type=Path, required=True)
     args = parser.parse_args(argv)
-    report = {"observed_at": datetime.now(UTC).isoformat()}
+    report = {"checked_at": datetime.now(UTC).isoformat()}
+    phase = "input"
     try:
         catalog = _catalog()
+        phase = "authorization"
         authorization = _authorization(args.authorization_file)
+        phase = "resolver"
         with httpx.Client(trust_env=False) as client:
             resolution = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS).resolve(list(catalog))
         report["counts"], report["actionable"] = _classify(catalog, resolution)
     except (SamsungHealthCloudError, ValueError):
-        report["error"] = "catalogue observation failed"
+        report["error"] = phase
         print(json.dumps(report, sort_keys=True))
         return 1
     print(json.dumps(report, sort_keys=True))
