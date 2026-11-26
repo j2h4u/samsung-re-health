@@ -1,10 +1,12 @@
 import json
+import os
 from pathlib import Path
 
 import jsonschema
 import pytest
 
 from samsung_health_cloud import cli
+from conftest import seed_published_catalog
 
 SCHEMAS_DIR = Path(__file__).parent.parent.parent / "schemas" / "cli" / "v1"
 
@@ -38,6 +40,7 @@ def test_cli_status_json_envelope(tmp_path: Path, capsys, response_envelope_sche
 
 
 def test_cli_types_json_envelope(tmp_path: Path, capsys, response_envelope_schema):
+    seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
     exit_code = cli.main(["types"])
     assert exit_code == 0
     captured = capsys.readouterr()

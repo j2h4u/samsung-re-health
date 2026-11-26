@@ -3,16 +3,19 @@
 import httpx
 
 from samsung_health_cloud.cache import HealthCache
-from samsung_health_cloud.catalog import CatalogStore, ManifestInfo
+from samsung_health_cloud.catalog import ManifestInfo
 from samsung_health_cloud.data import CloudDataClient
 from samsung_health_cloud.sync import CacheSynchronizer
 
 
 def test_published_revision_reuses_checkpoint(tmp_path):
-    store = CatalogStore(tmp_path / "catalog.json")
     manifest = ManifestInfo("com.samsung.health.exercise", 17, 1)
-    store.save([manifest])
     cache = HealthCache(tmp_path / "cache.sqlite3")
+    with cache._connect() as db:
+        db.execute(
+            "INSERT INTO manifests VALUES (?, ?, ?, ?)",
+            (manifest.manifest_id, manifest.schema_revision, manifest.manifest_version, manifest.push_id),
+        )
     cache.apply_events(manifest.manifest_id, [], [], 123, 17)
     requests = []
 
@@ -22,7 +25,7 @@ def test_published_revision_reuses_checkpoint(tmp_path):
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         syncer = CacheSynchronizer(cache, CloudDataClient(http), cloud_authorization="synthetic")
-        result = syncer.sync(store.load())
+        result = syncer.sync(cache.load())
     assert result["failed_manifests"] == 0
     assert requests and all(request.url.path.endswith("/events") for request in requests)
-    assert store.load() == [manifest]
+    assert cache.load() == [manifest]

@@ -12,7 +12,6 @@ def test_config_defaults():
     assert isinstance(config.master_state_path, Path)
     assert isinstance(config.state_path, Path)
     assert isinstance(config.cache_path, Path)
-    assert isinstance(config.catalog_path, Path)
     assert config.device_profile.model_name != ""
     assert config.device_profile.alias == "Samsung Health Cloud Client"
 

@@ -9,6 +9,7 @@ from samsung_health_cloud import (
     UsageError,
 )
 from samsung_health_cloud.cache import HealthCache
+from conftest import seed_published_catalog
 
 
 def test_local_client_analyze_sleep(tmp_path: Path):
@@ -97,6 +98,7 @@ def test_local_client_read_data(tmp_path: Path):
             }
         ],
     )
+    seed_published_catalog(db_path)
     config = HealthConfig(cache_path=db_path)
     with SamsungHealthLocalClient(config=config) as client:
         records = client.read_data("weight", limit=10)

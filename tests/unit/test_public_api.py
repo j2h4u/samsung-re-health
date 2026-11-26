@@ -9,6 +9,7 @@ from samsung_health_cloud import (
     SamsungHealthLocalClient,
     __version__,
 )
+from conftest import seed_published_catalog
 
 
 def test_package_exports():
@@ -27,13 +28,14 @@ def test_local_client_offline_without_credentials(tmp_path: Path):
         master_state_path=tmp_path / "nonexistent_master.json",
         state_path=tmp_path / "nonexistent_state.json",
     )
+    seed_published_catalog(config.cache_path)
     with SamsungHealthLocalClient(config=config) as client:
         status_info = client.cache_status()
         assert "records" in status_info
 
         types_list = client.types()
         assert isinstance(types_list, list)
-        assert len(types_list) > 0  # Loads bundled baseline catalog
+        assert len(types_list) > 0  # Reads manifests seeded in this test's SQLite cache.
 
         doc = client.doctor()
         assert "cache_db" in doc

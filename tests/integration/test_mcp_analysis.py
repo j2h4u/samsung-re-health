@@ -3,6 +3,7 @@ from pathlib import Path
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from conftest import seed_published_catalog
 
 
 def test_mcp_analyze_tool_against_local_cache(tmp_path: Path):
@@ -35,7 +36,9 @@ def test_mcp_analyze_tool_against_local_cache(tmp_path: Path):
 
 
 def test_mcp_types_and_status_tools(tmp_path: Path):
-    config = HealthConfig(cache_path=tmp_path / "empty.sqlite3")
+    cache_path = tmp_path / "empty.sqlite3"
+    seed_published_catalog(cache_path)
+    config = HealthConfig(cache_path=cache_path)
     server = create_mcp_server(config=config)
 
     types_res = invoke_tool(server, "samsung_health_types", {})

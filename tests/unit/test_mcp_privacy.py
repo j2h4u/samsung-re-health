@@ -3,6 +3,7 @@ from pathlib import Path
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from conftest import seed_published_catalog
 
 
 def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
@@ -24,6 +25,7 @@ def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
         for i in range(100)
     ]
     cache.upsert_documents("com.samsung.health.weight", docs)
+    seed_published_catalog(db_path)
 
     config = HealthConfig(cache_path=db_path)
     server = create_mcp_server(config=config, allow_records=True)

@@ -11,7 +11,6 @@ def test_empty_home_reports_missing_catalog_and_keeps_local_operations(tmp_path:
         master_state_path=tmp_path / "master.json",
         state_path=tmp_path / "state.json",
         cache_path=tmp_path / "health.sqlite3",
-        catalog_path=tmp_path / "manifests.json",
     )
     with SamsungHealthLocalClient(config=config) as client:
         with pytest.raises(SamsungHealthCloudError, match="catalog"):

@@ -1,3 +1,5 @@
+import os
+
 import httpx
 import pytest
 
@@ -11,6 +13,7 @@ from samsung_health_cloud.cli import (
     _validate_analysis_options,
     build_parser,
 )
+from conftest import seed_published_catalog
 
 
 def test_cli_exposes_complete_read_only_commands():
@@ -179,11 +182,13 @@ def test_limited_does_not_consume_an_extra_cloud_record():
 
 
 def test_cli_redacts_network_exception_details(monkeypatch, capsys):
-    def fail_catalog(client, args):
+    seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
+
+    def fail_service(client, args, store):
         raise httpx.ConnectError("request URL contained secret-material")
 
-    monkeypatch.setattr(cli, "_catalog", fail_catalog)
-    result = cli.main(["manifests", "list"])
+    monkeypatch.setattr(cli, "_service", fail_service)
+    result = cli.main(["sync"])
     captured = capsys.readouterr()
     assert result in (2, 4)
     assert "network request failed" in captured.err
@@ -227,6 +232,8 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
 
     state_path = tmp_path / "state.json"
     cache_path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(cache_path)
+    monkeypatch.setenv("SAMSUNG_HEALTH_CACHE", str(cache_path))
 
     def mock_handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -340,6 +347,8 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
 
 def test_cli_canonical_and_legacy_prog_deprecation(monkeypatch, capsys):
     import sys
+
+    seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
 
     # 1. Canonical executable name: no deprecation warning
     monkeypatch.setattr(sys, "argv", ["/usr/bin/samsung-re-health", "types"])

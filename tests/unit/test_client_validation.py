@@ -4,10 +4,13 @@ import pytest
 
 from samsung_health_cloud import HealthConfig, SamsungHealthClient, SamsungHealthLocalClient
 from samsung_health_cloud.exceptions import UsageError
+from conftest import seed_published_catalog
 
 
 def test_read_data_argument_validation(tmp_path: Path):
-    client = SamsungHealthLocalClient(HealthConfig(cache_path=tmp_path / "cache.sqlite3"))
+    cache_path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(cache_path)
+    client = SamsungHealthLocalClient(HealthConfig(cache_path=cache_path))
 
     # limit bounds
     with pytest.raises(UsageError, match="limit"):

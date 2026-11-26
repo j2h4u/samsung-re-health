@@ -12,6 +12,7 @@ from samsung_health_cloud.mcp_server import (
     main,
 )
 from samsung_health_cloud.serialization import redact_raw_records
+from conftest import seed_published_catalog
 
 
 def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
@@ -20,6 +21,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
 
     sync_started = Event()
     release_sync = Event()
+    seed_published_catalog(tmp_path / "empty.sqlite3")
 
     def sync(_server, **_kwargs):
         sync_started.set()
@@ -104,7 +106,9 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
 
 
 def test_mcp_protocol_direct_call_policy(tmp_path: Path):
-    config = HealthConfig(cache_path=tmp_path / "empty.sqlite3")
+    cache_path = tmp_path / "empty.sqlite3"
+    seed_published_catalog(cache_path)
+    config = HealthConfig(cache_path=cache_path)
     server = create_mcp_server(config=config, allow_records=False, allow_sync=False)
 
     # 1. Test status call without network auth initialization
@@ -256,7 +260,9 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
 
     from mcp.types import CallToolResult, TextContent
 
-    config = HealthConfig(cache_path=tmp_path / "empty.sqlite3")
+    cache_path = tmp_path / "empty.sqlite3"
+    seed_published_catalog(cache_path)
+    config = HealthConfig(cache_path=cache_path)
     server = create_mcp_server(config=config)
 
     # 1. Test dict payload (status)
@@ -291,12 +297,17 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
 
     synthetic_home = tmp_path / "synthetic_home"
     synthetic_home.mkdir(mode=0o700)
+    cache_path = synthetic_home / ".local" / "share" / "samsung-health-cloud" / "health.sqlite3"
+    seed_published_catalog(cache_path)
     smoke_env = {
         **os.environ,
         "HOME": str(synthetic_home),
         "XDG_CONFIG_HOME": str(synthetic_home / ".config"),
         "XDG_DATA_HOME": str(synthetic_home / ".local" / "share"),
         "XDG_STATE_HOME": str(synthetic_home / ".local" / "state"),
+        "SAMSUNG_ACCOUNT_MASTER_STATE": str(synthetic_home / ".config" / "samsung-account" / "master.json"),
+        "SAMSUNG_HEALTH_STATE": str(synthetic_home / ".local" / "state" / "samsung-health-cloud" / "state.json"),
+        "SAMSUNG_HEALTH_CACHE": str(cache_path),
     }
 
     proc = subprocess.Popen(
