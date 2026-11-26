@@ -15,7 +15,6 @@ from xml.etree import ElementTree
 
 import httpx
 
-from .catalog import _correct_known_revisions
 from .exceptions import SamsungHealthCloudError
 from .manifest_resolver import ManifestResolver, Resolution
 from .models import ManifestInfo
@@ -31,13 +30,13 @@ _DEVICE_HEADERS = {
 }
 
 
-def _active_catalog(path: Path) -> tuple[list[ManifestInfo], list[ManifestInfo]]:
+def _active_catalog(path: Path) -> list[ManifestInfo]:
     try:
         data = json.loads(path.read_bytes())
         raw = [ManifestInfo(**item) for item in data["manifests"]]
         if not raw or len({item.manifest_id for item in raw}) != len(raw):
             raise ValueError
-        return raw, _correct_known_revisions(raw)
+        return raw
     except (OSError, ValueError, KeyError, TypeError):
         raise SamsungHealthCloudError("cannot read a valid, nonempty active catalogue") from None
 
@@ -66,20 +65,17 @@ def _apk_names(path: Path) -> set[str]:
         raise SamsungHealthCloudError("cannot read valid manifest XML resources from APK") from None
 
 
-def _compare(raw: list[ManifestInfo], effective: list[ManifestInfo], resolved: Resolution) -> tuple[list[dict], list[ManifestInfo]]:
+def _compare(raw: list[ManifestInfo], resolved: Resolution) -> tuple[list[dict], list[ManifestInfo]]:
     raw_by_name = {item.manifest_id: item for item in raw}
-    effective_by_name = {item.manifest_id: item for item in effective}
     report = []
     candidate = []
     for entry in resolved.entries:
         old = raw_by_name[entry.name]
-        current = effective_by_name[entry.name]
         manifest = entry.manifest
         report.append({
             "name": entry.name,
             "status": entry.status,
             "on_disk_revision": old.schema_revision,
-            "effective_revision": current.schema_revision,
             "resolved_revision": manifest.schema_revision if manifest else None,
             "on_disk_version": old.manifest_version,
             "resolved_version": manifest.manifest_version if manifest else None,
@@ -121,11 +117,11 @@ def main(argv: list[str] | None = None) -> int:
         authorization = os.environ.get("SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION")
         if not authorization:
             raise SamsungHealthCloudError("set SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION in the environment")
-        raw, effective = _active_catalog(args.active)
+        raw = _active_catalog(args.active)
         with httpx.Client(trust_env=False) as client:
             resolver = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS)
             active = resolver.resolve([item.manifest_id for item in raw])
-            report["active"], candidate = _compare(raw, effective, active)
+            report["active"], candidate = _compare(raw, active)
             if args.apk:
                 try:
                     extra_names = _apk_names(args.apk) - {item.manifest_id for item in raw}

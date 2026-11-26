@@ -352,14 +352,14 @@ def _master_state_for_consumption(path: Path) -> Path:
 
 def _doctor(args: argparse.Namespace) -> dict[str, object]:
     master_state = _master_state_for_consumption(args.master_state)
-    catalog = CatalogStore(args.catalog).load()
+    catalog = CatalogStore(args.catalog).load() if args.catalog.exists() else []
     usage = shutil.disk_usage(args.state.parent if args.state.parent.exists() else Path.home())
     return {
         "ok": all(
             (
                 master_state.exists(),
                 args.state.exists(),
-                args.catalog.exists() or len(catalog) > 0,
+                args.catalog.exists(),
                 args.cache.exists(),
             )
         ),
@@ -368,7 +368,7 @@ def _doctor(args: argparse.Namespace) -> dict[str, object]:
         "health_state_mode": oct(args.state.stat().st_mode & 0o777)
         if args.state.exists()
         else None,
-        "catalog_present": args.catalog.exists() or len(catalog) > 0,
+        "catalog_present": args.catalog.exists(),
         "catalog_count": len(catalog),
         "cache_present": args.cache.exists(),
         "free_bytes": usage.free,
@@ -811,6 +811,13 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
 
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
         cache = HealthCache(args.cache)
+        if args.command == "inventory" and not getattr(args, "query", None):
+            return cache.global_inventory(), 0
+        if args.command == "analyze" and args.query.lower().replace("-", "_") in {
+            "sleep", "night", "sleep_analysis", "activity", "distance", "steps",
+            "step_daily_trend", "exercise", "workout",
+        }:
+            return _analysis_report(args, cache, []), 0
         manifests = CatalogStore(args.catalog).load()
         if args.command == "types":
             return [

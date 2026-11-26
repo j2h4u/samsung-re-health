@@ -4,68 +4,28 @@ import json
 import os
 import tempfile
 from collections.abc import Iterable
-from dataclasses import asdict, replace
-from importlib.resources import files
+from dataclasses import asdict
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError
 from .models import ManifestInfo
 
-__all__ = ["CatalogStore", "ManifestInfo", "load_bundled_manifests"]
-
-# Verified cloud revisions. Correct only known stale values, not arbitrary
-# user revisions; loading must never rewrite the private catalog on disk.
-_SCHEMA_CORRECTIONS = {
-    "com.samsung.health.antioxidant": ({1}, 2),
-    "com.samsung.health.exercise": ({17, 35}, 36),
-    "com.samsung.health.sleep": ({18}, 19),
-    "com.samsung.health.weight": ({11, 13}, 12),
-    "com.samsung.shealth.cycle.prediction": ({4}, 5),
-    "com.samsung.shealth.mood": ({1}, 2),
-    "com.samsung.shealth.program.sleep_coaching.session": ({4}, 5),
-    "com.samsung.shealth.sleep_combined": ({8}, 9),
-    "com.samsung.shealth.tracker.pedometer_day_summary": ({6}, 7),
-}
-
-
-def _correct_known_revisions(manifests: list[ManifestInfo]) -> list[ManifestInfo]:
-    corrected = []
-    for manifest in manifests:
-        correction = _SCHEMA_CORRECTIONS.get(manifest.manifest_id)
-        if correction and manifest.schema_revision in correction[0]:
-            manifest = replace(manifest, schema_revision=correction[1])
-        corrected.append(manifest)
-    return corrected
-
-
-def load_bundled_manifests() -> list[ManifestInfo]:
-    try:
-        resource = files("samsung_health_cloud.resources").joinpath("manifests.json")
-        content = resource.read_text(encoding="utf-8")
-        payload = json.loads(content)
-        return [ManifestInfo(**entry) for entry in payload.get("manifests", [])]
-    except Exception as exc:
-        raise SamsungHealthCloudError(
-            "unable to load bundled Samsung Health manifest catalog"
-        ) from exc
+__all__ = ["CatalogStore", "ManifestInfo"]
 
 
 class CatalogStore:
-    """Private persisted catalog used by the runtime client with bundled fallback."""
+    """Private published catalog used by the runtime client."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def load(self, *, fallback_to_bundled: bool = True) -> list[ManifestInfo]:
-        if not self.path.exists():
-            if fallback_to_bundled:
-                return load_bundled_manifests()
-            return []
+    def load(self) -> list[ManifestInfo]:
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            return _correct_known_revisions(
-                [ManifestInfo(**entry) for entry in payload["manifests"]]
-            )
+            manifests = [ManifestInfo(**entry) for entry in payload["manifests"]]
+            if not manifests or len({item.manifest_id for item in manifests}) != len(manifests):
+                raise ValueError("catalog must be nonempty and have unique manifest IDs")
+            return manifests
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SamsungHealthCloudError("unable to read Samsung Health manifest catalog") from exc
 

@@ -52,7 +52,7 @@ class SamsungHealthLocalClient:
         return self._catalog_store
 
     def doctor(self) -> dict[str, object]:
-        manifests = self._catalog_store.load()
+        manifests = self._catalog_store.load() if self.config.catalog_path.exists() else []
         state_dir = self.config.state_path.parent
         usage_dir = state_dir if state_dir.exists() else Path.home()
         usage = shutil.disk_usage(usage_dir)
@@ -68,7 +68,7 @@ class SamsungHealthLocalClient:
 
         state_exists = self.config.state_path.exists()
         cache_exists = self.config.cache_path.exists()
-        catalog_exists = self.config.catalog_path.exists() or len(manifests) > 0
+        catalog_exists = self.config.catalog_path.exists()
 
         return {
             "ok": bool(cache_exists or catalog_exists),
@@ -175,7 +175,6 @@ class SamsungHealthLocalClient:
                 "options --latest, --period, --since/--until, and --all-history are mutually exclusive"
             )
 
-        manifests = self._catalog_store.load()
         norm_type = health_type.lower().replace("-", "_")
 
         tz_str = str(self.config.timezone)
@@ -238,7 +237,7 @@ class SamsungHealthLocalClient:
             return res
 
         # Generic manifest analysis
-        resolved = resolve_manifest(manifests, health_type)
+        resolved = resolve_manifest(self._catalog_store.load(), health_type)
         if compare:
             raise UsageError(f"compare is not supported for generic type '{health_type}'")
         if latest:

@@ -45,7 +45,7 @@ def test_candidate_and_report_keep_active_routing_and_extra_separate(tmp_path, m
     before = active.read_bytes()
     assert catalog_refresh.main(args) == 0
     report = json.loads(capsys.readouterr().out)
-    assert (report["active"][0]["on_disk_revision"], report["active"][0]["effective_revision"], report["active"][0]["resolved_revision"]) == (17, 36, 36)
+    assert (report["active"][0]["on_disk_revision"], report["active"][0]["resolved_revision"]) == (17, 36)
     assert report["extra"][0]["manifest"]["parent"] == A
     assert json.loads(output.read_text())["manifests"] == [{"manifest_id": A, "schema_revision": 36, "manifest_version": 2, "push_id": "original"}]
     assert active.read_bytes() == before

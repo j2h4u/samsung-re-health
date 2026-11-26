@@ -22,11 +22,9 @@
 
 Open-source projects may corroborate a field interpretation but do not outrank Samsung documentation. When the runtime registry uses `open_source`, it denotes that narrower source class rather than an official definition.
 
-### Bundled Baseline Catalog Contents
+### Published Catalog
 
-The runtime baseline catalog bundled in `src/samsung_health_cloud/resources/manifests.json` contains manifest identifiers and schema revisions but no health records or populated routing token:
-- All push IDs are strictly empty strings (`"push_id": ""`), ensuring no device or account routing tokens are packaged.
-- Revisions reflect the baseline schemas at release time. As Samsung Cloud updates data schemas over time, revisions in the bundled baseline may become superseded. When online synchronization is run (`samsung-re-health sync`), the client automatically discovers and updates local manifests with active cloud revisions.
+The runtime reads the published local catalog. Its manifest revisions and routing metadata are used as written. The catalog refresh command prepares a candidate from Samsung metadata; it does not publish the candidate or change account state.
 
 ### Attribution and Independent Verification
 

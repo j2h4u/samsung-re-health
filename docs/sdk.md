@@ -32,7 +32,7 @@ with SamsungHealthLocalClient(config=config) as client:
         print("Derived stage coverage:", analysis.get("derived_stage_coverage_percent"))
 ```
 
-This reads only the local mirror. An empty new installation can resolve bundled catalog types but naturally has no personal records until an authorized synchronization populates the cache.
+This reads only the local mirror. A published catalog is required for type resolution; an empty new installation has no personal records until an authorized synchronization populates the cache.
 
 ## Online Example
 

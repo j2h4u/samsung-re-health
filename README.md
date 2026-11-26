@@ -224,7 +224,7 @@ The default locations are selected with `platformdirs`:
 - `samsung-account/master.json`: reusable Samsung Account authorization;
 - `samsung-health-cloud/state.json`: Health-specific tokens and registration state;
 - `samsung-health-cloud/health.sqlite3`: local document mirror;
-- `samsung-health-cloud/manifests.json`: observed and bundled type catalog.
+- `samsung-health-cloud/manifests.json`: published type catalog.
 
 The master state, Health state and mirror are separate. State files use private permissions where the platform supports POSIX modes and reject unsafe symlinks, but they are not encrypted at rest. Anyone able to bypass the user account's filesystem permissions may be able to read health records or reuse a session. The package has no telemetry or intermediary proxy.
 
@@ -246,7 +246,7 @@ Keep these limits in mind:
 
 The evidence hierarchy is summarized in [docs/research-provenance.md](docs/research-provenance.md); formulas, direct-versus-derived distinctions and validation denominators are in [docs/semantic-methodology.md](docs/semantic-methodology.md) and the `schema` command.
 
-The bundled catalog helps resolve known manifests locally; it does not guarantee that every type is available for every account, region or app version. Dedicated analyses exist for activity, sleep, exercise and common daily views. Other manifests use generic inventory, schema and statistical surfaces until their semantics are better understood.
+The published catalog resolves known manifests locally; it does not guarantee that every type is available for every account, region or app version. Dedicated analyses exist for activity, sleep, exercise and common daily views. Other manifests use generic inventory, schema and statistical surfaces until their semantics are better understood.
 
 ## Current limitations
 
