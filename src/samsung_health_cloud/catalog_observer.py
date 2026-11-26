@@ -1,0 +1,107 @@
+"""Observe metadata for the active catalogue supplied on standard input."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+
+from .catalog_refresh import _DEVICE_HEADERS
+from .exceptions import SamsungHealthCloudError
+from .manifest_resolver import ManifestResolver, Resolution
+
+_NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
+_STATUSES = ("unchanged", "higher", "lower", "same_revision_version_changed", "missing", "conflicting")
+
+
+def _authorization(path: Path) -> str:
+    try:
+        with path.open(encoding="utf-8") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+                raise ValueError
+            text = source.read(65537)
+        prefix = "SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION="
+        if len(text) > 65536 or not text.startswith(prefix):
+            raise ValueError
+        value = json.loads(text[len(prefix):])
+        if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
+            raise ValueError
+        return value
+    except (OSError, ValueError, UnicodeError):
+        raise SamsungHealthCloudError("cannot read private manifest authorization file") from None
+
+
+def _catalog() -> dict[str, tuple[int, int]]:
+    try:
+        data = sys.stdin.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError
+        rows = json.loads(data)
+        if not isinstance(rows, list) or not 0 < len(rows) <= 1000:
+            raise ValueError
+        catalog = {}
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {"manifest_id", "schema_revision", "manifest_version"}:
+                raise ValueError
+            name, revision, version = row["manifest_id"], row["schema_revision"], row["manifest_version"]
+            if (not isinstance(name, str) or len(name) > 255 or not _NAME.fullmatch(name)
+                    or name in catalog or type(revision) is not int or revision < 0
+                    or type(version) is not int or version < 0):
+                raise ValueError
+            catalog[name] = (revision, version)
+        return catalog
+    except (ValueError, UnicodeError):
+        raise SamsungHealthCloudError("invalid or empty active catalogue input") from None
+
+
+def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tuple[dict, dict]:
+    counts = dict.fromkeys(_STATUSES, 0)
+    actionable = {status: [] for status in _STATUSES if status != "unchanged"}
+    for entry in resolution.entries:
+        status = entry.status
+        if entry.manifest is not None:
+            old_revision, old_version = catalog[entry.name]
+            manifest = entry.manifest
+            if manifest.schema_revision > old_revision:
+                status = "higher"
+            elif manifest.schema_revision < old_revision:
+                status = "lower"
+            elif manifest.manifest_version != old_version:
+                status = "same_revision_version_changed"
+            else:
+                status = "unchanged"
+        counts[status] += 1
+        if status != "unchanged":
+            actionable[status].append(entry.name)
+    return counts, actionable
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--authorization-file", type=Path, required=True)
+    args = parser.parse_args(argv)
+    report = {"observed_at": datetime.now(UTC).isoformat()}
+    try:
+        catalog = _catalog()
+        authorization = _authorization(args.authorization_file)
+        with httpx.Client(trust_env=False) as client:
+            resolution = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS).resolve(list(catalog))
+        report["counts"], report["actionable"] = _classify(catalog, resolution)
+    except (SamsungHealthCloudError, ValueError):
+        report["error"] = "catalogue observation failed"
+        print(json.dumps(report, sort_keys=True))
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
