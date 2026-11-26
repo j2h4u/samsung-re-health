@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Iterable
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Literal
 
 from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock
@@ -118,7 +119,9 @@ class HealthCache:
             raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
         return [ManifestInfo(*row) for row in rows]
 
-    def publish_stream(self, stage: Path, manifest: ManifestInfo) -> str:
+    def publish_stream(
+        self, stage: Path, manifest: ManifestInfo
+    ) -> Literal["published", "already_active"]:
         """Publish a completed staged stream into an empty live stream, atomically."""
         if not stage.is_file() or stage.resolve() == self.path.resolve():
             raise SamsungHealthCloudError("invalid staged cache")
@@ -172,7 +175,14 @@ class HealthCache:
                 live_state = db.execute(
                     "SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)
                 ).fetchone()
-                if old and ManifestInfo(*old) == manifest and live_checkpoint and live_state:
+                if (
+                    old
+                    and ManifestInfo(*old) == manifest
+                    and live_checkpoint
+                    and live_checkpoint["schema_revision"] == manifest.schema_revision
+                    and live_state
+                    and live_state["schema_revision"] == manifest.schema_revision
+                ):
                     return "already_active"
                 for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
                     if db.execute(

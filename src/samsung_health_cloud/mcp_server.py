@@ -338,7 +338,10 @@ class SamsungHealthMcpServer:
             raise UsageError("invalid manifest_id parameter")
         clamped_limit = limit
         clamped_offset = offset
-        with SamsungHealthLocalClient(config=self.config) as client:
+        with (
+            SamsungHealthLocalClient(config=self.config) as client,
+            client.cache.publication_lock(),
+        ):
             records = client.read_data(
                 manifest_id=manifest_id,
                 since=since,
