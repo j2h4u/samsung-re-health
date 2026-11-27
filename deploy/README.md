@@ -10,7 +10,27 @@ The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noaut
 
 Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
-The user timer runs the sync container daily at 03:20 Asia/Almaty. Install the supplied service and timer under `~/.config/systemd/user/` and reload the user manager. Start `samsung-health-sync.service` for the first run and inspect the outcome with `journalctl --user -u samsung-health-sync.service`. Check that a second run fetches only changes before enabling `samsung-health-sync.timer`.
+The user timer runs the sync container every 30 minutes at `:20` and `:50` past each hour in Asia/Almaty, offset from the catalog observer at 03:10. Install the supplied service and timer under `~/.config/systemd/user/` and reload the user manager. Start `samsung-health-sync.service` for the first run and inspect the outcome with `journalctl --user -u samsung-health-sync.service`. Check that a second run fetches only changes before enabling `samsung-health-sync.timer`.
+
+The MCP refresh socket is opt-in. It exposes no command or Docker socket to the container: an MCP request connects to the host Unix socket with no payload, and the fixed bridge asks the user systemd manager to queue `samsung-health-sync.service`. Concurrent requests are coalesced by systemd while that service is queued or running. For this path, MCP receives a read-only bind of only the trigger directory; UID 1000 can connect to the socket, whose mode is 0600. Install the sync job first, then the socket bridge, and only then recreate the MCP container so its bind mount exists:
+
+```sh
+install -Dm644 deploy/samsung-health-sync.service ~/.config/systemd/user/samsung-health-sync.service
+install -Dm644 deploy/samsung-health-sync.timer ~/.config/systemd/user/samsung-health-sync.timer
+install -Dm644 'deploy/samsung-health-refresh@.service' ~/.config/systemd/user/samsung-health-refresh@.service
+install -Dm644 deploy/samsung-health-refresh.socket ~/.config/systemd/user/samsung-health-refresh.socket
+systemctl --user daemon-reload
+systemctl --user start samsung-health-sync.service
+```
+
+After confirming the first sync completed, enable the periodic timer and on-demand socket and recreate the MCP service:
+
+```sh
+systemctl --user enable --now samsung-health-sync.timer samsung-health-refresh.socket
+docker compose up -d --force-recreate samsung-health
+```
+
+Check the timer's next run with `systemctl --user list-timers samsung-health-sync.timer`, the latest sync result with `journalctl --user -u samsung-health-sync.service`, and local cache freshness with `docker compose exec samsung-health samsung-re-health cache-status`. A refresh request only confirms that systemd accepted or already had the job queued; check the sync journal for completion or failure. Disable the socket with `systemctl --user disable --now samsung-health-refresh.socket` to remove the request path. The sync job retains its existing 512 MiB transfer budget.
 
 The catalog observer runs independently at 03:10 Asia/Almaty. Install and enable it with:
 

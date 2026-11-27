@@ -1,8 +1,8 @@
 [Unit]
-Description=Refresh the Samsung Health MCP mirror daily
+Description=Refresh the Samsung Health MCP mirror every 30 minutes
 
 [Timer]
-OnCalendar=*-*-* 03:20:00 Asia/Almaty
+OnCalendar=*-*-* *:20,50:00 Asia/Almaty
 Persistent=true
 
 [Install]

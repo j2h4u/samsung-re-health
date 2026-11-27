@@ -1,0 +1,11 @@
+[Unit]
+Description=Queue a Samsung Health mirror refresh for one MCP request
+
+[Service]
+Type=oneshot
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/systemctl --user start --no-block samsung-health-sync.service
+ExecStartPost=/usr/bin/echo accepted
+TimeoutStartSec=5s

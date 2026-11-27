@@ -6,8 +6,15 @@ services:
     restart: unless-stopped
     environment:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+      SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET: /run/samsung-health-sync/request.sock
     volumes:
       - /srv/samsung-health/.local:/data/.local
+      - type: bind
+        source: /srv/samsung-health/.sync-trigger
+        target: /run/samsung-health-sync
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - mcp-private-noauth
     healthcheck:
