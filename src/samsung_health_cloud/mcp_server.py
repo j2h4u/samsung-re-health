@@ -238,6 +238,8 @@ class SamsungHealthMcpServer:
                 input_schema={"type": "object", "properties": {}, "additionalProperties": False},
                 handler=self._tool_refresh,
                 read_only=False,
+                idempotent=False,
+                open_world=True,
             )
 
         # 8. sync (opt-in)
@@ -535,7 +537,9 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
             mcp_server,
             name,
             arguments,
-            limiter=sync_limiter if name == "samsung_health_sync" else None,
+            limiter=sync_limiter
+            if name in {"samsung_health_sync", "samsung_health_refresh"}
+            else None,
         )
         payload = result.get("data") if result["ok"] else result["error"]
         return CallToolResult(

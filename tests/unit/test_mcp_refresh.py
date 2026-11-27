@@ -24,6 +24,12 @@ def test_refresh_socket_protocol(tmp_path, reply, accepted):
     server = create_mcp_server(sync_trigger_socket=path)
     tool = next(t for t in list_registered_tools(server) if t["name"] == "samsung_health_refresh")
     assert tool["inputSchema"]["additionalProperties"] is False
+    assert tool["annotations"] == {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    }
     result = invoke_tool(server, "samsung_health_refresh", {})
     thread.join()
     assert result["ok"] is accepted
