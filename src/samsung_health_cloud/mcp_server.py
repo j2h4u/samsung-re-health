@@ -147,6 +147,15 @@ class SamsungHealthMcpServer:
                         "type": "string",
                         "description": "Metric to analyze (e.g. sleep, activity, exercise, weight)",
                     },
+                    "group_by": {
+                        "type": "string",
+                        "enum": ["day", "week", "month", "year"],
+                        "description": "Calendar bucket size; requires field, since and until",
+                    },
+                    "field": {
+                        "type": "string",
+                        "description": "Numeric measurement to aggregate, as listed by inventory",
+                    },
                     "period": {
                         "type": "string",
                         "enum": ["day", "week", "month"],
@@ -356,6 +365,8 @@ class SamsungHealthMcpServer:
         until: str | None = None,
         all_history: bool = False,
         compare: str | None = None,
+        group_by: str | None = None,
+        field: str | None = None,
         **_kwargs: Any,
     ) -> Any:
         if (
@@ -364,6 +375,8 @@ class SamsungHealthMcpServer:
             or not _MANIFEST_ID_PATTERN.fullmatch(health_type)
         ):
             raise UsageError("invalid health_type parameter")
+        if (group_by is not None or field is not None) and not self.allow_records:
+            raise UsageError("grouped analysis requires --allow-records")
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.analyze(
                 health_type=health_type,
@@ -373,6 +386,8 @@ class SamsungHealthMcpServer:
                 until=until,
                 all_history=all_history,
                 compare=compare,
+                group_by=group_by,
+                field=field,
             )
 
     def _tool_summary(self, day: str | None = None, **_kwargs: Any) -> Any:

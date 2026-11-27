@@ -387,6 +387,17 @@ class HealthCache:
             records.append(data if isinstance(data, dict) else {})
         return records
 
+    def iter_records(self, manifest_id: str, *, since_ms: int, until_ms: int):
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT envelope_json FROM documents WHERE manifest_id = ? "
+                "AND end_time >= ? AND start_time <= ?",
+                (manifest_id, since_ms, until_ms),
+            )
+            for row in rows:
+                data = json.loads(row["envelope_json"]).get("data")
+                yield data if isinstance(data, dict) else {}
+
     def mark_synced(
         self,
         manifest_id: str,

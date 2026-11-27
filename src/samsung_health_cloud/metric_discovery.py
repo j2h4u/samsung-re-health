@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from .exceptions import UsageError
+from .metric_forms import FORMS, metric_form
 from .semantics import SEMANTICS
 from .serialization import is_visible_record_field
 
@@ -281,6 +282,26 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> d
                         },
                     )
                 )
+    for (name, path), form in FORMS.items():
+        if name not in schemas or any(
+            ".".join(item.get("path", [])) == path for item in schemas[name].get("fields", [])
+        ):
+            continue
+        if needle in normalize(name) or needle in normalize(path):
+            matches.append(
+                (
+                    0 if needle in (normalize(name), normalize(path)) else 1,
+                    name,
+                    path,
+                    {
+                        "manifest_id": name,
+                        "field": path,
+                        "description": None,
+                        "unit": None,
+                        "measurement_form": form.shape,
+                    },
+                )
+            )
     matches.sort(key=lambda row: row[:3])
     return {
         "query": query,
@@ -306,8 +327,10 @@ def field_detail(
     match = next(
         (f for f in schema.get("fields", []) if ".".join(f.get("path", [])) == field), None
     )
+    form = metric_form(manifest_id, field)
+    nested_form = form if (manifest_id, field) in FORMS else None
     if match is None:
-        if not selectable:
+        if not selectable and nested_form is None:
             raise UsageError("field not found in registry")
         match = {"path": [field]}
     pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
@@ -352,6 +375,26 @@ def field_detail(
         if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score"
         else None,
     }
+    projections = [
+        path for (name, path), item in FORMS.items() if name == manifest_id and item.source == field
+    ]
+    if projections:
+        result["measurement_projections"] = projections
+    if manifest_id == "com.samsung.health.exercise" and field == "additional_internal":
+        result["relative_series"] = [
+            "additional_internal.Myotest.<data_type>.chart_data",
+            "additional_internal.Laps.intervals",
+        ]
+    if nested_form:
+        result["measurement_form"] = {
+            "shape": nested_form.shape,
+            "source": nested_form.source,
+            "field": field,
+        }
+    elif selectable:
+        result["measurement_form"] = {"shape": "scalar", "source": field, "field": field}
+    if nested_form or selectable:
+        result["grouped_analysis_supported"] = active and allow_records
     semantic = SEMANTICS.get((manifest_id, field), {})
     if "." in field:
         result["local"] = {
@@ -422,7 +465,15 @@ def discover(
             bool(cache.numeric_fields(manifest_id, [field])) if policy != "invalid" else False
         )
         selectable = policy == "declared" or (policy == "observed" and numeric_present)
-        present = numeric_present if selectable else cache.has_field_value(manifest_id, field)
+        present = (
+            numeric_present
+            if selectable
+            else (
+                False
+                if (manifest_id, field) in FORMS
+                else cache.has_field_value(manifest_id, field)
+            )
+        )
         active = manifest_id in {item.manifest_id for item in cache.load()}
         return field_detail(
             schemas,

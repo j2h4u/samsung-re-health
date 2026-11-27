@@ -1,0 +1,110 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from samsung_health_cloud.exceptions import UsageError
+from samsung_health_cloud.grouped_analysis import grouped_analysis
+
+
+def ms(value):
+    return int(
+        datetime.fromisoformat(value).replace(tzinfo=ZoneInfo("Europe/Paris")).timestamp() * 1000
+    )
+
+
+def test_calendar_buckets_and_inclusive_bounds():
+    data = [
+        (ms("2024-01-01T00:00:00"), 2),
+        (ms("2024-01-03T23:59:59"), 6),
+        (ms("2024-01-04T00:00:00"), 100),
+    ]
+    buckets = grouped_analysis(
+        data,
+        since_ms=ms("2024-01-01T00:00:00"),
+        until_ms=ms("2024-01-03T23:59:59"),
+        group_by="day",
+        timezone="Europe/Paris",
+    )
+    assert [(b["count"], b["mean"], b["min"], b["max"]) for b in buckets] == [
+        (1, 2, 2, 2),
+        (0, None, None, None),
+        (1, 6, 6, 6),
+    ]
+    assert buckets[0]["start"] == "2024-01-01T00:00:00+01:00"
+
+
+@pytest.mark.parametrize("group_by,expected", [("week", 3), ("month", 2)])
+def test_historical_calendar_alignment(group_by, expected):
+    buckets = grouped_analysis(
+        [],
+        since_ms=ms("2024-01-28T00:00:00"),
+        until_ms=ms("2024-02-06T00:00:00"),
+        group_by=group_by,
+        timezone="Europe/Paris",
+    )
+    assert len(buckets) == expected
+    assert all(b["count"] == 0 for b in buckets)
+
+
+def test_cap_before_consuming_measurements():
+    def forbidden():
+        raise AssertionError("must not read records")
+        yield
+
+    with pytest.raises(UsageError, match="larger group_by or narrower range"):
+        grouped_analysis(
+            forbidden(),
+            since_ms=ms("2024-01-01T00:00:00"),
+            until_ms=ms("2024-05-01T00:00:00"),
+            group_by="day",
+            timezone="Europe/Paris",
+        )
+
+
+def test_year_buckets_use_local_january_first():
+    buckets = grouped_analysis(
+        [(ms("2024-12-31T23:59:59"), 8), (ms("2025-01-01T00:00:00"), 10)],
+        since_ms=ms("2024-12-31T23:00:00"),
+        until_ms=ms("2025-01-01T00:00:00"),
+        group_by="year",
+        timezone="Europe/Paris",
+    )
+    assert [(b["start"], b["mean"]) for b in buckets] == [
+        ("2024-01-01T00:00:00+01:00", 8),
+        ("2025-01-01T00:00:00+01:00", 10),
+    ]
+
+
+def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import HealthConfig
+    from samsung_health_cloud.cache import HealthCache
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    cache.upsert_documents(
+        "com.samsung.health.weight",
+        [
+            {"data": {"datauuid": "w1", "start_time": ms("2024-01-01T12:00:00"), "weight": 70.0}},
+            {"data": {"datauuid": "w2", "start_time": ms("2024-01-03T23:59:59"), "weight": 74.0}},
+        ],
+    )
+    config = HealthConfig(cache_path=path, timezone="Europe/Paris")
+    server = create_mcp_server(config=config, allow_records=True)
+    args = {
+        "health_type": "weight",
+        "field": "weight",
+        "since": "2024-01-01",
+        "until": "2024-01-03",
+        "group_by": "day",
+    }
+    result = invoke_tool(server, "analyze", args)
+    assert result["ok"] is True
+    assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [70, None, 74]
+    assert invoke_tool(server, "analyze", {**args, "field": "datauuid"})["ok"] is False
+    assert invoke_tool(server, "analyze", {**args, "period": "week"})["ok"] is False
+    assert invoke_tool(create_mcp_server(config=config), "analyze", args)["ok"] is False

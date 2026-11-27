@@ -18,6 +18,9 @@ from .credentials import load_master_credentials
 from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
+from .grouped_analysis import grouped_analysis
+from .metric_discovery import field_selection_policy, load_registry
+from .metric_forms import iter_measurements, metric_form
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -181,7 +184,57 @@ class SamsungHealthLocalClient:
         until: str | None = None,
         all_history: bool = False,
         compare: str | None = None,
+        group_by: str | None = None,
+        field: str | None = None,
     ) -> dict[str, object]:
+        if group_by is not None or field is not None:
+            if (
+                group_by not in ("day", "week", "month", "year")
+                or not field
+                or not since
+                or not until
+            ):
+                raise UsageError(
+                    "grouped analysis requires group_by (day, week, month, or year), field, since and until"
+                )
+            if period or latest or all_history or compare:
+                raise UsageError(
+                    "grouped analysis does not accept period, latest, all_history or compare"
+                )
+            start = parse_instant_ms(since, timezone=self.config.timezone)
+            end = parse_until_ms(until, timezone=self.config.timezone)
+            if start > end:
+                raise UsageError("since timestamp must not be after until timestamp")
+            manifest = resolve_manifest(self._catalog_store.load(), health_type).manifest_id
+            form = metric_form(manifest, field)
+            if form is None:
+                raise UsageError("unsupported measurement field")
+            if form.shape == "scalar":
+                schemas, _ = load_registry(self.config.cache_path)
+                policy = field_selection_policy(manifest, field, schemas)
+                if policy == "invalid" or (
+                    policy == "observed"
+                    and field not in self._cache.numeric_fields(manifest, [field])
+                ):
+                    raise UsageError("field selection is not approved for this manifest and field")
+            records = self._cache.iter_records(manifest, since_ms=start, until_ms=end)
+            measurements = (item for record in records for item in iter_measurements(record, form))
+            buckets = grouped_analysis(
+                measurements,
+                since_ms=start,
+                until_ms=end,
+                group_by=group_by,
+                timezone=self.config.timezone,
+            )
+            return {
+                "manifest_id": manifest,
+                "field": field,
+                "group_by": group_by,
+                "timezone": str(self.config.timezone),
+                "since": since,
+                "until": until,
+                "buckets": buckets,
+            }
         if compare is not None and compare != "previous":
             raise UsageError(
                 f"unsupported compare value: {compare!r}, only \x27previous\x27 is supported"
