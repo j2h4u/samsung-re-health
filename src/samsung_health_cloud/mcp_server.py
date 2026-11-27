@@ -76,7 +76,7 @@ class SamsungHealthMcpServer:
     def _register_default_tools(self) -> None:
         # 1. status (strictly offline local inspection)
         self._register_tool(
-            name="samsung_health_status",
+            name="status",
             description="Inspect local authentication token presence and expiration timestamps without exposing secrets.",
             input_schema={
                 "type": "object",
@@ -88,7 +88,7 @@ class SamsungHealthMcpServer:
 
         # 2. types
         self._register_tool(
-            name="samsung_health_types",
+            name="types",
             description="List supported Samsung Health manifest types and schema revision metadata.",
             input_schema={
                 "type": "object",
@@ -105,7 +105,7 @@ class SamsungHealthMcpServer:
 
         # 3. inventory
         self._register_tool(
-            name="samsung_health_inventory",
+            name="inventory",
             description="View local SQLite cache inventory, record counts, and temporal coverage per manifest.",
             input_schema={
                 "type": "object",
@@ -122,7 +122,7 @@ class SamsungHealthMcpServer:
 
         # 4. analyze
         self._register_tool(
-            name="samsung_health_analyze",
+            name="analyze",
             description="Run structured analytics for sleep, daily activity, exercise, or generic types with formula provenance.",
             input_schema={
                 "type": "object",
@@ -166,7 +166,7 @@ class SamsungHealthMcpServer:
 
         # 5. summary
         self._register_tool(
-            name="samsung_health_summary",
+            name="summary",
             description="Generate a unified multi-metric daily summary across steps, sleep, heart rate, and weight.",
             input_schema={
                 "type": "object",
@@ -181,22 +181,25 @@ class SamsungHealthMcpServer:
             handler=self._tool_summary,
         )
 
-        # 6. cache_status
+        # 6. sync_status
         self._register_tool(
-            name="samsung_health_cache_status",
-            description="Inspect SQLite cache table record counts and synchronization error metadata.",
+            name="sync_status",
+            description="Inspect cache status and per-stream timestamps of the latest successful sync. Set refresh=true to request a background refresh; acceptance does not mean it has completed.",
             input_schema={
                 "type": "object",
-                "properties": {},
+                "properties": {"refresh": {"type": "boolean", "default": False}},
                 "additionalProperties": False,
             },
-            handler=self._tool_cache_status,
+            handler=self._tool_sync_status,
+            read_only=not bool(self.sync_trigger_socket),
+            idempotent=not bool(self.sync_trigger_socket),
+            open_world=bool(self.sync_trigger_socket),
         )
 
         # 7. read_records (sensitive / bounded / opt-in)
         if self.allow_records:
             self._register_tool(
-                name="samsung_health_read_records",
+                name="read_records",
                 description="Retrieve bounded, privacy-redacted cached records; HRV intervals are decoded or null if invalid or oversized.",
                 input_schema={
                     "type": "object",
@@ -231,21 +234,10 @@ class SamsungHealthMcpServer:
                 handler=self._tool_read_records,
             )
 
-        if self.sync_trigger_socket:
-            self._register_tool(
-                name="samsung_health_refresh",
-                description="Queue a background refresh, or acknowledge one already running. Use samsung_health_cache_status to inspect the cache; acceptance does not mean fresh data is available.",
-                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-                handler=self._tool_refresh,
-                read_only=False,
-                idempotent=False,
-                open_world=True,
-            )
-
         # 8. sync (opt-in)
         if self.allow_sync:
             self._register_tool(
-                name="samsung_health_sync",
+                name="sync",
                 description="Synchronize health records from Samsung Cloud into the local mirror database.",
                 input_schema={
                     "type": "object",
@@ -333,11 +325,19 @@ class SamsungHealthMcpServer:
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.summary(day=day)
 
-    def _tool_cache_status(self, **_kwargs: Any) -> Any:
+    def _tool_sync_status(self, refresh: bool = False, **_kwargs: Any) -> Any:
+        if refresh:
+            if not self.sync_trigger_socket:
+                raise UsageError("Background refresh is not configured.")
+            self._request_refresh()
         with SamsungHealthLocalClient(config=self.config) as client:
-            return client.cache_status()
+            return {
+                **client.cache_status(),
+                "sync_in_progress": client.cache.sync_in_progress(),
+                "refresh_accepted": refresh,
+            }
 
-    def _tool_refresh(self, **_kwargs: Any) -> Any:
+    def _request_refresh(self) -> None:
         deadline = time.monotonic() + 2.0
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -361,7 +361,6 @@ class SamsungHealthMcpServer:
             raise SamsungHealthError(
                 "Refresh service returned an unexpected response; check the local refresh service."
             )
-        return {"status": "accepted"}
 
     def _tool_read_records(
         self,
@@ -538,7 +537,7 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
             name,
             arguments,
             limiter=sync_limiter
-            if name in {"samsung_health_sync", "samsung_health_refresh"}
+            if name == "sync" or (name == "sync_status" and arguments.get("refresh") is True)
             else None,
         )
         payload = result.get("data") if result["ok"] else result["error"]

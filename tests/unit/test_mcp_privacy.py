@@ -1,9 +1,10 @@
 from pathlib import Path
 
+from conftest import seed_published_catalog
+
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-from conftest import seed_published_catalog
 
 
 def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
@@ -31,15 +32,11 @@ def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
     server = create_mcp_server(config=config, allow_records=True)
 
     # Values outside the advertised schema fail closed instead of being coerced.
-    result = invoke_tool(
-        server, "samsung_health_read_records", {"manifest_id": "weight", "limit": 1000}
-    )
+    result = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 1000})
     assert result["ok"] is False
     assert result["error"]["code"] == "invalid_arguments"
 
-    result = invoke_tool(
-        server, "samsung_health_read_records", {"manifest_id": "weight", "limit": 50}
-    )
+    result = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 50})
     assert result["ok"] is True
     records = result["data"]["records"]
     assert len(records) <= 50
@@ -53,7 +50,7 @@ def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
 def test_mcp_error_handling_does_not_leak_secrets():
     server = create_mcp_server()
     # Malformed manifest query
-    result = invoke_tool(server, "samsung_health_inventory", {"manifest_id": "../../bad_path"})
+    result = invoke_tool(server, "inventory", {"manifest_id": "../../bad_path"})
     assert result["ok"] is False
     assert "error" in result
     assert "code" in result["error"]

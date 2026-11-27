@@ -1,9 +1,10 @@
 from pathlib import Path
 
+from conftest import seed_published_catalog
+
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-from conftest import seed_published_catalog
 
 
 def test_mcp_analyze_tool_against_local_cache(tmp_path: Path):
@@ -28,7 +29,7 @@ def test_mcp_analyze_tool_against_local_cache(tmp_path: Path):
     config = HealthConfig(cache_path=db_path)
     server = create_mcp_server(config=config)
 
-    res = invoke_tool(server, "samsung_health_analyze", {"health_type": "sleep", "latest": True})
+    res = invoke_tool(server, "analyze", {"health_type": "sleep", "latest": True})
     assert res["ok"] is True
     assert res["data"]["available"] is True
     assert res["data"]["reported_efficiency_percent"] == 85
@@ -41,10 +42,10 @@ def test_mcp_types_and_status_tools(tmp_path: Path):
     config = HealthConfig(cache_path=cache_path)
     server = create_mcp_server(config=config)
 
-    types_res = invoke_tool(server, "samsung_health_types", {})
+    types_res = invoke_tool(server, "types", {})
     assert types_res["ok"] is True
     assert len(types_res["data"]) >= 10
 
-    status_res = invoke_tool(server, "samsung_health_cache_status", {})
+    status_res = invoke_tool(server, "sync_status", {})
     assert status_res["ok"] is True
     assert "records" in status_res["data"]

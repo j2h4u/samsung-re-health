@@ -23,7 +23,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
     import anyio
     import httpx
 
-    tool_name = "sync" if mode == "sync" else "refresh"
+    tool_name = "sync" if mode == "sync" else "sync_status"
     if mode == "refresh_env":
         monkeypatch.setenv("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET", "test")
     sync_started = Event()
@@ -63,23 +63,28 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
                 await request("initialize", init, Origin="https://untrusted.test")
             ).status_code == 403
             tools = (await request("tools/list", {})).json()["result"]["tools"]
-            assert len(tools) == 8
-            assert "samsung_health_read_records" in {tool["name"] for tool in tools}
+            assert len(tools) == (8 if mode == "sync" else 7)
+            assert "read_records" in {tool["name"] for tool in tools}
 
             async def call_sync():
                 response = await request(
-                    "tools/call", {"name": f"samsung_health_{tool_name}", "arguments": {}}
+                    "tools/call",
+                    {"name": tool_name, "arguments": {} if mode == "sync" else {"refresh": True}},
                 )
-                assert response.json()["result"]["structuredContent"] == {
-                    "read_completed_during_sync": True
-                }
+                assert response.json()["result"]["isError"] is False
+                data = response.json()["result"]["structuredContent"]
+                assert (
+                    data["read_completed_during_sync" if mode == "sync" else "refresh_accepted"]
+                    is True
+                )
 
             async with anyio.create_task_group() as group:
                 group.start_soon(call_sync)
                 try:
                     assert await anyio.to_thread.run_sync(sync_started.wait, 3)
                     response = await request(
-                        "tools/call", {"name": "samsung_health_types", "arguments": {}}
+                        "tools/call",
+                        {"name": "sync_status" if mode != "sync" else "types", "arguments": {}},
                     )
                     assert response.json()["result"]["isError"] is False
                 finally:
@@ -91,7 +96,8 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
 
     monkeypatch.setattr("uvicorn.run", run)
     monkeypatch.setattr(
-        f"samsung_health_cloud.mcp_server.SamsungHealthMcpServer._tool_{tool_name}", sync
+        f"samsung_health_cloud.mcp_server.SamsungHealthMcpServer.{'_tool_sync' if mode == 'sync' else '_request_refresh'}",
+        sync,
     )
     assert (
         main(
@@ -127,18 +133,18 @@ def test_mcp_protocol_direct_call_policy(tmp_path: Path):
     server = create_mcp_server(config=config, allow_records=False, allow_sync=False)
 
     # 1. Test status call without network auth initialization
-    status_res = invoke_tool(server, "samsung_health_status", {})
+    status_res = invoke_tool(server, "status", {})
     assert status_res["ok"] is True
     assert "health_access_token_present" in status_res["data"]
 
     # 2. Test types call
-    types_res = invoke_tool(server, "samsung_health_types", {})
+    types_res = invoke_tool(server, "types", {})
     assert types_res["ok"] is True
     assert isinstance(types_res["data"], list)
     assert len(types_res["data"]) >= 10
 
     # 3. Test input parameter validation on bounds/lengths
-    bad_res = invoke_tool(server, "samsung_health_analyze", {"health_type": "a" * 200})
+    bad_res = invoke_tool(server, "analyze", {"health_type": "a" * 200})
     assert bad_res["ok"] is False
     assert bad_res["error"]["code"] in ("invalid_arguments", "usage_error")
 
@@ -153,7 +159,7 @@ def test_mcp_schemas_annotations_and_direct_validation_are_exact(tmp_path: Path)
     assert tools
     for tool in tools:
         assert tool["inputSchema"]["additionalProperties"] is False
-        is_sync = tool["name"] == "samsung_health_sync"
+        is_sync = tool["name"] == "sync"
         assert tool["annotations"] == {
             "readOnlyHint": not is_sync,
             "destructiveHint": False,
@@ -163,12 +169,12 @@ def test_mcp_schemas_annotations_and_direct_validation_are_exact(tmp_path: Path)
 
     wrong_type = invoke_tool(
         server,
-        "samsung_health_read_records",
+        "read_records",
         {"manifest_id": "sleep", "limit": True},
     )
     assert wrong_type["ok"] is False
     assert wrong_type["error"]["code"] == "invalid_arguments"
-    unknown = invoke_tool(server, "samsung_health_status", {"unexpected": 1})
+    unknown = invoke_tool(server, "status", {"unexpected": 1})
     assert unknown["ok"] is False
     assert unknown["error"]["code"] == "invalid_arguments"
 
@@ -234,7 +240,7 @@ def test_hrv_intervals_are_bounded_typed_and_private(tmp_path):
         [{"data": {"datauuid": "private", "start_time": 1700000000000, "binning_data": payload}}],
     )
     server = create_mcp_server(config=HealthConfig(cache_path=cache.path), allow_records=True)
-    result = invoke_tool(server, "samsung_health_read_records", {"manifest_id": "hrv", "limit": 1})
+    result = invoke_tool(server, "read_records", {"manifest_id": "hrv", "limit": 1})
     assert result["ok"]
     assert result["data"]["next_offset"] == 1
     assert result["data"]["records"] == [
@@ -271,7 +277,7 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     server = create_mcp_server(config=config)
 
     # 1. Test dict payload (status)
-    status_res = invoke_tool(server, "samsung_health_status", {})
+    status_res = invoke_tool(server, "status", {})
     payload_status = status_res.get("data") if status_res["ok"] else status_res["error"]
     res_status = CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload_status, sort_keys=True))],
@@ -282,7 +288,7 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     assert isinstance(res_status.structuredContent, dict)
 
     # 2. Test list payload (types) - must not crash with Pydantic validation error
-    types_res = invoke_tool(server, "samsung_health_types", {})
+    types_res = invoke_tool(server, "types", {})
     payload_types = types_res.get("data") if types_res["ok"] else types_res["error"]
     assert isinstance(payload_types, list)
     res_types = CallToolResult(
@@ -378,7 +384,7 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
-                    "params": {"name": "samsung_health_types", "arguments": {}},
+                    "params": {"name": "types", "arguments": {}},
                 }
             )
             + "\n"
@@ -397,7 +403,7 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
                     "id": 4,
                     "method": "tools/call",
                     "params": {
-                        "name": "samsung_health_status",
+                        "name": "status",
                         "arguments": {"invalid_extra": 1},
                     },
                 }

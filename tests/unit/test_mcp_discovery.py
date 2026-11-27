@@ -12,18 +12,24 @@ def test_mcp_default_tool_discovery_contains_only_six_safe_tools():
     tool_names = {t["name"] for t in tools}
 
     assert tool_names == {
-        "samsung_health_status",
-        "samsung_health_types",
-        "samsung_health_inventory",
-        "samsung_health_analyze",
-        "samsung_health_summary",
-        "samsung_health_cache_status",
+        "status",
+        "types",
+        "inventory",
+        "analyze",
+        "summary",
+        "sync_status",
     }
     assert len(tools) == 6
+    for old_name in (
+        "samsung_health_status",
+        "samsung_health_cache_status",
+        "samsung_health_refresh",
+    ):
+        assert invoke_tool(server, old_name, {})["error"]["code"] == "tool_not_found"
 
     # Gated tools are not in default discovery
-    assert "samsung_health_read_records" not in tool_names
-    assert "samsung_health_sync" not in tool_names
+    assert "read_records" not in tool_names
+    assert "sync" not in tool_names
 
     for tool in tools:
         assert tool["description"]
@@ -38,10 +44,10 @@ def test_mcp_opt_in_tools_discovery():
     tools = list_registered_tools(server)
     tool_names = {t["name"] for t in tools}
 
-    assert "samsung_health_read_records" in tool_names
-    assert "samsung_health_sync" in tool_names
+    assert "read_records" in tool_names
+    assert "sync" in tool_names
     assert len(tools) == 8
-    sync = next(tool for tool in tools if tool["name"] == "samsung_health_sync")
+    sync = next(tool for tool in tools if tool["name"] == "sync")
     assert sync["annotations"] == {
         "readOnlyHint": False,
         "destructiveHint": False,
@@ -52,6 +58,6 @@ def test_mcp_opt_in_tools_discovery():
 
 def test_mcp_calling_disabled_tool_returns_error_envelope():
     server = create_mcp_server(allow_records=False)
-    res = invoke_tool(server, "samsung_health_read_records", {"manifest_id": "sleep"})
+    res = invoke_tool(server, "read_records", {"manifest_id": "sleep"})
     assert res["ok"] is False
     assert res["error"]["code"] == "tool_not_found"

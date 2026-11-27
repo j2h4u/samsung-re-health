@@ -2,7 +2,9 @@ import socket
 from threading import Thread
 
 import pytest
+from conftest import seed_published_catalog
 
+from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list_registered_tools
 
 
@@ -21,8 +23,10 @@ def test_refresh_socket_protocol(tmp_path, reply, accepted):
 
     thread = Thread(target=serve)
     thread.start()
-    server = create_mcp_server(sync_trigger_socket=path)
-    tool = next(t for t in list_registered_tools(server) if t["name"] == "samsung_health_refresh")
+    cache = tmp_path / "cache.sqlite3"
+    seed_published_catalog(cache)
+    server = create_mcp_server(config=HealthConfig(cache_path=cache), sync_trigger_socket=path)
+    tool = next(t for t in list_registered_tools(server) if t["name"] == "sync_status")
     assert tool["inputSchema"]["additionalProperties"] is False
     assert tool["annotations"] == {
         "readOnlyHint": False,
@@ -30,19 +34,21 @@ def test_refresh_socket_protocol(tmp_path, reply, accepted):
         "idempotentHint": False,
         "openWorldHint": True,
     }
-    result = invoke_tool(server, "samsung_health_refresh", {})
+    result = invoke_tool(server, "sync_status", {"refresh": True})
     thread.join()
     assert result["ok"] is accepted
     if accepted:
-        assert result["data"] == {"status": "accepted"}
+        assert result["data"]["refresh_accepted"] is True
+        assert "sync_in_progress" in result["data"]
+        assert "sync_states" in result["data"]
     else:
         assert "secret" not in str(result)
-    assert not invoke_tool(server, "samsung_health_refresh", {"force": True})["ok"]
+    assert not invoke_tool(server, "sync_status", {"force": True})["ok"]
 
 
 def test_refresh_socket_failure_and_timeout(tmp_path, monkeypatch):
     server = create_mcp_server(sync_trigger_socket=tmp_path / "missing")
-    result = invoke_tool(server, "samsung_health_refresh", {})
+    result = invoke_tool(server, "sync_status", {"refresh": True})
     assert not result["ok"]
     assert str(tmp_path) not in str(result)
 
@@ -60,6 +66,20 @@ def test_refresh_socket_failure_and_timeout(tmp_path, monkeypatch):
             raise TimeoutError("private detail")
 
     monkeypatch.setattr(socket, "socket", lambda *_args: TimeoutSocket())
-    result = invoke_tool(server, "samsung_health_refresh", {})
+    result = invoke_tool(server, "sync_status", {"refresh": True})
     assert not result["ok"]
     assert "private detail" not in str(result)
+
+
+def test_sync_status_read_only_without_trigger(tmp_path):
+    cache = tmp_path / "cache.sqlite3"
+    seed_published_catalog(cache)
+    server = create_mcp_server(config=HealthConfig(cache_path=cache))
+    tool = next(t for t in list_registered_tools(server) if t["name"] == "sync_status")
+    assert tool["annotations"]["readOnlyHint"] is True
+    result = invoke_tool(server, "sync_status", {})
+    assert result["ok"]
+    assert result["data"]["refresh_accepted"] is False
+    assert result["data"]["sync_in_progress"] is False
+    assert not invoke_tool(server, "sync_status", {"refresh": True})["ok"]
+    assert not invoke_tool(server, "sync_status", {"refresh": 1})["ok"]
