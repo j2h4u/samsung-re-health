@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the Samsung Health metric registry daily
+
+[Timer]
+OnCalendar=*-*-* 03:05:00 Asia/Almaty
+Persistent=true
+
+[Install]
+WantedBy=timers.target

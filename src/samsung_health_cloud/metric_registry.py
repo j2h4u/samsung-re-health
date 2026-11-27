@@ -157,7 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             os.fsync(output.fileno())
         os.replace(tmp, args.output)
         tmp = None
-        print(json.dumps(result["summary"], sort_keys=True))
+        summary = result["summary"]
+        totals = {key: count for key, count in summary.items() if key != "schemas"}
+        totals["schemas"] = len(summary["schemas"])
+        print(json.dumps(totals, sort_keys=True))
         return 0
     except (OSError, ValueError, TypeError, RecursionError, ET.ParseError, SamsungHealthCloudError):
         print(json.dumps({"error": "registry refresh failed"}))

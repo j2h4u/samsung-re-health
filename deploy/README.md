@@ -43,6 +43,20 @@ systemctl --user enable --now samsung-health-catalog.timer
 
 It reads only `manifest_id`, `schema_revision`, and `manifest_version` from the mirror through host `sqlite3` in read-only mode, then pipes that JSON into the catalog container. The container mounts only `/srv/samsung-health/.manifest-catalog/.env`, read-only; it has no account-token mounts, mirror mount, or exposed port. It needs outbound network access to resolve manifest metadata and uses the already installed local image without pulling. The observer reports metadata and status counts; these do not prove authorization for the health account or confirm data availability. It does not inspect health records or automatically activate catalog entries. Check the timer with `systemctl --user status samsung-health-catalog.timer` and the latest result with `journalctl --user -u samsung-health-catalog.service`. A failed catalog run does not stop the sync timer, which runs every 30 minutes.
 
+The metric registry runs daily at 03:05 Asia/Almaty. It discovers names in the mirror catalog, the member names of Samsung export ZIPs in `/srv/health-connect/inbox`, and optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`. It also revisits previously discovered entries and follows parent names advertised by Samsung. Export contents and APK code stay outside the catalog container. The service downloads full XML for new or changed revisions and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`.
+
+```sh
+install -d -m 0700 /srv/samsung-health/.manifest-catalog/sources \
+  /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
+install -Dm644 deploy/samsung-health-metric-registry.service ~/.config/systemd/user/samsung-health-metric-registry.service
+install -Dm644 deploy/samsung-health-metric-registry.timer ~/.config/systemd/user/samsung-health-metric-registry.timer
+systemctl --user daemon-reload
+systemctl --user start samsung-health-metric-registry.service
+systemctl --user enable --now samsung-health-metric-registry.timer
+```
+
+Check the latest refresh with `journalctl --user -u samsung-health-metric-registry.service`. The registry records what Samsung advertises for discovered names. Account data coverage and stream activation have their own checks.
+
 The first sync of each data type downloads a snapshot and records Samsung's checkpoint. An existing mirror goes through this step once because the previous sync did not store cloud checkpoints. Later runs fetch updates and deletions since the last saved checkpoint. Each run has a 512 MiB budget for transferred response bodies. If a run reaches the budget, a later run can continue from the last committed checkpoint.
 
 To start a temporary login session, place a certificate for the LAN IP and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:

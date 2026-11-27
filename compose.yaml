@@ -47,6 +47,24 @@ services:
         bind:
           create_host_path: false
 
+  samsung-metric-registry:
+    profiles: [catalog]
+    image: j2h4u/samsung-health:local
+    entrypoint: ["python", "-m", "samsung_health_cloud.metric_registry"]
+    command: ["--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json"]
+    volumes:
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/.env
+        target: /run/samsung-manifest.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
+        target: /registry
+        bind:
+          create_host_path: false
+
   samsung-login:
     profiles: [login]
     build:
