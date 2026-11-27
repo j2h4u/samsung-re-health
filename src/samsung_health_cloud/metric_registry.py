@@ -42,13 +42,17 @@ def _parse(xml: object, name: str, version: int) -> dict:
     if len(elements) > 10000:
         raise ValueError("manifest too large")
 
-    def node(element: ET.Element) -> dict:
-        return {
-            "tag": element.tag,
-            "attributes": dict(element.attrib),
-            "text": (element.text or "").strip(),
-            "children": [node(child) for child in element],
-        }
+    def documentation(element: ET.Element, tag: str) -> list[dict]:
+        result = []
+        for child in element:
+            local = child.tag.rsplit("}", 1)[-1]
+            if local == tag:
+                text = "".join(child.itertext()).strip()
+                if text:
+                    result.append({"text": text, "attributes": dict(child.attrib)})
+            elif local != "property":
+                result.extend(documentation(child, tag))
+        return result
 
     def walk(element: ET.Element, path: list[str], depth: int) -> list[dict]:
         if depth > 64:
@@ -60,12 +64,14 @@ def _parse(xml: object, name: str, version: int) -> dict:
             if local == "property":
                 if not child.get("name"):
                     raise ValueError("property has no name")
-                fields.append({"path": child_path, "type": child.get("type"), "source": node(child), "provenance": "samsung_manifest_xml", "formula": None})
+                attributes = {key: value for key, value in child.attrib.items() if key not in ("name", "type")}
+                constraints = [dict(item.attrib) for item in child if item.tag.rsplit("}", 1)[-1] == "validation"]
+                fields.append({"path": child_path, "type": child.get("type"), "attributes": attributes, "constraints": constraints, "descriptions": documentation(child, "description"), "titles": documentation(child, "title"), "formula": None})
             fields.extend(walk(child, child_path, depth + 1))
         return fields
 
-    fields = walk(root, [], 0)
-    return {"fields": fields, "source": node(root), "provenance": "samsung_manifest_xml"}
+    return {"fields": walk(root, [], 0), "descriptions": documentation(root, "description"), "titles": documentation(root, "title"), "imports": [dict(item.attrib) for item in root if item.tag.rsplit("}", 1)[-1] == "import"], "provenance": "samsung_manifest_xml"}
+
 
 
 def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict:
@@ -115,6 +121,13 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
             statuses[name] = "updated"
             found.add(name)
     counts = {status: list(statuses.values()).count(status) for status in ("updated", "unchanged", "missing", "conflicting")}
+    counts["schemas"] = {
+        name: {
+            "fields": len(schemas[name]["fields"]),
+            "described_fields": sum(bool(field["descriptions"]) for field in schemas[name]["fields"]),
+        }
+        for name in sorted(resolved) if name in schemas
+    }
     return {"version": 1, "names": sorted(names), "schemas": schemas, "statuses": statuses, "summary": counts}
 
 

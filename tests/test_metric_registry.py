@@ -36,10 +36,13 @@ def test_discovers_inactive_and_parent_and_skips_unchanged():
         assert set(result["schemas"]) == {A, B, P}
         field = result["schemas"][B]["fields"][0]
         assert field["path"] == ["weight"] and field["type"] == "float"
-        assert field["source"]["attributes"]["unit"] == "kg"
-        assert field["source"]["children"][0]["text"] == "Weight in kg"
-        assert field["source"]["children"][1]["attributes"] == {"min": "0", "max": "300"}
+        assert field["attributes"]["unit"] == "kg"
+        assert field["descriptions"][0]["text"] == "Weight in kg"
+        assert field["constraints"][0] == {"min": "0", "max": "300"}
         assert field["formula"] is None
+        assert result["summary"]["schemas"][B] == {"fields": 1, "described_fields": 1}
+        assert result["schemas"][B]["titles"][0]["text"] == "Test"
+        assert json.dumps(result["schemas"][B]).count("Weight in kg") == 1
         requests.clear()
         second = refresh(resolver, {A}, result)
         assert second["summary"]["unchanged"] == 3
