@@ -59,8 +59,147 @@ def load_registry(cache_path: Path) -> tuple[dict, str]:
         return {}, "unavailable"
 
 
-def supports_field_selection(manifest_id: str, field: str) -> bool:
-    return manifest_id == "com.samsung.health.weight" and field == "body_fat"
+def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
+    if manifest_id == "com.samsung.health.user_profile" or not re.fullmatch(
+        r"[a-z][a-z0-9_]{0,99}", field
+    ):
+        return "invalid"
+    parts = set(field.split("_"))
+    if parts & {
+        "id",
+        "uuid",
+        "device",
+        "hardware",
+        "private",
+        "secret",
+        "token",
+        "flag",
+        "status",
+        "version",
+        "type",
+        "tag",
+        "index",
+        "latitude",
+        "longitude",
+        "gps",
+        "location",
+        "source",
+        "package",
+        "pkg",
+        "offset",
+        "timestamp",
+        "date",
+        "start",
+        "end",
+        "create",
+        "update",
+        "note",
+        "comment",
+        "text",
+        "description",
+        "serial",
+        "mac",
+        "address",
+        "user",
+        "account",
+        "system",
+        "internal",
+        "encrypted",
+        "decrypt",
+        "binning",
+        "file",
+        "url",
+        "uri",
+        "path",
+        "raw",
+    }:
+        return "invalid"
+    semantic = SEMANTICS.get((manifest_id, field), {})
+    declared = next(
+        (
+            item
+            for item in schemas.get(manifest_id, {}).get("fields", [])
+            if item.get("path") == [field]
+        ),
+        {},
+    )
+    numeric_type = str(declared.get("type", "")).lower() in {
+        "float",
+        "double",
+        "integer",
+        "int",
+        "long",
+        "short",
+        "number",
+    }
+    unit = semantic.get("unit") or (numeric_type and declared.get("attributes", {}).get("unit"))
+    if unit == "ms_since_epoch":
+        return "invalid"
+    if unit:
+        return "declared"
+    metric_words = {
+        "weight",
+        "height",
+        "fat",
+        "mass",
+        "muscle",
+        "water",
+        "duration",
+        "efficiency",
+        "score",
+        "count",
+        "step",
+        "steps",
+        "distance",
+        "calorie",
+        "calories",
+        "energy",
+        "heart",
+        "pulse",
+        "speed",
+        "rate",
+        "oxygen",
+        "spo2",
+        "glucose",
+        "pressure",
+        "temperature",
+        "stress",
+        "time",
+        "bmi",
+        "vfa",
+        "vo2",
+    }
+    modifiers = {
+        "body",
+        "skeletal",
+        "total",
+        "sleep",
+        "active",
+        "dynamic",
+        "mean",
+        "min",
+        "max",
+        "average",
+        "resting",
+        "basal",
+        "systolic",
+        "diastolic",
+        "blood",
+        "deep",
+        "rem",
+        "light",
+        "awake",
+        "exercise",
+        "daily",
+        "floors",
+        "skin",
+        "level",
+        "percentage",
+        "free",
+    }
+    if not parts & metric_words or not parts <= metric_words | modifiers:
+        return "invalid"
+    return "observed"
 
 
 def group_for(name: str) -> str:
@@ -151,17 +290,22 @@ def field_detail(
     local_stream: bool,
     allow_records: bool,
     active: bool,
+    selectable: bool,
 ) -> dict:
     schema = schemas.get(manifest_id, {})
     match = next(
         (f for f in schema.get("fields", []) if ".".join(f.get("path", [])) == field), None
     )
     if match is None:
-        raise UsageError("field not found in registry")
-    pilot = supports_field_selection(manifest_id, field)
-    readable = "." not in field and is_visible_record_field(field)
+        if not selectable:
+            raise UsageError("field not found in registry")
+        match = {"path": [field]}
+    pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
+    readable = selectable or ("." not in field and is_visible_record_field(field))
     reason = (
-        "Available in unprojected redacted records"
+        "Select this field in read_records"
+        if present and selectable and active and allow_records
+        else "Available in unprojected redacted records"
         if present and readable and active and allow_records
         else "Record access is disabled"
         if not allow_records
@@ -193,7 +337,7 @@ def field_detail(
             "available": bool(present and readable and active and allow_records),
             "reason": reason,
         },
-        "field_selection": pilot and active and allow_records,
+        "field_selection": selectable and active and allow_records,
         "display_name": "Energy Score"
         if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score"
         else None,
@@ -263,8 +407,12 @@ def discover(
             "registry": status,
         }
     if field:
-        numeric = supports_field_selection(manifest_id, field)
-        present = cache.has_field_value(manifest_id, field, numeric=numeric)
+        policy = field_selection_policy(manifest_id, field, schemas)
+        numeric_present = (
+            bool(cache.numeric_fields(manifest_id, [field])) if policy != "invalid" else False
+        )
+        selectable = policy == "declared" or (policy == "observed" and numeric_present)
+        present = numeric_present if selectable else cache.has_field_value(manifest_id, field)
         active = manifest_id in {item.manifest_id for item in cache.load()}
         return field_detail(
             schemas,
@@ -274,5 +422,6 @@ def discover(
             cache.total_records(manifest_id) > 0,
             allow_records,
             active,
+            selectable,
         )
     return overview(schemas, status, cache.manifests_with_records())

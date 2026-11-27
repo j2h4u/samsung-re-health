@@ -93,3 +93,133 @@ def test_discovery_and_selected_records(tmp_path):
     ]["read_records"]["available"]
     registry.unlink()
     assert call("inventory", {})["discovery"]["registry"] == "unavailable"
+
+
+def test_multiple_numeric_fields_and_pagination(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    seed_published_catalog(path)
+    cache.upsert_documents(
+        WEIGHT,
+        [
+            {
+                "data": {
+                    "datauuid": "b",
+                    "start_time": 1700000000000,
+                    "weight": 70,
+                    "body_fat": 20.5,
+                    "body_fat_mass": 14,
+                    "device_weight": 42,
+                    "weight_note": 123,
+                    "private_weight": 999,
+                    "weight_tags": 7,
+                    "dynamic_active_time": 25,
+                },
+                "files": [],
+            },
+            {
+                "data": {
+                    "datauuid": "a",
+                    "start_time": 1700000000000,
+                    "weight": 71,
+                    "body_fat": None,
+                    "body_fat_mass": "unknown",
+                },
+                "files": [],
+            },
+            {
+                "data": {
+                    "datauuid": "c",
+                    "start_time": 1700100000000,
+                    "weight": 72,
+                    "body_fat": 21,
+                    "body_fat_mass": 15,
+                },
+                "files": [],
+            },
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    args = {
+        "manifest_id": "weight",
+        "fields": ["weight", "body_fat", "body_fat_mass"],
+        "since": "2023-11-14",
+        "until": "2023-11-14",
+        "limit": 1,
+    }
+    first = invoke_tool(server, "read_records", args)["data"]
+    second = invoke_tool(server, "read_records", {**args, "offset": 1})["data"]
+    assert first["next_offset"] == 1
+    assert [first["records"][0], second["records"][0]] == [
+        {"start_time": 1700000000000, "weight": 71, "body_fat": None, "body_fat_mass": None},
+        {"start_time": 1700000000000, "weight": 70, "body_fat": 20.5, "body_fat_mass": 14},
+    ]
+    assert invoke_tool(server, "inventory", {"manifest_id": WEIGHT, "field": "body_fat_mass"})[
+        "data"
+    ]["field_selection"]
+    for field in (
+        "device_weight",
+        "weight_note",
+        "private_weight",
+        "weight_tags",
+        "missing",
+        "datauuid",
+    ):
+        assert not invoke_tool(server, "read_records", {"manifest_id": "weight", "field": field})[
+            "ok"
+        ]
+    observed = invoke_tool(
+        server, "read_records", {"manifest_id": "weight", "field": "dynamic_active_time"}
+    )
+    assert observed["ok"]
+    detail = invoke_tool(
+        server, "inventory", {"manifest_id": WEIGHT, "field": "dynamic_active_time"}
+    )["data"]
+    assert (
+        detail["field_selection"]
+        and detail["read_records"]["reason"] == "Select this field in read_records"
+    )
+    for fields in ([], ["weight", "weight"], ["weight", 1]):
+        assert not invoke_tool(server, "read_records", {"manifest_id": "weight", "fields": fields})[
+            "ok"
+        ]
+    assert not invoke_tool(
+        server, "read_records", {"manifest_id": "weight", "field": "weight", "fields": ["body_fat"]}
+    )["ok"]
+    default = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 1})["data"][
+        "records"
+    ][0]
+    assert default["datauuid"] == "[REDACTED]" and default["weight"] == 71
+
+
+def test_other_measurement_streams(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    seed_published_catalog(path)
+    cases = {
+        "com.samsung.health.sleep": {"sleep_duration": 100, "sleep_score": 88, "efficiency": 0.9},
+        "com.samsung.shealth.step_daily_trend": {"count": 20, "distance": 10, "calorie": 5},
+        "com.samsung.health.exercise": {
+            "duration": 90,
+            "distance": 15,
+            "mean_heart_rate": 110,
+            "mean_cadence": 160,
+        },
+        WEIGHT: {
+            "height": 170,
+            "muscle_mass": 25,
+            "skeletal_muscle_mass": 22,
+            "total_body_water": 30,
+        },
+    }
+    for manifest, values in cases.items():
+        cache.upsert_documents(
+            manifest, [{"data": {"start_time": 1700000000000, **values}, "files": []}]
+        )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    for manifest, values in cases.items():
+        result = invoke_tool(
+            server, "read_records", {"manifest_id": manifest, "fields": list(values)}
+        )
+        assert result["ok"], result
+        assert result["data"]["records"] == [{"start_time": 1700000000000, **values}]

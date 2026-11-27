@@ -180,13 +180,21 @@ def is_visible_record_field(field: str) -> bool:
     return field.lower() in _SAFE_RECORD_KEYS and field.lower() not in _FORBIDDEN_RECORD_KEYS
 
 
-def project_numeric_field(record: dict[str, Any], field: str) -> dict[str, Any]:
-    """Project a previously redacted record onto the timestamps and one measurement."""
-    projected = {key: record[key] for key in ("start_time", "end_time") if key in record}
-    value = record.get(field)
-    projected[field] = (
-        value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
-    )
+def project_numeric_fields(record: dict[str, Any], fields: list[str]) -> dict[str, Any]:
+    """Project approved measurements and their timestamps."""
+    projected = {
+        key: record[key]
+        for key in ("start_time", "end_time", "day_time", "sleep_date", "record_time", "timestamp")
+        if key in record
+        and (
+            type(record[key]) is int or (type(record[key]) is float and math.isfinite(record[key]))
+        )
+    }
+    for field in fields:
+        value = record.get(field)
+        projected[field] = (
+            value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+        )
     return projected
 
 

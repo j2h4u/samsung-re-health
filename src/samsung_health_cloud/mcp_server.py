@@ -14,8 +14,8 @@ from typing import Any
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
-from .metric_discovery import discover, supports_field_selection
-from .serialization import envelope, error_envelope, project_numeric_field, redact_raw_records
+from .metric_discovery import discover, field_selection_policy, load_registry
+from .serialization import envelope, error_envelope, project_numeric_fields, redact_raw_records
 from .state import StateStore
 
 __all__ = [
@@ -240,7 +240,15 @@ class SamsungHealthMcpServer:
                         },
                         "field": {
                             "type": "string",
-                            "description": "Select an approved metric field; currently weight body_fat",
+                            "description": "Select one approved numeric measurement",
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "uniqueItems": True,
+                            "description": "Select approved numeric measurements",
                         },
                         "offset": {
                             "type": "integer",
@@ -418,6 +426,7 @@ class SamsungHealthMcpServer:
         limit: int = 20,
         offset: int = 0,
         field: str | None = None,
+        fields: list[str] | None = None,
         **_kwargs: Any,
     ) -> Any:
         if (
@@ -433,10 +442,34 @@ class SamsungHealthMcpServer:
             client.cache.publication_lock(),
         ):
             types = client.types(manifest_id)
-            if field is not None and (
-                len(types) != 1 or not supports_field_selection(types[0]["manifest_id"], field)
-            ):
-                raise UsageError("field selection is not approved for this manifest and field")
+            if field is not None and fields is not None:
+                raise UsageError("choose field or fields, not both")
+            selected = [field] if field is not None else fields
+            if selected is not None:
+                if (
+                    not isinstance(selected, list)
+                    or not 1 <= len(selected) <= 50
+                    or any(not isinstance(item, str) for item in selected)
+                    or len(set(selected)) != len(selected)
+                ):
+                    raise UsageError("fields must contain 1 to 50 distinct field names")
+                schemas, _ = load_registry(self.config.cache_path)
+                if len(types) != 1:
+                    raise UsageError("field selection is not approved for this manifest and field")
+                resolved = types[0]["manifest_id"]
+                policies = {
+                    item: field_selection_policy(resolved, item, schemas) for item in selected
+                }
+                if "invalid" in policies.values():
+                    raise UsageError("field selection is not approved for this manifest and field")
+                observed = client.cache.numeric_fields(
+                    resolved, [item for item, policy in policies.items() if policy == "observed"]
+                )
+                if any(
+                    policy == "observed" and item not in observed
+                    for item, policy in policies.items()
+                ):
+                    raise UsageError("field selection is not approved for this manifest and field")
             records = client.read_data(
                 manifest_id=manifest_id,
                 since=since,
@@ -446,9 +479,11 @@ class SamsungHealthMcpServer:
                 envelope=False,
             )
             is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
-            clean_records = redact_raw_records(records, hrv=is_hrv)
-            if field:
-                clean_records = [project_numeric_field(record, field) for record in clean_records]
+            clean_records = (
+                [project_numeric_fields(record, selected) for record in records]
+                if selected is not None
+                else redact_raw_records(records, hrv=is_hrv)
+            )
             return {
                 "manifest_id": manifest_id,
                 "count": len(clean_records),

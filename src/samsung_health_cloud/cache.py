@@ -376,7 +376,7 @@ class HealthCache:
                 WHERE manifest_id = ?
                   AND end_time >= ?
                   AND start_time <= ?
-                ORDER BY start_time
+                ORDER BY start_time, document_id
                 LIMIT ? OFFSET ?
                 """,
                 (manifest_id, since_ms, until_ms, limit, offset),
@@ -481,6 +481,19 @@ class HealthCache:
     def manifests_with_records(self) -> set[str]:
         with self._connect() as db:
             return {row[0] for row in db.execute("SELECT DISTINCT manifest_id FROM documents")}
+
+    def numeric_fields(self, manifest_id: str, fields: list[str]) -> set[str]:
+        if not fields:
+            return set()
+        placeholders = ", ".join("?" for _ in fields)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT fields.key FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
+                f"WHERE manifest_id = ? AND fields.key IN ({placeholders}) "
+                "AND fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999",
+                (manifest_id, *fields),
+            )
+            return {row[0] for row in rows}
 
     def has_field_value(self, manifest_id: str, field: str, *, numeric: bool = False) -> bool:
         condition = (
