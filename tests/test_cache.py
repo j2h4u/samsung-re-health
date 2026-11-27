@@ -193,8 +193,12 @@ def test_current_schema_opens_during_writer_transaction(tmp_path: Path):
     from concurrent.futures import ThreadPoolExecutor
 
     path = tmp_path / "health.db"
-    HealthCache(path)
-    with sqlite3.connect(path) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+    cache = HealthCache(path)
+    with (
+        sqlite3.connect(path) as writer,
+        ThreadPoolExecutor(max_workers=1) as pool,
+        cache.publication_lock(exclusive=True),
+    ):
         writer.execute("BEGIN IMMEDIATE")
         future = pool.submit(lambda: HealthCache(path).all_sync_status())
         try:
