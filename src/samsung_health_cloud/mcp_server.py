@@ -14,7 +14,8 @@ from typing import Any
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
-from .serialization import envelope, error_envelope, redact_raw_records
+from .metric_discovery import discover, supports_field_selection
+from .serialization import envelope, error_envelope, project_numeric_field, redact_raw_records
 from .state import StateStore
 
 __all__ = [
@@ -106,14 +107,28 @@ class SamsungHealthMcpServer:
         # 3. inventory
         self._register_tool(
             name="inventory",
-            description="View local SQLite cache inventory, record counts, and temporal coverage per manifest.",
+            description="Discover Samsung Health metric groups and searchable fields. Inspect definitions, local data availability, and record coverage.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "manifest_id": {
                         "type": "string",
                         "description": "Optional manifest ID or alias to inspect",
-                    }
+                    },
+                    "group": {
+                        "type": "string",
+                        "description": "List catalog types in a metric group",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Search schema field names and descriptions",
+                    },
+                    "field": {
+                        "type": "string",
+                        "description": "Exact field path; requires full manifest_id",
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "offset": {"type": "integer", "minimum": 0},
                 },
                 "additionalProperties": False,
             },
@@ -223,6 +238,10 @@ class SamsungHealthMcpServer:
                             "maximum": MAX_RECORD_LIMIT,
                             "description": f"Maximum records to retrieve (clamped to {MAX_RECORD_LIMIT})",
                         },
+                        "field": {
+                            "type": "string",
+                            "description": "Select an approved metric field; currently weight body_fat",
+                        },
                         "offset": {
                             "type": "integer",
                             "minimum": 0,
@@ -283,13 +302,42 @@ class SamsungHealthMcpServer:
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.types(query=query)
 
-    def _tool_inventory(self, manifest_id: str | None = None, **_kwargs: Any) -> Any:
+    def _tool_inventory(
+        self,
+        manifest_id: str | None = None,
+        group: str | None = None,
+        query: str | None = None,
+        field: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        **_kwargs: Any,
+    ) -> Any:
         if manifest_id and (
             len(manifest_id) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
         ):
             raise UsageError("invalid manifest ID parameter")
-        with SamsungHealthLocalClient(config=self.config) as client:
-            return client.inventory(manifest_id=manifest_id)
+        with (
+            SamsungHealthLocalClient(config=self.config) as client,
+            client.cache.publication_lock(),
+        ):
+            if any(value is not None for value in (group, query, field)):
+                return discover(
+                    client.cache,
+                    self.config.cache_path,
+                    self.allow_records,
+                    group=group,
+                    query=query,
+                    manifest_id=manifest_id,
+                    field=field,
+                    limit=limit,
+                    offset=offset,
+                )
+            result = client.inventory(manifest_id=manifest_id)
+            if not manifest_id:
+                result["discovery"] = discover(
+                    client.cache, self.config.cache_path, self.allow_records
+                )
+            return result
 
     def _tool_analyze(
         self,
@@ -369,6 +417,7 @@ class SamsungHealthMcpServer:
         until: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        field: str | None = None,
         **_kwargs: Any,
     ) -> Any:
         if (
@@ -383,6 +432,11 @@ class SamsungHealthMcpServer:
             SamsungHealthLocalClient(config=self.config) as client,
             client.cache.publication_lock(),
         ):
+            types = client.types(manifest_id)
+            if field is not None and (
+                len(types) != 1 or not supports_field_selection(types[0]["manifest_id"], field)
+            ):
+                raise UsageError("field selection is not approved for this manifest and field")
             records = client.read_data(
                 manifest_id=manifest_id,
                 since=since,
@@ -391,9 +445,10 @@ class SamsungHealthMcpServer:
                 offset=clamped_offset,
                 envelope=False,
             )
-            types = client.types(manifest_id)
             is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
             clean_records = redact_raw_records(records, hrv=is_hrv)
+            if field:
+                clean_records = [project_numeric_field(record, field) for record in clean_records]
             return {
                 "manifest_id": manifest_id,
                 "count": len(clean_records),

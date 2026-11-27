@@ -1,0 +1,278 @@
+"""Offline discovery of Samsung's published metric schemas."""
+
+import json
+import re
+from pathlib import Path
+
+from .exceptions import UsageError
+from .semantics import SEMANTICS
+from .serialization import is_visible_record_field
+
+GROUPS = {
+    "Activity": [
+        "com.samsung.health.exercise",
+        "com.samsung.health.floors_climbed",
+        "com.samsung.health.step_count",
+        "com.samsung.shealth.step_daily_trend",
+        "com.samsung.shealth.activity.day_summary",
+        "com.samsung.shealth.active_calories.goal",
+    ],
+    "Food intake": [
+        "com.samsung.health.nutrition",
+        "com.samsung.health.water_intake",
+        "com.samsung.health.caffeine_intake",
+    ],
+    "Rest": [
+        "com.samsung.health.sleep",
+        "com.samsung.health.sleep_stage",
+        "com.samsung.shealth.sleep_goal",
+    ],
+    "Healthcare": [
+        "com.samsung.health.weight",
+        "com.samsung.health.height",
+        "com.samsung.health.heart_rate",
+        "com.samsung.health.blood_glucose",
+        "com.samsung.health.blood_pressure",
+        "com.samsung.health.body_temperature",
+        "com.samsung.health.oxygen_saturation",
+        "com.samsung.health.skin_temperature",
+    ],
+    "Score": ["com.samsung.shealth.vitality_score"],
+    "User profile": ["com.samsung.health.user_profile"],
+}
+GROUP_SOURCE = "https://developer.samsung.com/health/data/migration-guide/overview.html"
+BODY_FAT_SOURCE = "https://developer.samsung.com/health/data/api-reference/-shd/com.samsung.android.sdk.health.data.request/-data-type/-body-composition-type/index.html"
+ENERGY_SOURCE = "https://developer.samsung.com/health/data/api-reference/-shd/com.samsung.android.sdk.health.data.request/-data-type/-energy-score-type/index.html"
+
+
+def normalize(value: str) -> str:
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
+def load_registry(cache_path: Path) -> tuple[dict, str]:
+    try:
+        registry = json.loads((cache_path.parent / "metric-registry/registry.json").read_text())
+        if registry.get("version") != 1 or not isinstance(registry.get("schemas"), dict):
+            raise ValueError
+        return registry["schemas"], "available"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}, "unavailable"
+
+
+def supports_field_selection(manifest_id: str, field: str) -> bool:
+    return manifest_id == "com.samsung.health.weight" and field == "body_fat"
+
+
+def group_for(name: str) -> str:
+    return next((group for group, ids in GROUPS.items() if name in ids), "Ungrouped")
+
+
+def overview(schemas: dict, status: str, local: set[str]) -> dict:
+    groups = []
+    for group in [*GROUPS, "Ungrouped"]:
+        names = sorted(name for name in schemas if group_for(name) == group)
+        candidates = {
+            "Activity": ("com.samsung.health.exercise", "distance"),
+            "Food intake": ("com.samsung.health.nutrition", "calorie"),
+            "Rest": ("com.samsung.health.sleep_stage", "stage"),
+            "Healthcare": ("com.samsung.health.weight", "body_fat"),
+            "Score": ("com.samsung.shealth.vitality_score", "total_score"),
+        }
+        examples = []
+        candidate = candidates.get(group)
+        if (
+            candidate
+            and candidate[0] in schemas
+            and any(
+                item.get("path") == [candidate[1]]
+                for item in schemas[candidate[0]].get("fields", [])
+            )
+        ):
+            name, field = candidate
+            examples.append(
+                {"manifest_id": name, "field": field, "stream_has_local_records": name in local}
+            )
+        groups.append(
+            {
+                "name": group,
+                "types": len(names),
+                "local_types": sum(n in local for n in names),
+                "examples": examples,
+            }
+        )
+    return {"registry": status, "group_source": GROUP_SOURCE, "groups": groups}
+
+
+def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> dict:
+    needle = normalize(query)
+    if not needle:
+        raise UsageError("query cannot be blank")
+    matches = []
+    for name, schema in schemas.items():
+        for item in schema.get("fields", []):
+            path = ".".join(item.get("path", []))
+            descriptions = item.get("descriptions", [])
+            titles = item.get("titles", [])
+            texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
+            if name == "com.samsung.shealth.vitality_score" and path == "total_score":
+                texts.append("Energy Score")
+            normalized = [normalize(t) for t in texts]
+            if any(needle in t for t in normalized):
+                semantic = SEMANTICS.get((name, path), {})
+                matches.append(
+                    (
+                        0 if needle in normalized else 1,
+                        name,
+                        path,
+                        {
+                            "manifest_id": name,
+                            "field": path,
+                            "description": descriptions[0].get("text") if descriptions else None,
+                            "unit": item.get("attributes", {}).get("unit") or semantic.get("unit"),
+                        },
+                    )
+                )
+    matches.sort(key=lambda row: row[:3])
+    return {
+        "query": query,
+        "matches": [row[3] for row in matches[offset : offset + limit]],
+        "total": len(matches),
+        "offset": offset,
+        "limit": limit,
+        "registry": status,
+    }
+
+
+def field_detail(
+    schemas: dict,
+    manifest_id: str,
+    field: str,
+    present: bool,
+    local_stream: bool,
+    allow_records: bool,
+    active: bool,
+) -> dict:
+    schema = schemas.get(manifest_id, {})
+    match = next(
+        (f for f in schema.get("fields", []) if ".".join(f.get("path", [])) == field), None
+    )
+    if match is None:
+        raise UsageError("field not found in registry")
+    pilot = supports_field_selection(manifest_id, field)
+    readable = "." not in field and is_visible_record_field(field)
+    reason = (
+        "Available in unprojected redacted records"
+        if present and readable and active and allow_records
+        else "Record access is disabled"
+        if not allow_records
+        else "Manifest is not in the active local catalog"
+        if not active
+        else "No local record contains a usable value"
+        if not present
+        else "Field is redacted by the record privacy policy"
+    )
+    result = {
+        "manifest_id": manifest_id,
+        "field": field,
+        "schema_revision": schema.get("schema_revision"),
+        "manifest_version": schema.get("manifest_version"),
+        "provenance": schema.get("provenance"),
+        "description": match.get("descriptions", []),
+        "type": match.get("type"),
+        "unit": match.get("attributes", {}).get("unit"),
+        "formula": match.get("formula"),
+        "local": {
+            "available": present,
+            "reason": "Usable value found in local records"
+            if present
+            else "No local record contains a usable value"
+            if local_stream
+            else "No local records for this manifest",
+        },
+        "read_records": {
+            "available": bool(present and readable and active and allow_records),
+            "reason": reason,
+        },
+        "field_selection": pilot and active and allow_records,
+        "display_name": "Energy Score"
+        if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score"
+        else None,
+    }
+    semantic = SEMANTICS.get((manifest_id, field), {})
+    if "." in field:
+        result["local"] = {
+            "available": None,
+            "reason": "Nested field presence has not been checked",
+        }
+        result["read_records"] = {
+            "available": None,
+            "reason": "Nested field visibility has not been checked",
+        }
+    if semantic:
+        result["documented_semantics"] = semantic
+        result["unit"] = result["unit"] or semantic.get("unit")
+    if pilot:
+        result["formula"] = {
+            "expression": "body fat mass / total body mass * 100",
+            "source": BODY_FAT_SOURCE,
+            "note": "This defines the percentage; Samsung's sensor estimation algorithm is not documented here.",
+        }
+    if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score":
+        result["energy_score"] = {
+            "components": ["sleep", "activity", "heart rate"],
+            "formula": "Samsung does not document the full formula",
+            "source": ENERGY_SOURCE,
+        }
+    return result
+
+
+def discover(
+    cache,
+    cache_path: Path,
+    allow_records: bool,
+    *,
+    group=None,
+    query=None,
+    manifest_id=None,
+    field=None,
+    limit=50,
+    offset=0,
+):
+    schemas, status = load_registry(cache_path)
+    if any(value is not None and not value.strip() for value in (group, query, field)):
+        raise UsageError("discovery parameters cannot be blank")
+    if field and not manifest_id:
+        raise UsageError("field requires manifest_id")
+    if sum(x is not None for x in (group, query, field)) > 1 or (
+        manifest_id and (group is not None or query is not None)
+    ):
+        raise UsageError("choose one discovery mode")
+    if any(len(x) > 255 for x in (group, query, field) if x):
+        raise UsageError("discovery parameter is too long")
+    if query is not None:
+        return search(schemas, status, query, limit, offset)
+    if group:
+        selected = next(
+            (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
+        )
+        if selected is None:
+            raise UsageError("unknown metric group")
+        return {
+            "group": selected,
+            "types": sorted(name for name in schemas if group_for(name) == selected),
+            "registry": status,
+        }
+    if field:
+        numeric = supports_field_selection(manifest_id, field)
+        present = cache.has_field_value(manifest_id, field, numeric=numeric)
+        active = manifest_id in {item.manifest_id for item in cache.load()}
+        return field_detail(
+            schemas,
+            manifest_id,
+            field,
+            present,
+            cache.total_records(manifest_id) > 0,
+            allow_records,
+            active,
+        )
+    return overview(schemas, status, cache.manifests_with_records())

@@ -143,7 +143,7 @@ class SamsungHealthLocalClient:
         if manifest_id:
             manifests = self._catalog_store.load()
             resolved = resolve_manifest(manifests, manifest_id)
-            return self._cache.inventory(resolved.manifest_id)
+            return self._cache.manifest_inventory(resolved.manifest_id)
         return self._cache.global_inventory()
 
     @_publication_read

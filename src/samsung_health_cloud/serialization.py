@@ -176,6 +176,20 @@ def _hrv_intervals(value: Any) -> list[dict[str, int | float]] | None:
     return result
 
 
+def is_visible_record_field(field: str) -> bool:
+    return field.lower() in _SAFE_RECORD_KEYS and field.lower() not in _FORBIDDEN_RECORD_KEYS
+
+
+def project_numeric_field(record: dict[str, Any], field: str) -> dict[str, Any]:
+    """Project a previously redacted record onto the timestamps and one measurement."""
+    projected = {key: record[key] for key in ("start_time", "end_time") if key in record}
+    value = record.get(field)
+    projected[field] = (
+        value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
+    )
+    return projected
+
+
 def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> list[dict[str, Any]]:
     """Fail-closed raw record privacy redaction for MCP opt-in record tool."""
     redacted_list: list[dict[str, Any]] = []
@@ -187,7 +201,7 @@ def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> l
             k_low = k.lower()
             if k_low in _FORBIDDEN_RECORD_KEYS:
                 cleaned[k] = "[REDACTED]"
-            elif k in _SAFE_RECORD_KEYS or k_low in _SAFE_RECORD_KEYS:
+            elif is_visible_record_field(k):
                 if isinstance(v, (int, float, bool)) or v is None:
                     cleaned[k] = v
                 elif isinstance(v, str):

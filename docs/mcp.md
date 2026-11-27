@@ -37,12 +37,12 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
 - `status`: Inspect locally stored authentication presence and expiry metadata; this does not prove that Samsung has not revoked the token.
 - `types`: List supported health data types and schemas.
-- `inventory`: View record counts and available time ranges.
+- `inventory`: View record counts and available time ranges. The default response includes a compact overview of Samsung metric groups. Use `group` to list catalog types, `query` to search field names and descriptions (with `limit` and `offset`), or `manifest_id` plus `field` for definitions and local/read availability. The offline registry may contain schemas without local records.
 - `analyze`: Run structured analytics (sleep, activity, heart rate, weight) with formula provenance.
 - `summary`: Generate a high-level health overview.
 - `sync_status`: Inspect local cache size and synchronization state. Each stream includes `last_successful_sync_ms`; `sync_in_progress` reports whether a sync is running. Pass `refresh: true` to request an on-demand run when a sync trigger socket is configured. The response sets `refresh_accepted: true` only when the request was acknowledged; acceptance means queued, not completed. The default is `refresh: false`.
 
-- `read_records`: Retrieve individual records with a hard server-enforced limit (max 50) and automatic redaction of internal URLs, hardware IDs, and private tokens. Enabled only with `--allow-records`.
+- `read_records`: Retrieve individual records with a hard server-enforced limit (max 50) and automatic redaction of internal URLs, hardware IDs, and private tokens. Enabled only with `--allow-records`. For a focused body-fat measurement use `manifest_id: "weight", field: "body_fat"`; other field projections are not enabled.
 - `sync`: Standalone direct cloud synchronization, enabled only with `--allow-sync`. This option is for standalone servers; deployed mode uses the sync trigger socket through `sync_status` instead.
 
 MCP tool names are unprefixed. When registering this server in Gateway, use `samsung-health__` as the single Gateway namespace prefix.

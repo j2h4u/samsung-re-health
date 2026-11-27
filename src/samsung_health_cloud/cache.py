@@ -478,6 +478,26 @@ class HealthCache:
             "fields": [row["key"] for row in field_rows],
         }
 
+    def manifests_with_records(self) -> set[str]:
+        with self._connect() as db:
+            return {row[0] for row in db.execute("SELECT DISTINCT manifest_id FROM documents")}
+
+    def has_field_value(self, manifest_id: str, field: str, *, numeric: bool = False) -> bool:
+        condition = (
+            "fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999"
+            if numeric
+            else "fields.type NOT IN ('null', 'array', 'object')"
+        )
+        with self._connect() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
+                    f"WHERE manifest_id = ? AND fields.key = ? AND {condition} LIMIT 1",
+                    (manifest_id, field),
+                ).fetchone()
+                is not None
+            )
+
     def global_inventory(self) -> dict:
         with self._connect() as db:
             row = db.execute(
