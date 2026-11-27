@@ -71,19 +71,19 @@ Selectors:
 
 ## MCP
 
-Configure the stdio executable `samsung-re-health-mcp`; it opens no listener. Six safe tools are enabled by default:
+Configure the stdio executable `samsung-re-health-mcp`; it opens no listener. Its MCP tool names are unprefixed; Gateway adds `samsung-health__` once when exposing them. Six tools are enabled by default:
 
-- `samsung_health_status`
-- `samsung_health_types`
-- `samsung_health_inventory`
-- `samsung_health_analyze`
-- `samsung_health_summary`
-- `samsung_health_cache_status`
+- `status`
+- `types`
+- `inventory`
+- `analyze`
+- `summary`
+- `sync_status` reports per-stream `last_successful_sync_ms` and `sync_in_progress`. Its optional `refresh` boolean defaults to false; when a trigger socket is configured, `refresh: true` requests an on-demand sync. `refresh_accepted` is true only when that request is acknowledged, which means queued rather than completed.
 
-Two tools are deliberately absent unless the host opts in:
+Two optional tools require explicit host configuration:
 
-- `samsung_health_read_records` with `--allow-records`; hard maximum 50 and fail-closed redaction.
-- `samsung_health_sync` with `--allow-sync`; performs explicit GET-only cloud synchronization but mutates the local mirror and derived session state, so its MCP annotations are not read-only or idempotent.
+- `read_records` with `--allow-records`; hard maximum 50 and fail-closed redaction.
+- `sync` with `--allow-sync`; standalone direct GET-only cloud synchronization that writes the local mirror. Deployed mode uses the trigger socket through `sync_status` and does not enable this direct tool.
 
 Do not enable either globally “just in case.” The general CLI/SDK raw-data APIs are not automatically redacted like the gated MCP tool.
 

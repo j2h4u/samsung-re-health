@@ -50,19 +50,24 @@ def test_skill_covers_cli_mcp_privacy_and_semantics() -> None:
     for selector in ("--latest", "--period", "--since", "--until", "--all-history", "--no-sync"):
         assert selector in content
     for tool in (
-        "samsung_health_status",
-        "samsung_health_types",
-        "samsung_health_inventory",
-        "samsung_health_analyze",
-        "samsung_health_summary",
-        "samsung_health_cache_status",
-        "samsung_health_read_records",
-        "samsung_health_sync",
+        "status",
+        "types",
+        "inventory",
+        "analyze",
+        "summary",
+        "sync_status",
+        "read_records",
+        "sync",
     ):
         assert tool in content
+    assert "samsung" + "_health_" not in content
     for boundary in (
         "--allow-records",
         "--allow-sync",
+        "last_successful_sync_ms",
+        "sync_in_progress",
+        "refresh_accepted",
+        "samsung-health__",
         "read-only",
         "raw_observed",
         "reported_efficiency_percent",

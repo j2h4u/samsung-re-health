@@ -91,16 +91,19 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
 
         # Verify closed schemas and annotations
         tool_names = {t["name"] for t in tools}
-        assert "samsung_health_status" in tool_names
-        assert "samsung_health_types" in tool_names
-        assert "samsung_health_inventory" in tool_names
-        assert "samsung_health_analyze" in tool_names
-        assert "samsung_health_summary" in tool_names
-        assert "samsung_health_cache_status" in tool_names
+        assert tool_names >= {
+            "status",
+            "types",
+            "inventory",
+            "analyze",
+            "summary",
+            "sync_status",
+        }
+        assert not any(name.startswith("samsung" + "_health_") for name in tool_names)
 
         if opt_ins:
-            assert "samsung_health_read_records" in tool_names
-            assert "samsung_health_sync" in tool_names
+            assert "read_records" in tool_names
+            assert "sync" in tool_names
 
         for tool in tools:
             schema = tool.get("inputSchema", {})
@@ -110,10 +113,14 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             )
             annotations = tool.get("annotations", {})
             assert annotations.get("destructiveHint") is False
-            if tool["name"] == "samsung_health_sync":
+            if tool["name"] == "sync":
                 assert annotations.get("readOnlyHint") is False
                 assert annotations.get("idempotentHint") is False
                 assert annotations.get("openWorldHint") is True
+            elif tool["name"] == "sync_status":
+                assert annotations.get("readOnlyHint") is True
+                assert annotations.get("idempotentHint") is True
+                assert annotations.get("openWorldHint") is False
             else:
                 assert annotations.get("readOnlyHint") is True
                 assert annotations.get("idempotentHint") is True
@@ -124,7 +131,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "samsung_health_types", "arguments": {}},
+            "params": {"name": "types", "arguments": {}},
         }
         _send_json(proc, call_types)
         types_resp = _recv_json(proc)
@@ -141,7 +148,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": {"name": "samsung_health_status", "arguments": {}},
+            "params": {"name": "status", "arguments": {}},
         }
         _send_json(proc, call_status)
         status_resp = _recv_json(proc)
@@ -153,13 +160,30 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         assert status_data["health_access_token_present"] is False
         assert status_data["master_state_present"] is False
 
-        # 6. Unknown argument error call
+        # 6. Safe tool call: sync status without requesting a refresh
+        call_sync_status = {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "sync_status", "arguments": {}},
+        }
+        _send_json(proc, call_sync_status)
+        sync_status_resp = _recv_json(proc)
+        assert sync_status_resp.get("id") == 6
+        sync_status_result = sync_status_resp.get("result", {})
+        assert sync_status_result.get("isError") is False
+        sync_status = json.loads(sync_status_result.get("content", [{}])[0].get("text", "{}"))
+        assert sync_status["refresh_accepted"] is False
+        assert "sync_in_progress" in sync_status
+        assert all("last_successful_sync_ms" in state for state in sync_status["sync_states"])
+
+        # 7. Unknown argument error call
         bad_call = {
             "jsonrpc": "2.0",
             "id": 5,
             "method": "tools/call",
             "params": {
-                "name": "samsung_health_status",
+                "name": "status",
                 "arguments": {"unexpected_unknown_field": 123},
             },
         }

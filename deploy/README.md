@@ -6,7 +6,7 @@ From the repository root on the `deploy` branch:
 docker compose up -d --build --wait samsung-health
 ```
 
-The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`. Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
+The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`; prefix its tool names once with `samsung-health__` (for example, `samsung-health__sync_status`). Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
 
 Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
@@ -30,7 +30,7 @@ systemctl --user enable --now samsung-health-sync.timer samsung-health-refresh.s
 docker compose up -d --force-recreate samsung-health
 ```
 
-Users can request an on-demand run with the MCP tool `samsung_health_refresh` and inspect mirror freshness with `samsung_health_cache_status`. The refresh response confirms systemd accepted or already had the job queued; host operators can check completion or failure with `journalctl --user -u samsung-health-sync.service`. Check the timer's next run with `systemctl --user list-timers samsung-health-sync.timer`. Disable the socket with `systemctl --user disable --now samsung-health-refresh.socket` to remove the request path. The sync job retains its existing 512 MiB transfer budget.
+Use `sync_status` to inspect mirror freshness and per-stream `last_successful_sync_ms` timestamps. Set `refresh: true` to ask the configured socket to queue a run; `refresh_accepted` is true only after the socket acknowledges the request, and does not mean the run completed. `sync_in_progress` reports whether synchronization is running. Host operators can check completion or failure with `journalctl --user -u samsung-health-sync.service`. Check the timer's next run with `systemctl --user list-timers samsung-health-sync.timer`. Disable the socket with `systemctl --user disable --now samsung-health-refresh.socket` to remove the request path. Deployed mode does not enable the standalone direct `sync` tool or its `--allow-sync` option. The sync job retains its existing 512 MiB transfer budget.
 
 The catalog observer runs independently at 03:10 Asia/Almaty. Install and enable it with:
 
