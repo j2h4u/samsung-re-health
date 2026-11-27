@@ -64,9 +64,8 @@ def test_missing_conflicting_keep_old_and_bad_batch_does_not_mutate():
         if request.url.params["meta_only"] == "true":
             return httpx.Response(200, json={"list": [row(A), row(B)]})
         return httpx.Response(200, json={"list": [row(A, data=xml(A)), row(B, data=xml(A))]})
-    with httpx.Client(transport=httpx.MockTransport(bad)) as client:
-        with pytest.raises(ValueError):
-            refresh(ManifestResolver(client, authorization="secret", device_headers=HEADERS), {A, B}, old)
+    with httpx.Client(transport=httpx.MockTransport(bad)) as client, pytest.raises(ValueError):
+        refresh(ManifestResolver(client, authorization="secret", device_headers=HEADERS), {A, B}, old)
     assert old["schemas"][A]["schema_revision"] == 0
 
 
