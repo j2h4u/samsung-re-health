@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import socket
+import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,10 +39,12 @@ class SamsungHealthMcpServer:
         *,
         allow_records: bool = False,
         allow_sync: bool = False,
+        sync_trigger_socket: str | Path | None = None,
     ) -> None:
         self.config = config or HealthConfig()
         self.allow_records = allow_records
         self.allow_sync = allow_sync
+        self.sync_trigger_socket = sync_trigger_socket
         self._tools: dict[str, dict[str, Any]] = {}
         self._register_default_tools()
 
@@ -226,6 +231,15 @@ class SamsungHealthMcpServer:
                 handler=self._tool_read_records,
             )
 
+        if self.sync_trigger_socket:
+            self._register_tool(
+                name="samsung_health_refresh",
+                description="Queue a background refresh, or acknowledge one already running. Use samsung_health_cache_status to inspect the cache; acceptance does not mean fresh data is available.",
+                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                handler=self._tool_refresh,
+                read_only=False,
+            )
+
         # 8. sync (opt-in)
         if self.allow_sync:
             self._register_tool(
@@ -321,6 +335,32 @@ class SamsungHealthMcpServer:
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.cache_status()
 
+    def _tool_refresh(self, **_kwargs: Any) -> Any:
+        deadline = time.monotonic() + 2.0
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(2.0)
+                connection.connect(str(self.sync_trigger_socket))
+                response = b""
+                while len(response) <= len(b"accepted\n"):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    connection.settimeout(remaining)
+                    chunk = connection.recv(len(b"accepted\n") + 1 - len(response))
+                    if not chunk:
+                        break
+                    response += chunk
+        except OSError as exc:
+            raise SamsungHealthError(
+                "Refresh request failed; check that the local refresh service is running and accessible."
+            ) from exc
+        if response != b"accepted\n":
+            raise SamsungHealthError(
+                "Refresh service returned an unexpected response; check the local refresh service."
+            )
+        return {"status": "accepted"}
+
     def _tool_read_records(
         self,
         manifest_id: str,
@@ -386,11 +426,13 @@ def create_mcp_server(
     *,
     allow_records: bool = False,
     allow_sync: bool = False,
+    sync_trigger_socket: str | Path | None = None,
 ) -> SamsungHealthMcpServer:
     return SamsungHealthMcpServer(
         config=config,
         allow_records=allow_records,
         allow_sync=allow_sync,
+        sync_trigger_socket=sync_trigger_socket,
     )
 
 
@@ -556,7 +598,6 @@ def _run_http_server(
 
 
 def main(argv: list[str] | None = None) -> int:
-    import os
     import sys
 
     prog_name = os.path.basename(sys.argv[0]) if sys.argv else "samsung-re-health-mcp"
@@ -602,6 +643,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-sync", action="store_true", help="Opt-in to enable cloud synchronization tool"
     )
+    parser.add_argument(
+        "--sync-trigger-socket",
+        default=os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET"),
+        help="Opt-in to enable background refresh through a local Unix socket",
+    )
 
     args = parser.parse_args(argv)
     if args.transport == "stdio" and (
@@ -626,6 +672,7 @@ def main(argv: list[str] | None = None) -> int:
         config=config,
         allow_records=args.allow_records,
         allow_sync=args.allow_sync,
+        sync_trigger_socket=args.sync_trigger_socket,
     )
 
     if args.transport == "stdio":

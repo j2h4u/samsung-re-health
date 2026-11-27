@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from threading import Event
 
+import pytest
 from conftest import seed_published_catalog
 
 from samsung_health_cloud import HealthConfig
@@ -17,10 +18,14 @@ from samsung_health_cloud.mcp_server import (
 from samsung_health_cloud.serialization import redact_raw_records
 
 
-def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["sync", "refresh", "refresh_env"])
+def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
     import anyio
     import httpx
 
+    tool_name = "sync" if mode == "sync" else "refresh"
+    if mode == "refresh_env":
+        monkeypatch.setenv("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET", "test")
     sync_started = Event()
     release_sync = Event()
     seed_published_catalog(tmp_path / "empty.sqlite3")
@@ -63,7 +68,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
 
             async def call_sync():
                 response = await request(
-                    "tools/call", {"name": "samsung_health_sync", "arguments": {}}
+                    "tools/call", {"name": f"samsung_health_{tool_name}", "arguments": {}}
                 )
                 assert response.json()["result"]["structuredContent"] == {
                     "read_completed_during_sync": True
@@ -85,7 +90,9 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
         anyio.run(exercise, app)
 
     monkeypatch.setattr("uvicorn.run", run)
-    monkeypatch.setattr("samsung_health_cloud.mcp_server.SamsungHealthMcpServer._tool_sync", sync)
+    monkeypatch.setattr(
+        f"samsung_health_cloud.mcp_server.SamsungHealthMcpServer._tool_{tool_name}", sync
+    )
     assert (
         main(
             [
@@ -100,7 +107,13 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch):
                 "--cache",
                 str(tmp_path / "empty.sqlite3"),
                 "--allow-records",
-                "--allow-sync",
+                *(
+                    ["--allow-sync"]
+                    if mode == "sync"
+                    else ["--sync-trigger-socket", "test"]
+                    if mode == "refresh"
+                    else []
+                ),
             ]
         )
         == 0
@@ -297,8 +310,12 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
         "XDG_CONFIG_HOME": str(synthetic_home / ".config"),
         "XDG_DATA_HOME": str(synthetic_home / ".local" / "share"),
         "XDG_STATE_HOME": str(synthetic_home / ".local" / "state"),
-        "SAMSUNG_ACCOUNT_MASTER_STATE": str(synthetic_home / ".config" / "samsung-account" / "master.json"),
-        "SAMSUNG_HEALTH_STATE": str(synthetic_home / ".local" / "state" / "samsung-health-cloud" / "state.json"),
+        "SAMSUNG_ACCOUNT_MASTER_STATE": str(
+            synthetic_home / ".config" / "samsung-account" / "master.json"
+        ),
+        "SAMSUNG_HEALTH_STATE": str(
+            synthetic_home / ".local" / "state" / "samsung-health-cloud" / "state.json"
+        ),
         "SAMSUNG_HEALTH_CACHE": str(cache_path),
     }
 
