@@ -140,8 +140,13 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         assert types_result.get("isError") is False
         content_text = types_result.get("content", [{}])[0].get("text", "")
         types_list = json.loads(content_text)
-        assert isinstance(types_list, list)
-        assert len(types_list) >= 10
+        assert types_list == [
+            {
+                "manifest_id": "com.samsung.health.sleep",
+                "schema_revision": 1,
+                "manifest_version": 1,
+            }
+        ]
 
         # 5. Safe tool call: status
         call_status = {
@@ -175,7 +180,16 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         sync_status = json.loads(sync_status_result.get("content", [{}])[0].get("text", "{}"))
         assert sync_status["refresh_accepted"] is False
         assert "sync_in_progress" in sync_status
-        assert all("last_successful_sync_ms" in state for state in sync_status["sync_states"])
+        assert sync_status["sync_states"] == [
+            {
+                "manifest_id": "com.samsung.health.sleep",
+                "last_sync_ms": 1234567890,
+                "last_successful_sync_ms": 1234567890,
+                "schema_revision": 1,
+                "record_count": 0,
+                "error": None,
+            }
+        ]
 
         # 7. Unknown argument error call
         bad_call = {
@@ -278,6 +292,31 @@ def main() -> int:
             "XDG_STATE_HOME": str(synthetic_home / ".local" / "state"),
         }
 
+        seed_catalog = """
+from samsung_health_cloud.cache import HealthCache
+from samsung_health_cloud.config import HealthConfig
+
+cache = HealthCache(HealthConfig().cache_path)
+with cache._connect() as db:
+    db.execute(
+        "INSERT INTO manifests VALUES (?, ?, ?, ?)",
+        ("com.samsung.health.sleep", 1, 1, ""),
+    )
+    db.execute(
+        "INSERT INTO sync_state "
+        "(manifest_id, schema_revision, last_sync_ms, record_count, error, "
+        "last_successful_sync_ms) VALUES (?, ?, ?, ?, ?, ?)",
+        ("com.samsung.health.sleep", 1, 1234567890, 0, None, 1234567890),
+    )
+"""
+        subprocess.run(
+            [str(venv_python), "-c", seed_catalog],
+            env=smoke_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
         print("1. Verifying existence of canonical and compatibility entry point binaries...")
         for ep in (canonical_cli, canonical_mcp, legacy_cli_1, legacy_cli_2, legacy_mcp):
             assert ep.exists(), f"Expected entry point binary missing: {ep}"
@@ -300,7 +339,16 @@ def main() -> int:
             env=smoke_env,
             check=True,
         )
-        assert json.loads(cmd_res.stdout)["ok"] is True
+        cli_types = json.loads(cmd_res.stdout)
+        assert cli_types["ok"] is True
+        assert cli_types["data"] == [
+            {
+                "manifest_id": "com.samsung.health.sleep",
+                "schema_revision": 1,
+                "manifest_version": 1,
+                "push_id": "",
+            }
+        ]
         assert "deprecated" not in cmd_res.stderr
 
         print("3. Verifying legacy CLI compatibility aliases with deprecation notices...")
