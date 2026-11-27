@@ -1,0 +1,154 @@
+import json
+import sqlite3
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import deploy.metric_registry_sources as registry_sources
+from deploy.metric_registry_sources import SourceError, discover
+
+
+def _write_apk(path: Path, *xml_files: tuple[str, str]) -> None:
+    with zipfile.ZipFile(path, "w") as apk:
+        for member, content in xml_files:
+            apk.writestr(member, content)
+
+
+def test_discovers_valid_names_from_local_sources_and_sorts_unique(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    with sqlite3.connect(cache) as db:
+        db.execute("CREATE TABLE manifests (manifest_id TEXT)")
+        db.executemany(
+            "INSERT INTO manifests VALUES (?)",
+            [("com.samsung.health.sleep",), ("not.a.manifest",)],
+        )
+
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    with zipfile.ZipFile(archives / "samsunghealth_export.zip", "w") as archive:
+        archive.writestr("com.samsung.health.steps.20260508123456.csv", "private health data")
+        archive.writestr("com.samsung.other.steps.20260508123456.csv", "ignored")
+        archive.writestr("com.samsung.health.bad-name.20260508123456.csv", "ignored")
+        archive.writestr("com.samsung.health.no_date.csv", "ignored")
+
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    _write_apk(
+        sources / "health.apk",
+        ("assets/datamanifest/a.xml", '<manifest id="com.samsung.health.steps"/>'),
+        ("assets/ignored.xml", '<manifest id="com.samsung.health.ignored"/>'),
+    )
+    (sources / "previous.txt").write_text(
+        "com.samsung.health.sleep\ncom.samsung.shealth.food_intake\n", encoding="utf-8"
+    )
+
+    assert discover(cache, archives, sources) == [
+        "com.samsung.health.sleep",
+        "com.samsung.health.steps",
+        "com.samsung.shealth.food_intake",
+    ]
+
+
+def test_archive_discovery_uses_central_directory_only(tmp_path: Path, monkeypatch) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    with zipfile.ZipFile(archives / "samsunghealth_export.zip", "w") as archive:
+        archive.writestr("com.samsung.health.steps.20260508123456.csv", "health rows")
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("archive member data must not be opened")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", forbidden)
+    assert discover(tmp_path / "absent.sqlite", archives, tmp_path / "absent-source") == [
+        "com.samsung.health.steps"
+    ]
+
+
+def test_archive_with_many_unrelated_members_stays_within_export_cap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(registry_sources, "_MAX_ARCHIVE_MEMBERS", 6)
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    with zipfile.ZipFile(archives / "samsunghealth_export.zip", "w") as archive:
+        for index in range(5):
+            archive.writestr(f"unrelated/{index}.txt", "ignored")
+        archive.writestr("com.samsung.health.steps.20260508123456.csv", "not read")
+
+    assert discover(tmp_path / "absent.sqlite", archives, tmp_path / "absent-source") == [
+        "com.samsung.health.steps"
+    ]
+
+
+def test_invalid_curated_line_fails_without_echoing_path_or_line(tmp_path: Path) -> None:
+    source_dir = tmp_path / "private source name"
+    source_dir.mkdir()
+    (source_dir / "previous.txt").write_text("com.samsung.health.good\nprivate-account-id\n")
+
+    with pytest.raises(SourceError, match="invalid source directory"):
+        discover(tmp_path / "missing.sqlite", tmp_path / "missing-archives", source_dir)
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        '<!DOCTYPE manifest [<!ENTITY x "expanded">]><manifest id="com.samsung.health.x">&x;</manifest>',
+        '<manifest id="invalid"/>',
+    ],
+)
+def test_apk_rejects_entities_and_invalid_root_ids(tmp_path: Path, xml: str) -> None:
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    _write_apk(sources / "bad.apk", ("assets/datamanifest/manifest.xml", xml))
+
+    with pytest.raises(SourceError):
+        discover(tmp_path / "missing.sqlite", tmp_path / "missing-archives", sources)
+
+
+def test_apk_enforces_aggregate_manifest_xml_size_limit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(registry_sources, "_MAX_XML_BYTES", 64)
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    _write_apk(
+        sources / "large.apk",
+        ("assets/datamanifest/a.xml", '<manifest id="com.samsung.health.a"/>'),
+        ("assets/datamanifest/b.xml", '<manifest id="com.samsung.health.b"/>'),
+    )
+
+    with pytest.raises(SourceError):
+        discover(tmp_path / "missing.sqlite", tmp_path / "missing-archives", sources)
+
+
+def test_existing_invalid_cache_is_a_sanitized_error(tmp_path: Path) -> None:
+    cache = tmp_path / "private.sqlite"
+    cache.write_text("not a database")
+    with pytest.raises(SourceError, match="invalid cache source") as error:
+        discover(cache, tmp_path / "missing-archives", tmp_path / "missing-source")
+    assert "private.sqlite" not in str(error.value)
+
+
+def test_cli_emits_only_sorted_json_names(tmp_path: Path) -> None:
+    source_dir = tmp_path / "sources"
+    source_dir.mkdir()
+    (source_dir / "names.txt").write_text("com.samsung.health.steps\n")
+    script = Path(__file__).parents[1] / "deploy" / "metric_registry_sources.py"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--cache",
+            str(tmp_path / "missing.sqlite"),
+            "--archive-dir",
+            str(tmp_path / "missing-archives"),
+            "--source-dir",
+            str(source_dir),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(result.stdout) == ["com.samsung.health.steps"]
+    assert result.stderr == ""

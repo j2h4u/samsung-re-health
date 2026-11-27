@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Discover Samsung Health manifest names from local metadata sources."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+import zipfile
+from contextlib import closing
+from pathlib import Path
+from xml.parsers import expat
+
+_NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
+_ARCHIVE_NAME = re.compile(
+    r"(com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+)\.\d{8,20}\.csv\Z"
+)
+_ARCHIVE_FILE = re.compile(r"samsunghealth_.*\.zip\Z", re.IGNORECASE)
+_MAX_NAMES = 1000
+_MAX_APKS = 1000
+_MAX_ARCHIVE_MEMBERS = 250_000
+_MAX_APK_MEMBERS = 50_000
+_MAX_XML_BYTES = 16 * 1024 * 1024
+_MAX_TEXT_BYTES = 1024 * 1024
+
+
+class SourceError(Exception):
+    def __init__(self, source: str):
+        self.source = source
+        label = {
+            "archive": "archive source",
+            "source": "source directory",
+            "cache": "cache source",
+        }.get(source, source)
+        super().__init__(f"invalid {label}")
+
+
+def _add_name(names: set[str], value: object) -> None:
+    if _valid_name(value):
+        names.add(value)
+        if len(names) > _MAX_NAMES:
+            raise SourceError("discovery")
+
+
+def _valid_name(value: object) -> bool:
+    return isinstance(value, str) and len(value) <= 255 and _NAME.fullmatch(value) is not None
+
+
+def _read_cache(path: Path, names: set[str]) -> None:
+    if not path.exists():
+        return
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            for (name,) in db.execute("SELECT manifest_id FROM manifests"):
+                _add_name(names, name)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise SourceError("cache") from exc
+
+
+def _read_archives(directory: Path, names: set[str]) -> None:
+    if not directory.exists():
+        return
+    try:
+        if not directory.is_dir():
+            raise SourceError("archive")
+        archives = [p for p in directory.iterdir() if _ARCHIVE_FILE.fullmatch(p.name)]
+        if len(archives) > _MAX_APKS:
+            raise SourceError("archive")
+        for archive in archives:
+            with zipfile.ZipFile(archive) as zipped:
+                members = zipped.infolist()
+                if len(members) > _MAX_ARCHIVE_MEMBERS:
+                    raise SourceError("archive")
+                for member in members:
+                    match = _ARCHIVE_NAME.fullmatch(Path(member.filename).name)
+                    if match:
+                        _add_name(names, match.group(1))
+    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise SourceError("archive") from exc
+
+
+def _xml_root_id(data: bytes) -> str | None:
+    parser = expat.ParserCreate()
+    root_id: str | None = None
+    depth = 0
+
+    def start(_tag: str, attrs: dict[str, str]) -> None:
+        nonlocal depth, root_id
+        depth += 1
+        if depth == 1:
+            root_id = attrs.get("id")
+
+    def end(_tag: str) -> None:
+        nonlocal depth
+        depth -= 1
+
+    def forbidden(*_args: object) -> None:
+        raise ValueError("DTD or entity declarations are not allowed")
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.StartDoctypeDeclHandler = forbidden
+    parser.EntityDeclHandler = forbidden
+    parser.ExternalEntityRefHandler = lambda *_args: 0
+    parser.Parse(data, True)
+    return root_id
+
+
+def _read_source_dir(directory: Path, names: set[str]) -> None:
+    if not directory.exists():
+        return
+    try:
+        if not directory.is_dir():
+            raise SourceError("source")
+        apks = sorted(directory.glob("*.apk"))
+        if len(apks) > _MAX_APKS:
+            raise SourceError("source")
+        for apk in apks:
+            with zipfile.ZipFile(apk) as zipped:
+                members = zipped.infolist()
+                if len(members) > _MAX_APK_MEMBERS:
+                    raise SourceError("source")
+                xml_size = 0
+                for member in members:
+                    if not (member.filename.startswith("assets/datamanifest/")
+                            and member.filename.endswith(".xml")):
+                        continue
+                    if member.file_size > _MAX_XML_BYTES:
+                        raise SourceError("source")
+                    xml_size += member.file_size
+                    if xml_size > _MAX_XML_BYTES:
+                        raise SourceError("source")
+                    with zipped.open(member) as stream:
+                        data = stream.read(_MAX_XML_BYTES + 1)
+                    if len(data) > _MAX_XML_BYTES:
+                        raise SourceError("source")
+                    root_id = _xml_root_id(data)
+                    if not _valid_name(root_id):
+                        raise SourceError("source")
+                    _add_name(names, root_id)
+        for path in sorted(directory.glob("*.txt")):
+            if path.stat().st_size > _MAX_TEXT_BYTES:
+                raise SourceError("source")
+            with path.open("rb") as stream:
+                data = stream.read(_MAX_TEXT_BYTES + 1)
+            if len(data) > _MAX_TEXT_BYTES:
+                raise SourceError("source")
+            for line in data.decode("utf-8").splitlines():
+                if not line.strip():
+                    continue
+                if not _valid_name(line):
+                    raise SourceError("source")
+                _add_name(names, line)
+    except SourceError:
+        raise
+    except (OSError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValueError, expat.ExpatError) as exc:
+        raise SourceError("source") from exc
+
+
+def discover(cache: Path, archive_dir: Path, source_dir: Path) -> list[str]:
+    names: set[str] = set()
+    _read_cache(cache, names)
+    _read_archives(archive_dir, names)
+    _read_source_dir(source_dir, names)
+    return sorted(names)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache", required=True, type=Path)
+    parser.add_argument("--archive-dir", required=True, type=Path)
+    parser.add_argument("--source-dir", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        print(json.dumps(discover(args.cache, args.archive_dir, args.source_dir)))
+    except SourceError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
