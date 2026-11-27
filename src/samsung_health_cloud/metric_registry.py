@@ -1,0 +1,158 @@
+"""Refresh a metadata-only registry of Samsung manifest descriptions."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import httpx
+
+from .catalog_observer import _authorization
+from .catalog_refresh import _DEVICE_HEADERS
+from .exceptions import SamsungHealthCloudError
+from .manifest_resolver import _API, _MAX_NAMES, _NAME, ManifestResolver
+
+_FULL = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only=false"
+_BATCH = 10
+_MAX_XML = 512 * 1024
+_NAMESPACE = "http://schemas.samsung.com/2014/10/iot"
+
+
+def _names(value: object) -> set[str]:
+    if not isinstance(value, list) or not value or len(value) > _MAX_NAMES:
+        raise ValueError("invalid names")
+    if any(not isinstance(n, str) or len(n) > 255 or not _NAME.fullmatch(n) for n in value):
+        raise ValueError("invalid names")
+    return set(value)
+
+
+def _parse(xml: object, name: str, version: int) -> dict:
+    if not isinstance(xml, str) or len(xml.encode("utf-8")) > _MAX_XML or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I):
+        raise ValueError("invalid XML")
+    root = ET.fromstring(xml)
+    if root.tag != f"{{{_NAMESPACE}}}manifest" or root.get("id") != name or root.get("version") != str(version):
+        raise ValueError("invalid manifest identity")
+    elements = list(root.iter())
+    if len(elements) > 10000:
+        raise ValueError("manifest too large")
+
+    def node(element: ET.Element) -> dict:
+        return {
+            "tag": element.tag,
+            "attributes": dict(element.attrib),
+            "text": (element.text or "").strip(),
+            "children": [node(child) for child in element],
+        }
+
+    def walk(element: ET.Element, path: list[str], depth: int) -> list[dict]:
+        if depth > 64:
+            raise ValueError("manifest too deep")
+        fields = []
+        for child in element:
+            local = child.tag.rsplit("}", 1)[-1]
+            child_path = path + ([child.get("name")] if local == "property" and child.get("name") else [])
+            if local == "property":
+                if not child.get("name"):
+                    raise ValueError("property has no name")
+                fields.append({"path": child_path, "type": child.get("type"), "source": node(child), "provenance": "samsung_manifest_xml", "formula": None})
+            fields.extend(walk(child, child_path, depth + 1))
+        return fields
+
+    fields = walk(root, [], 0)
+    return {"fields": fields, "source": node(root), "provenance": "samsung_manifest_xml"}
+
+
+def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict:
+    schemas = dict(previous.get("schemas", {}))
+    names = seeds | _names(previous["names"]) if previous.get("names") else seeds.copy()
+    if len(names) > _MAX_NAMES:
+        raise ValueError("too many names")
+    statuses = {}
+    pending = set(names)
+    resolved = {}
+    while pending:
+        entries = resolver.resolve(sorted(pending)).entries
+        pending = set()
+        for entry in entries:
+            statuses[entry.name] = entry.status
+            if entry.manifest:
+                resolved[entry.name] = entry.manifest
+                parent = entry.manifest.parent
+                if parent and parent not in names:
+                    names.add(parent)
+                    pending.add(parent)
+        if len(names) > _MAX_NAMES:
+            raise ValueError("too many names")
+    changed = []
+    for name, manifest in resolved.items():
+        old = schemas.get(name)
+        if isinstance(old, dict) and old.get("schema_revision") == manifest.schema_revision and old.get("manifest_version") == manifest.manifest_version:
+            statuses[name] = "unchanged"
+        else:
+            changed.append(name)
+    for offset in range(0, len(changed), _BATCH):
+        batch = changed[offset:offset + _BATCH]
+        payload = resolver._request("POST", _FULL, headers={"Authorization": resolver._authorization}, body={"manifest_ids": batch})
+        rows = payload.get("list")
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            raise ValueError("incomplete manifest batch")
+        found = set()
+        for row in rows:
+            if not isinstance(row, dict) or row.get("manifest_id") not in batch or row["manifest_id"] in found:
+                raise ValueError("invalid manifest batch")
+            name = row["manifest_id"]
+            manifest = resolved[name]
+            if type(row.get("manifest_cn")) is not int or row["manifest_cn"] != manifest.schema_revision or type(row.get("manifest_ver")) is not int or row["manifest_ver"] != manifest.manifest_version:
+                raise ValueError("manifest revision changed")
+            parsed = _parse(row.get("data"), name, manifest.manifest_version)
+            schemas[name] = {"schema_revision": manifest.schema_revision, "manifest_version": manifest.manifest_version, "parent": manifest.parent, **parsed}
+            statuses[name] = "updated"
+            found.add(name)
+    counts = {status: list(statuses.values()).count(status) for status in ("updated", "unchanged", "missing", "conflicting")}
+    return {"version": 1, "names": sorted(names), "schemas": schemas, "statuses": statuses, "summary": counts}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--authorization-file", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args(argv)
+    tmp = None
+    try:
+        data = sys.stdin.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError("input too large")
+        names = _names(json.loads(data))
+        previous = json.loads(args.output.read_text()) if args.output.exists() else {}
+        if previous and (not isinstance(previous, dict) or previous.get("version") != 1 or not isinstance(previous.get("schemas"), dict)):
+            raise ValueError("invalid registry")
+        authorization = _authorization(args.authorization_file)
+        with httpx.Client(trust_env=False) as client:
+            resolver = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS)
+            result = refresh(resolver, names, previous)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as output:
+            tmp = output.name
+            json.dump(result, output, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp, args.output)
+        tmp = None
+        print(json.dumps(result["summary"], sort_keys=True))
+        return 0
+    except (OSError, ValueError, TypeError, RecursionError, ET.ParseError, SamsungHealthCloudError):
+        print(json.dumps({"error": "registry refresh failed"}))
+        return 1
+    finally:
+        if tmp:
+            os.unlink(tmp)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
