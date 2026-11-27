@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 import tempfile
@@ -204,6 +205,30 @@ class SidecarLock:
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.release()
+
+
+def lock_is_held(path: Path) -> bool | None:
+    """Observe an existing writer lock without creating or waiting for it."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        if fcntl is None or not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            return True if exc.errno in (errno.EACCES, errno.EAGAIN) else None
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def secure_read_file(

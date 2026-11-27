@@ -213,7 +213,7 @@ class CacheSynchronizer:
                 self.cache.mark_synced(
                     manifest.manifest_id,
                     schema_revision=manifest.schema_revision,
-                    synced_at=now,
+                    synced_at=self.now_ms(),
                     record_count=self.cache.total_records(manifest.manifest_id),
                 )
                 result["synced_manifests"] += 1

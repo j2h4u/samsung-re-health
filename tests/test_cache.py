@@ -140,3 +140,64 @@ def test_global_inventory_and_legacy_migration(tmp_path: Path):
         "records_with_files": 0,
         "records_with_download_urls": 0,
     }
+
+
+def test_sync_success_migration_and_legacy_writes(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE sync_state (manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL, last_sync_ms INTEGER NOT NULL, record_count INTEGER NOT NULL, error TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO sync_state VALUES (?, 1, ?, 0, ?)",
+            [("ok", 10, None), ("failed", 20, "error")],
+        )
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        caches = list(pool.map(lambda _: HealthCache(path), range(4)))
+    cache = caches[0]
+    assert {
+        row["manifest_id"]: row["last_successful_sync_ms"] for row in cache.all_sync_status()
+    } == {"ok": 10, "failed": None}
+    cache.mark_synced("ok", schema_revision=1, synced_at=30, record_count=0, error="error")
+    cache.mark_synced("failed", schema_revision=1, synced_at=40, record_count=0)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda c: c.all_sync_status(), caches))
+    for rows in results:
+        assert {row["manifest_id"]: row["last_successful_sync_ms"] for row in rows} == {
+            "ok": 10,
+            "failed": 40,
+        }
+    cache.mark_synced("ok", schema_revision=1, synced_at=50, record_count=0)
+    assert {row["manifest_id"]: row["last_successful_sync_ms"] for row in cache.all_sync_status()}[
+        "ok"
+    ] == 50
+
+
+def test_sync_in_progress_observes_lock_without_waiting(tmp_path: Path, monkeypatch):
+    import samsung_health_cloud.file_lock as locks
+
+    cache = HealthCache(tmp_path / "health.db")
+    lock_path = tmp_path / "health.db.sync.lock"
+    assert cache.sync_in_progress() is False
+    assert not lock_path.exists()
+    with cache.sync_lock():
+        assert cache.sync_in_progress() is True
+    assert cache.sync_in_progress() is False
+    monkeypatch.setattr(locks, "fcntl", None)
+    assert cache.sync_in_progress() is None
+
+
+def test_current_schema_opens_during_writer_transaction(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "health.db"
+    HealthCache(path)
+    with sqlite3.connect(path) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+        writer.execute("BEGIN IMMEDIATE")
+        future = pool.submit(lambda: HealthCache(path).all_sync_status())
+        try:
+            assert future.result(timeout=2) == []
+        finally:
+            writer.rollback()

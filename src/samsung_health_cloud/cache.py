@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from .exceptions import SamsungHealthCloudError
-from .file_lock import SidecarLock
+from .file_lock import SidecarLock, lock_is_held
 from .models import ManifestInfo
 
 
@@ -74,9 +74,14 @@ class HealthCache:
                 """
             )
             columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
-            if not {"has_files", "has_download_urls"} <= columns:
+            state_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_state)")}
+            if (
+                not {"has_files", "has_download_urls"} <= columns
+                or "last_successful_sync_ms" not in state_columns
+            ):
                 db.execute("BEGIN IMMEDIATE")
                 columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+                state_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_state)")}
             if "has_files" not in columns:
                 db.execute("ALTER TABLE documents ADD COLUMN has_files INTEGER NOT NULL DEFAULT 0")
                 db.execute(
@@ -88,6 +93,11 @@ class HealthCache:
                 )
                 db.execute(
                     "UPDATE documents SET has_download_urls = CASE WHEN json_array_length(json_extract(envelope_json, '$.downloadUrls')) > 0 THEN 1 ELSE 0 END"
+                )
+            if "last_successful_sync_ms" not in state_columns:
+                db.execute("ALTER TABLE sync_state ADD COLUMN last_successful_sync_ms INTEGER")
+                db.execute(
+                    "UPDATE sync_state SET last_successful_sync_ms = last_sync_ms WHERE error IS NULL"
                 )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS documents_inventory ON documents"
@@ -101,6 +111,9 @@ class HealthCache:
 
     def sync_lock(self):
         return SidecarLock(self.path.with_name(self.path.name + ".sync.lock"))
+
+    def sync_in_progress(self) -> bool | None:
+        return lock_is_held(self.path.with_name(self.path.name + ".sync.lock"))
 
     def publication_lock(self, *, exclusive: bool = False):
         # Compound reads span connections; this lock excludes only publication, not network sync.
@@ -191,7 +204,13 @@ class HealthCache:
                         raise SamsungHealthCloudError(
                             "live stream is not empty; publication requires a fresh stream"
                         )
-                for table in ("documents", "sync_state", "sync_checkpoints"):
+                db.execute(
+                    "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms) "
+                    "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms "
+                    "FROM stage.sync_state WHERE manifest_id = ?",
+                    (mid,),
+                )
+                for table in ("documents", "sync_checkpoints"):
                     db.execute(
                         f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
                         (mid,),
@@ -377,15 +396,16 @@ class HealthCache:
         with self._connect() as db:
             db.execute(
                 """
-                INSERT INTO sync_state(manifest_id, schema_revision, last_sync_ms, record_count, error)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO sync_state(manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms)
+                VALUES (?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN ? END)
                 ON CONFLICT(manifest_id) DO UPDATE SET
                     schema_revision=excluded.schema_revision,
                     last_sync_ms=excluded.last_sync_ms,
                     record_count=excluded.record_count,
-                    error=excluded.error
+                    error=excluded.error,
+                    last_successful_sync_ms=CASE WHEN excluded.error IS NULL THEN excluded.last_sync_ms ELSE sync_state.last_successful_sync_ms END
                 """,
-                (manifest_id, schema_revision, synced_at, record_count, error),
+                (manifest_id, schema_revision, synced_at, record_count, error, error, synced_at),
             )
 
     def sync_status(self, manifest_id: str) -> dict | None:
@@ -478,7 +498,7 @@ class HealthCache:
     def all_sync_status(self) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT manifest_id, last_sync_ms, schema_revision, record_count, error FROM sync_state ORDER BY manifest_id"
+                "SELECT manifest_id, last_sync_ms, last_successful_sync_ms, schema_revision, record_count, error FROM sync_state ORDER BY manifest_id"
             ).fetchall()
         return [dict(row) for row in rows]
 
