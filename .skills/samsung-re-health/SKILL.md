@@ -78,7 +78,7 @@ Configure the stdio executable `samsung-re-health-mcp`; it opens no listener. It
 - `inventory`
 - `analyze`
 - `summary`
-- `sync_status` reports per-stream `last_successful_sync_ms` and `sync_in_progress`. Its optional `refresh` boolean defaults to false; when a trigger socket is configured, `refresh: true` requests an on-demand sync. `refresh_accepted` is true only when that request is acknowledged, which means queued rather than completed.
+- `sync_status` is read-only by default. It reports per-stream `last_successful_sync_ms` and the current `sync_in_progress` flag. With a trigger socket configured, `refresh: true` requests an on-demand sync. `refresh_accepted` confirms that the background request was accepted.
 
 Two optional tools require explicit host configuration:
 
