@@ -65,7 +65,7 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
     ):
         return "invalid"
     parts = set(field.split("_"))
-    if parts & {
+    forbidden_parts = {
         "id",
         "uuid",
         "device",
@@ -112,7 +112,8 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
         "uri",
         "path",
         "raw",
-    }:
+    }
+    if parts & forbidden_parts:
         return "invalid"
     semantic = SEMANTICS.get((manifest_id, field), {})
     declared = next(
@@ -137,6 +138,15 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
         return "invalid"
     if unit:
         return "declared"
+    stream = manifest_id.removeprefix("com.samsung.health.")
+    if (
+        stream != manifest_id
+        and re.fullmatch(r"[a-z]+_rate", stream)
+        and not set(stream.split("_")) & forbidden_parts
+        and field in {"average", "mean", "min", "max"}
+        and numeric_type
+    ):
+        return "observed"
     metric_words = {
         "weight",
         "height",

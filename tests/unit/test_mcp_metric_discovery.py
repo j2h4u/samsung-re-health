@@ -5,6 +5,7 @@ from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.metric_discovery import field_selection_policy
 
 WEIGHT = "com.samsung.health.weight"
 SCORE = "com.samsung.shealth.vitality_score"
@@ -223,3 +224,54 @@ def test_other_measurement_streams(tmp_path):
         )
         assert result["ok"], result
         assert result["data"]["records"] == [{"start_time": 1700000000000, **values}]
+
+
+def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    seed_published_catalog(path)
+    manifest = "com.samsung.health.respiratory_rate"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (manifest, 1, 1, ""))
+    cache.upsert_documents(
+        manifest,
+        [{"data": {"start_time": 1700000000000, "average": 15, "min": "unknown"}, "files": []}],
+    )
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "float"}
+                            for field in ("average", "min", "max")
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    result = invoke_tool(server, "read_records", {"manifest_id": manifest, "field": "average"})
+    assert result["ok"]
+    assert result["data"]["records"] == [{"start_time": 1700000000000, "average": 15}]
+    for field in ("min", "max", "private_average", "mean"):
+        assert not invoke_tool(server, "read_records", {"manifest_id": manifest, "field": field})[
+            "ok"
+        ]
+    declared = {"fields": [{"path": ["average"], "type": "float"}]}
+    for other in (
+        "com.samsung.health.private_rate",
+        "com.samsung.health.profile",
+        "other.foo_rate",
+    ):
+        assert field_selection_policy(other, "average", {other: declared}) == "invalid"
+    assert (
+        field_selection_policy(
+            manifest, "average", {manifest: {"fields": [{"path": ["average"], "type": "string"}]}}
+        )
+        == "invalid"
+    )
