@@ -53,6 +53,8 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
   ```
 
   For `stress_points`, `day` is the point's date in the configured timezone and `time_ms` is Unix epoch milliseconds. Other tables can use a documented source calendar label instead; check `time_basis` in their inventory description.
+
+  The `com_samsung_health_sleep_intervals` and `com_samsung_health_sleep_stage_intervals` tables expose start, end and elapsed duration, with a matching opaque `sleep_id`. A range selects overlapping intervals; `duration_ms` remains the full source interval. `ecg_samples`, `running_dynamics_points` (Myotest), and `exercise_laps` use `session_start_ms` and source point order. ECG sample offsets are derived from sample frequency; the Myotest `duration` unit is unknown, and a lap's source position is not an asserted chronological lap number.
 - `sync`: Standalone direct cloud synchronization, enabled only with `--allow-sync`. This option is for standalone servers; deployed mode uses the sync trigger socket through `sync_status` instead.
 
 MCP tool names are unprefixed. When registering this server in Gateway, use `samsung-health__` as the single Gateway namespace prefix.

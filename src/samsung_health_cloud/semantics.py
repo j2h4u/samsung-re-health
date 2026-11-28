@@ -86,12 +86,62 @@ def _convention(meaning: str, source: str, *, unit: str | None = None) -> dict:
     return result
 
 
+def _registry(meaning: str, *, unit: str | None = None, enum: dict[int, str] | None = None) -> dict:
+    result: dict[str, object] = {
+        "meaning": meaning,
+        "provenance": {
+            "status": "samsung_manifest_registry",
+            "source": "Samsung manifest metadata in the local metric registry",
+        },
+    }
+    if unit is not None:
+        result["unit"] = unit
+    if enum is not None:
+        result["enum"] = enum
+        result["enum_exhaustive"] = True
+    return result
+
+
 APK_SLEEP_ITEM = "com.samsung.android.app.shealth.sleep.data.SleepItem"
 APK_SCORE_FACTORS = "com.samsung.android.app.shealth.sleep.data.ScoreFactors"
 APK_SCORE_MAPPING = f"{APK_SLEEP_ITEM}#L145-L179 + {APK_SCORE_FACTORS}#L179-L193"
 
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    ("com.samsung.health.caffeine_intake", "amount"): _registry(
+        "Amount of caffeine consumed", unit="mg"
+    ),
+    ("com.samsung.health.caffeine_intake", "unit_amount"): _registry(
+        "Amount of caffeine per serving", unit="mg"
+    ),
+    ("com.samsung.health.water_intake", "amount"): _registry("Amount of water consumed", unit="mL"),
+    ("com.samsung.health.water_intake", "unit_amount"): _registry(
+        "Amount of water per serving", unit="mL"
+    ),
+    ("com.samsung.shealth.vitality.nap_data", "score_before"): _registry(
+        "Energy score before nap", unit="score"
+    ),
+    ("com.samsung.shealth.vitality.nap_data", "score_after"): _registry(
+        "Energy score after nap", unit="score"
+    ),
+    ("com.samsung.health.antioxidant", "level"): _registry(
+        "Antioxidant level", enum={0: "very_low", 1: "low", 2: "adequate"}
+    ),
+    ("com.samsung.health.antioxidant", "antioxidant"): _registry(
+        "Measured antioxidant score", unit="score"
+    ),
+    ("com.samsung.shealth.activity_level", "activity_level"): _registry(
+        "Activity level",
+        enum={180002: "sedentary", 180003: "low active", 180004: "active", 180005: "very active"},
+    ),
+    ("com.samsung.shealth.exercise.hr_zone", "max_hr_custom"): _registry(
+        "Custom maximum heart-rate threshold"
+    ),
+    ("com.samsung.shealth.exercise.hr_zone", "max_hr_auto"): _registry(
+        "Watch-updated maximum heart-rate threshold"
+    ),
+    ("com.samsung.shealth.exercise.hr_zone", "at"): _registry("Automatically updated AT value"),
+    ("com.samsung.shealth.exercise.hr_zone", "ant"): _registry("Automatically updated ANT value"),
     # Sleep: the official legacy API documents these exact temporal fields.
     ("com.samsung.health.sleep", "start_time"): _official(
         "UTC measurement start (user goes to bed)", SLEEP, unit="ms_since_epoch"

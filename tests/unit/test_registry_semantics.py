@@ -1,0 +1,49 @@
+import pytest
+
+from samsung_health_cloud.metric_discovery import field_selection_policy
+from samsung_health_cloud.semantics import field_semantics
+
+
+@pytest.mark.parametrize(
+    ("manifest", "field", "unit"),
+    [
+        ("com.samsung.health.caffeine_intake", "amount", "mg"),
+        ("com.samsung.health.caffeine_intake", "unit_amount", "mg"),
+        ("com.samsung.health.water_intake", "amount", "mL"),
+        ("com.samsung.health.water_intake", "unit_amount", "mL"),
+        ("com.samsung.shealth.vitality.nap_data", "score_before", "score"),
+        ("com.samsung.shealth.vitality.nap_data", "score_after", "score"),
+        ("com.samsung.health.antioxidant", "antioxidant", "score"),
+    ],
+)
+def test_registry_units_are_exact_and_selectable(manifest, field, unit):
+    semantic = field_semantics(manifest, field)
+    assert semantic["unit"] == unit
+    assert semantic["provenance"]["status"] == "samsung_manifest_registry"
+    assert field_selection_policy(manifest, field, {}) == "declared"
+    assert field_semantics("other.manifest", field) is None
+
+
+def test_antioxidant_level_is_an_enum_without_a_unit():
+    semantic = field_semantics("com.samsung.health.antioxidant", "level")
+    assert semantic["enum"] == {0: "very_low", 1: "low", 2: "adequate"}
+    assert semantic["enum_exhaustive"] is True
+    assert "unit" not in semantic
+
+
+def test_activity_level_is_an_enum_without_a_unit():
+    semantic = field_semantics("com.samsung.shealth.activity_level", "activity_level")
+    assert semantic["enum"] == {
+        180002: "sedentary",
+        180003: "low active",
+        180004: "active",
+        180005: "very active",
+    }
+    assert "unit" not in semantic
+
+
+@pytest.mark.parametrize("field", ["max_hr_custom", "max_hr_auto", "at", "ant"])
+def test_hr_zone_values_have_no_assumed_unit(field):
+    semantic = field_semantics("com.samsung.shealth.exercise.hr_zone", field)
+    assert semantic["provenance"]["status"] == "samsung_manifest_registry"
+    assert "unit" not in semantic

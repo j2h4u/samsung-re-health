@@ -166,3 +166,169 @@ def test_unreadable_and_budget(tmp_path, monkeypatch):
         ) as rows,
     ):
         list(rows[dataset.name])
+
+
+def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    sleep = "com.samsung.health.sleep"
+    stage = "com.samsung.health.sleep_stage"
+    movement = "com.samsung.health.movement"
+    t = 1704067200000
+    with cache._connect() as db:
+        db.executemany(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')", [(sleep,), (stage,), (movement,)]
+        )
+    cache.upsert_documents(
+        sleep, [{"data": {"datauuid": "secret-sleep", "start_time": t, "end_time": t + 20}}]
+    )
+    cache.upsert_documents(
+        stage,
+        [
+            {
+                "data": {
+                    "datauuid": "stage",
+                    "sleep_id": "secret-sleep",
+                    "start_time": t + 1,
+                    "end_time": t + 11,
+                    "stage": 40003,
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        movement,
+        [
+            {
+                "data": {
+                    "datauuid": "movement",
+                    "start_time": t,
+                    "end_time": t + 30,
+                    "binning_data": packed(
+                        [
+                            {"start_time": t, "end_time": t + 10, "activity_level": 1.5},
+                            {"start_time": t + 11, "end_time": t + 19, "activity_level": 2.5},
+                            {"start_time": t + 21, "end_time": t + 30, "activity_level": 3.5},
+                        ]
+                    ),
+                }
+            }
+        ],
+    )
+    datasets = sql_datasets(cache, path)
+    selected = tuple(
+        datasets[name]
+        for name in (
+            "com_samsung_health_sleep_intervals",
+            "com_samsung_health_sleep_stage_intervals",
+            "com_samsung_health_movement_binning_data_points_start_time",
+        )
+    )
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=t + 10,
+        until_ms=t + 20,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        result = [
+            [dict(zip((c.name for c in ds.columns), row, strict=True)) for row in rows[ds.name]]
+            for ds in selected
+        ]
+    assert result[0][0]["duration_ms"] == 20
+    assert result[0][0]["sleep_id"] == result[1][0]["sleep_id"]
+    assert result[1][0]["duration_ms"] == 10
+    assert result[1][0]["stage"] == 40003
+    assert selected[1].columns[-1].describe()["enum"][40003] == "deep"
+    assert "secret-sleep" not in str(result)
+    assert [row["activity_level"] for row in result[2]] == [1.5, 2.5]
+    assert result[2][0]["end_time_ms"] == t + 10
+
+
+def test_explicit_enum_is_a_typed_scalar(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.health.antioxidant"
+    t = 1704067200000
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][manifest] = {"fields": [{"path": ["level"], "type": "int"}]}
+    registry.write_text(json.dumps(data))
+    cache.upsert_documents(manifest, [{"data": {"datauuid": "a", "start_time": t, "level": 2}}])
+    dataset = sql_datasets(cache, path)["com_samsung_health_antioxidant_scalars"]
+    assert dataset.columns[-1].name == "level"
+    assert dataset.columns[-1].sql_type == "INTEGER"
+    assert dataset.columns[-1].describe()["enum"][2] == "adequate"
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=t,
+        until_ms=t,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        assert list(rows[dataset.name])[0][-1] == 2
+
+
+def test_sql_only_fields_and_stress_event_interval(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    activity = "com.samsung.shealth.activity_level"
+    zone = "com.samsung.shealth.exercise.hr_zone"
+    stress = "com.samsung.shealth.alerted_stress"
+    t = 1704067200000
+    with cache._connect() as db:
+        db.executemany(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')", [(activity,), (zone,), (stress,)]
+        )
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][activity] = {"fields": [{"path": ["activity_level"], "type": "int"}]}
+    data["schemas"][zone] = {
+        "fields": [
+            {"path": [name], "type": "int"}
+            for name in ("max_hr_custom", "max_hr_auto", "at", "ant", "control_status")
+        ]
+    }
+    registry.write_text(json.dumps(data))
+    cache.upsert_documents(
+        activity, [{"data": {"datauuid": "a", "start_time": t, "activity_level": 180004}}]
+    )
+    cache.upsert_documents(
+        zone, [{"data": {"datauuid": "b", "start_time": t, "max_hr_auto": 190, "at": 150}}]
+    )
+    cache.upsert_documents(
+        stress, [{"data": {"datauuid": "c", "start_time": t, "end_time": t + 20}}]
+    )
+    datasets = sql_datasets(cache, path)
+    selected = tuple(
+        datasets[name]
+        for name in (
+            "com_samsung_shealth_activity_level_scalars",
+            "com_samsung_shealth_exercise_hr_zone_scalars",
+            "com_samsung_shealth_alerted_stress_intervals",
+        )
+    )
+    assert {c.name for c in selected[1].columns} == {
+        "record_id",
+        "time_ms",
+        "day",
+        "max_hr_custom",
+        "max_hr_auto",
+        "at",
+        "ant",
+    }
+    assert selected[0].columns[-1].describe()["enum"][180004] == "active"
+    assert "sleep_id" not in {c.name for c in selected[2].columns}
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=t + 10,
+        until_ms=t + 10,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        assert list(rows[selected[2].name])[0][3] == 20

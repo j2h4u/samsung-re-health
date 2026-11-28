@@ -17,6 +17,7 @@ from .exceptions import SamsungHealthCloudError
 from .grouped_analysis import utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry
 from .metric_forms import (
+    DESCRIBED_FORMS,
     EXERCISE,
     FORMS,
     RECOVERY_HEART_RATE,
@@ -25,12 +26,25 @@ from .metric_forms import (
     measurement_payload,
     metric_form,
 )
+from .relative_rows import RELATIVE_TABLES, relative_rows
 from .semantics import SEMANTICS
 
 MAX_DOCUMENTS = 50_000
 MAX_BYTES = 128 * 1024 * 1024
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
+_SLEEP = "com.samsung.health.sleep"
+_SLEEP_STAGE = "com.samsung.health.sleep_stage"
+_MOVEMENT = "com.samsung.health.movement"
+_ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
+_SQL_ONLY_FIELDS = {
+    ("com.samsung.health.antioxidant", "level"),
+    ("com.samsung.shealth.activity_level", "activity_level"),
+    *(
+        ("com.samsung.shealth.exercise.hr_zone", field)
+        for field in ("max_hr_custom", "max_hr_auto", "at", "ant")
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -39,14 +53,21 @@ class SqlColumn:
     sql_type: str
     source_path: str | None = None
     unit: str | None = None
+    enum: dict[int, str] | None = None
+    meaning: str | None = None
 
     def describe(self) -> dict:
-        return {
+        result = {
             "name": self.name,
             "type": self.sql_type,
             "source_path": self.source_path,
             "unit": self.unit,
         }
+        if self.enum is not None:
+            result["enum"] = self.enum
+        if self.meaning is not None:
+            result["meaning"] = self.meaning
+        return result
 
 
 @dataclass(frozen=True)
@@ -83,18 +104,63 @@ def sql_datasets(
     result = {}
     for mid in sorted(names):
         prefix = _table_prefix(mid)
+        for (manifest, name), spec in RELATIVE_TABLES.items():
+            if manifest != mid:
+                continue
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("session_start_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn("day", "TEXT"),
+            )
+            if mid == EXERCISE:
+                cols += (SqlColumn("workout_id", "TEXT"),)
+            cols += tuple(SqlColumn(*column) for column in spec.columns)
+            result[name] = SqlDataset(mid, name, cols, "relative", "relative")
+        if mid in (_SLEEP, _SLEEP_STAGE, _ALERTED_STRESS):
+            name = prefix + "_intervals"
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"),
+                SqlColumn("duration_ms", "INTEGER", unit="ms"),
+                SqlColumn("day", "TEXT"),
+            )
+            if mid != _ALERTED_STRESS:
+                cols += (SqlColumn("sleep_id", "TEXT"),)
+            if mid == _SLEEP_STAGE:
+                cols += (
+                    SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
+                )
+            result[name] = SqlDataset(mid, name, cols, "instant", "interval")
         fields = []
         for item in schemas.get(mid, {}).get("fields", []):
             path, kind = item.get("path"), str(item.get("type", "")).lower()
             if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
                 continue
             field = path[0]
-            if kind not in _NUMERIC or field_selection_policy(mid, field, schemas) == "invalid":
+            if mid == _SLEEP_STAGE and field == "stage":
+                continue
+            categorical = "enum" in SEMANTICS.get((mid, field), {})
+            if (kind not in _NUMERIC and not categorical) or (
+                field_selection_policy(mid, field, schemas) == "invalid"
+                and (mid, field) not in _SQL_ONLY_FIELDS
+            ):
                 continue
             unit = SEMANTICS.get((mid, field), {}).get("unit") or item.get("attributes", {}).get(
                 "unit"
             )
-            fields.append(SqlColumn(field, "INTEGER" if kind in _INTEGER else "REAL", field, unit))
+            fields.append(
+                SqlColumn(
+                    field,
+                    "INTEGER" if kind in _INTEGER or categorical else "REAL",
+                    field,
+                    unit,
+                    SEMANTICS.get((mid, field), {}).get("enum"),
+                    SEMANTICS.get((mid, field), {}).get("meaning")
+                    if mid == "com.samsung.shealth.exercise.hr_zone"
+                    else None,
+                )
+            )
         if fields:
             basis = metric_form(mid, fields[0].name).time_basis
             axis = "day" if basis != "instant" else "instant"
@@ -115,6 +181,9 @@ def sql_datasets(
             if name == mid:
                 key = (form.source, form.shape, form.collection_path, form.time_field)
                 groups.setdefault(key, []).append(form)
+        if mid == _MOVEMENT:
+            form = DESCRIBED_FORMS[(mid, "binning_data.activity_level")]
+            groups[(form.source, form.shape, form.collection_path, form.time_field)] = [form]
         for (source, shape, collection, time_field), forms in groups.items():
             if mid == "com.samsung.shealth.stress" and source == "binning_data":
                 name = "stress_points"
@@ -173,7 +242,14 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
             return None
         prefix, fields = (record_id, axis), dataset.columns[2:]
     values = tuple(
-        value if _number(value := record.get(col.source_path)) else None for col in fields
+        value
+        if _number(value := record.get(col.source_path))
+        and (
+            "enum" not in SEMANTICS.get((dataset.manifest_id, col.source_path), {})
+            or type(value) is int
+        )
+        else None
+        for col in fields
     )
     return (*prefix, *values) if any(value is not None for value in values) else None
 
@@ -214,7 +290,12 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
         if not isinstance(item, dict):
             continue
         axis = item.get(forms[0].time_field or "start_time")
-        if not _instant(axis) or not since_ms <= axis <= until_ms:
+        end = item.get("end_time")
+        if not _instant(axis) or (
+            (not _instant(end) or end < axis or end < since_ms or axis > until_ms)
+            if dataset.manifest_id == _MOVEMENT
+            else not since_ms <= axis <= until_ms
+        ):
             continue
         projected = tuple(v if _number(v := item.get(form.value_key)) else None for form in forms)
         if any(v is not None for v in projected):
@@ -225,7 +306,6 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
                 index,
             )
             if forms[0].shape == "intervals":
-                end = item.get("end_time")
                 prefix += (end if _instant(end) else None,)
             if dataset.manifest_id == EXERCISE:
                 prefix += (record_id,)
@@ -237,6 +317,42 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
                     else None,
                 )
             yield (*prefix, *projected)
+
+
+def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone):
+    start, end = record.get("start_time"), record.get("end_time")
+    if (
+        not _instant(start)
+        or not _instant(end)
+        or end < start
+        or end < since_ms
+        or start > until_ms
+    ):
+        return None
+    if dataset.manifest_id == _ALERTED_STRESS:
+        return (
+            record_id,
+            start,
+            end,
+            end - start,
+            datetime.fromtimestamp(start / 1000, timezone).date().isoformat(),
+        )
+    sleep_id = record_id
+    if dataset.manifest_id == _SLEEP_STAGE:
+        parent = record.get("sleep_id")
+        sleep_id = _opaque(_SLEEP, parent) if isinstance(parent, str) and parent else None
+    row = (
+        record_id,
+        start,
+        end,
+        end - start,
+        datetime.fromtimestamp(start / 1000, timezone).date().isoformat(),
+        sleep_id,
+    )
+    if dataset.manifest_id == _SLEEP_STAGE:
+        stage = record.get("stage")
+        row += (stage if type(stage) is int else None,)
+    return row
 
 
 @contextmanager
@@ -266,7 +382,7 @@ def dataset_rows(
             nonlocal count, size
             start, end = (
                 utc_date_bounds(since_ms, until_ms, timezone)
-                if dataset.time_axis != "instant"
+                if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
             cursor = db.execute(
@@ -290,7 +406,26 @@ def dataset_rows(
                     if not isinstance(record, dict):
                         raise ValueError("Invalid record")
                     record_id = _opaque(dataset.manifest_id, document_id)
-                    if dataset.source is None:
+                    if dataset.source == "relative":
+                        start_time = record.get("start_time")
+                        if not _instant(start_time) or not since_ms <= start_time <= until_ms:
+                            continue
+                        prefix = (
+                            record_id,
+                            start_time,
+                            datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat(),
+                        )
+                        if dataset.manifest_id == EXERCISE:
+                            prefix += (record_id,)
+                        for row in relative_rows(dataset.name, record):
+                            yield (*prefix, *row)
+                    elif dataset.source == "interval":
+                        row = _interval_row(
+                            dataset, record, record_id, since_ms, until_ms, timezone
+                        )
+                        if row is not None:
+                            yield row
+                    elif dataset.source is None:
                         row = _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone)
                         if row is not None:
                             yield row
