@@ -1,13 +1,25 @@
 name: samsung-health
+x-journal-environment: &journal-environment
+  SAMSUNG_HEALTH_JOURNAL_PATH: /run/samsung-health-journal/events.sqlite3
+  SAMSUNG_HEALTH_JOURNAL_MAX_ROWS:
+  SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS:
+x-journal-volume: &journal-volume
+  type: bind
+  source: /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal
+  target: /run/samsung-health-journal
+  bind:
+    create_host_path: false
 services:
   samsung-health:
     build: .
     image: j2h4u/samsung-health:local
     restart: unless-stopped
     environment:
+      <<: *journal-environment
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
       SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET: /run/samsung-health-sync/request.sock
     volumes:
+      - *journal-volume
       - /srv/samsung-health/.local:/data/.local
       - type: bind
         source: /srv/samsung-health/.sync-trigger
@@ -30,8 +42,10 @@ services:
     entrypoint: ["samsung-re-health"]
     command: ["status"]
     environment:
+      <<: *journal-environment
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
     volumes:
+      - *journal-volume
       - /srv/samsung-health:/data
 
   samsung-catalog:
@@ -39,7 +53,9 @@ services:
     image: j2h4u/samsung-health:local
     entrypoint: ["python", "-m", "samsung_health_cloud.catalog_observer"]
     command: ["--authorization-file", "/run/samsung-manifest.env"]
+    environment: *journal-environment
     volumes:
+      - *journal-volume
       - type: bind
         source: /srv/samsung-health/.manifest-catalog/.env
         target: /run/samsung-manifest.env
@@ -52,7 +68,9 @@ services:
     image: j2h4u/samsung-health:local
     entrypoint: ["python", "-m", "samsung_health_cloud.metric_registry"]
     command: ["--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json"]
+    environment: *journal-environment
     volumes:
+      - *journal-volume
       - type: bind
         source: /srv/samsung-health/.manifest-catalog/.env
         target: /run/samsung-manifest.env

@@ -1,0 +1,97 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+from samsung_health_cloud import ops_journal as journal
+
+
+def _append_many(count):
+    for _ in range(count):
+        journal.emit("sync", "started")
+
+
+def test_disabled_and_unsafe_fields(tmp_path, monkeypatch):
+    monkeypatch.delenv("SAMSUNG_HEALTH_JOURNAL_PATH", raising=False)
+    journal.emit("sync", "started")
+    assert not journal.configured()
+    path = tmp_path / "journal.db"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
+    for fields in (
+        {"payload": "secret"},
+        {"tool": "https://secret"},
+        {"manifest_id": "secret"},
+        {"error_kind": "secret message"},
+        {"documents_received": True},
+    ):
+        journal.emit("sync", "started", **fields)
+    assert not path.exists()
+    journal.emit(
+        "sync", "finished", run_id=journal.new_run_id(), outcome="ok", documents_received=2
+    )
+    assert b"secret" not in path.read_bytes()
+
+
+def test_retention_and_search(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "journal.db"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_MAX_ROWS", "2")
+    journal.emit("sync", "started")
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE events SET timestamp = ?",
+            ((datetime.now(UTC) - timedelta(days=15)).isoformat(),),
+        )
+    journal.emit("mcp", "tool_call", tool="status", duration_ms=21, outcome="ok")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+    journal.emit("sync", "finished")
+    journal.emit("mcp", "tool_call", tool="types", duration_ms=5, outcome="ok")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ops_journal", "--component", "mcp", "--tool", "types", "--min-duration-ms", "5"],
+    )
+    assert journal.main() == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 1 and rows[0]["tool"] == "types"
+
+
+def test_multiple_processes_share_journal(tmp_path, monkeypatch):
+    path = tmp_path / "journal.db"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
+    journal.emit("sync", "started")
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_append_many, [10] * 4))
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] > 1
+
+
+def test_cli_empty_when_unconfigured(tmp_path):
+    env = os.environ.copy()
+    env.pop("SAMSUNG_HEALTH_JOURNAL_PATH", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "samsung_health_cloud.ops_journal"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == ""
+
+
+def test_shealth_manifest_is_recorded(tmp_path, monkeypatch):
+    path = tmp_path / "journal.db"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
+    journal.emit(
+        "sync", "stream_finished", manifest_id="com.samsung.shealth.sleep", documents_pruned=1
+    )
+    with sqlite3.connect(path) as db:
+        fields = json.loads(db.execute("SELECT fields FROM events").fetchone()[0])
+    assert fields == {"manifest_id": "com.samsung.shealth.sleep", "documents_pruned": 1}

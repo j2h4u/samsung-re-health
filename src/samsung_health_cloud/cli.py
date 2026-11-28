@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess  # nosec B404
 import sys
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict
 from datetime import date, datetime
@@ -19,6 +20,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import platformdirs
 
+from . import ops_journal
 from .account_auth import AccountBootstrap
 from .account_paths import resolve_redirect_path
 from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
@@ -506,12 +508,14 @@ def _sync_cache(
     manifests: list[ManifestInfo],
     force: bool = False,
     max_age_ms: int = 15 * 60 * 1000,
+    run_id: str | None = None,
 ) -> dict:
     syncer = CacheSynchronizer(cache, data_client, cloud_authorization=cloud_authorization)
     return syncer.sync(
         manifests,
         force=force,
         max_age_ms=max_age_ms,
+        run_id=run_id,
     )
 
 
@@ -772,6 +776,42 @@ def install_account_handler(master_path: str | Path | None = None) -> dict[str, 
 
 
 def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
+    if args.command != "sync":
+        return _dispatch_inner(args)
+    args.sync_run_id = ops_journal.new_run_id()
+    started = time.monotonic()
+    outcome = "error"
+    result = None
+    ops_journal.emit("sync", "started", run_id=args.sync_run_id)
+    try:
+        result, status = _dispatch_inner(args)
+        outcome = "ok" if status == 0 else "partial"
+        return result, status
+    except (KeyboardInterrupt, SystemExit):
+        outcome = "cancelled"
+        raise
+    finally:
+        ops_journal.emit(
+            "sync",
+            "finished",
+            run_id=args.sync_run_id,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            **(
+                {
+                    "streams_ok": result["synced_manifests"],
+                    "streams_failed": result["failed_manifests"],
+                    "documents_received": result["fetched_records"],
+                    "documents_written": result["written_records"],
+                    "bytes_downloaded": result["downloaded_bytes"],
+                }
+                if isinstance(result, dict) and status in (0, 6)
+                else {}
+            ),
+        )
+
+
+def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
         cache = HealthCache(args.cache)
         with cache.publication_lock():
@@ -1010,6 +1050,7 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
                 manifests=selected,
                 force=args.force,
                 max_age_ms=0,
+                run_id=args.sync_run_id,
             )
             result["downloaded_bytes"] = data_client.downloaded_bytes
             return result, (0 if result["failed_manifests"] == 0 else 6)

@@ -128,3 +128,66 @@ def test_event_changes_and_checkpoint_roll_back_together(tmp_path: Path):
     assert [
         r["datauuid"] for r in cache.records(MANIFEST.manifest_id, since_ms=0, until_ms=3000)
     ] == ["old"]
+
+
+def test_sync_journal_records_budget_and_shared_run_without_secrets(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    from samsung_health_cloud.exceptions import DownloadBudgetExceeded
+
+    journal = tmp_path / "journal.sqlite"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
+    cache = HealthCache(tmp_path / "health.sqlite")
+
+    class BudgetClient:
+        downloaded_bytes = 123
+
+        def list_documents(self, **kwargs):
+            self.downloaded_bytes += 17
+            raise DownloadBudgetExceeded("secret credential")
+
+    sync = CacheSynchronizer(cache, BudgetClient(), cloud_authorization="secret credential")
+    assert sync.sync([MANIFEST], force=True)["failed_manifests"] == 1
+    with sqlite3.connect(journal) as db:
+        rows = db.execute(
+            "SELECT event, run_id, outcome, fields FROM events ORDER BY id"
+        ).fetchall()
+    assert [row[0] for row in rows] == [
+        "started",
+        "stream_started",
+        "budget_exhausted",
+        "stream_finished",
+        "finished",
+    ]
+    assert len({row[1] for row in rows}) == 1
+    assert rows[-1][2] == "partial"
+    assert json.loads(rows[-2][3])["bytes_downloaded"] == 17
+    assert "secret credential" not in repr(rows)
+
+
+def test_cli_sync_journal_captures_failure_before_synchronizer(tmp_path, monkeypatch):
+    import argparse
+    import sqlite3
+
+    import pytest
+
+    from samsung_health_cloud import cli
+
+    journal = tmp_path / "journal.sqlite"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
+
+    def fail(_args):
+        raise ValueError("secret")
+
+    monkeypatch.setattr(cli, "_dispatch_inner", fail)
+    with pytest.raises(ValueError, match="secret"):
+        cli._dispatch(argparse.Namespace(command="sync"))
+    with sqlite3.connect(journal) as db:
+        rows = db.execute(
+            "SELECT event, run_id, outcome, fields FROM events ORDER BY id"
+        ).fetchall()
+    assert [row[0] for row in rows] == ["started", "finished"]
+    assert rows[0][1] == rows[1][1]
+    assert rows[1][2] == "error"
+    assert "secret" not in repr(rows)

@@ -7,11 +7,13 @@ import json
 import os
 import stat
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
+from . import ops_journal
 from .catalog_refresh import _DEVICE_HEADERS
 from .exceptions import SamsungHealthCloudError
 from .manifest_resolver import _NAME, ManifestResolver, Resolution
@@ -93,8 +95,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authorization-file", type=Path, required=True)
     args = parser.parse_args(argv)
+    run_id = ops_journal.new_run_id()
+    started = time.monotonic()
+    ops_journal.emit("catalog", "started", run_id=run_id)
     report = {"checked_at": datetime.now(UTC).isoformat()}
     phase = "input"
+    outcome = "error"
+    fields = {}
     try:
         catalog = _catalog()
         phase = "authorization"
@@ -103,10 +110,19 @@ def main(argv: list[str] | None = None) -> int:
         with httpx.Client(trust_env=False) as client:
             resolution = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS).resolve(list(catalog))
         report["counts"], report["actionable"] = _classify(catalog, resolution)
+        fields = {"schemas_checked": sum(report["counts"].values()),
+                  "changed": any(count for status, count in report["counts"].items() if status != "unchanged")}
+        outcome = "ok"
     except (SamsungHealthCloudError, ValueError):
         report["error"] = phase
         print(json.dumps(report, sort_keys=True))
         return 1
+    except KeyboardInterrupt:
+        outcome = "cancelled"
+        raise
+    finally:
+        ops_journal.emit("catalog", "finished", run_id=run_id, outcome=outcome,
+                         duration_ms=int((time.monotonic() - started) * 1000), **fields)
     print(json.dumps(report, sort_keys=True))
     return 0
 

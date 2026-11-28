@@ -8,9 +8,12 @@ import socket
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from . import ops_journal
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
@@ -29,6 +32,8 @@ __all__ = [
 
 MAX_RECORD_LIMIT = 50
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
+_call_run_id: ContextVar[str | None] = ContextVar("mcp_call_run_id", default=None)
+_call_stats: ContextVar[dict[str, int] | None] = ContextVar("mcp_call_stats", default=None)
 
 
 class SamsungHealthMcpServer:
@@ -434,6 +439,7 @@ class SamsungHealthMcpServer:
                 compare=compare,
                 group_by=group_by,
                 field=field,
+                **({"_stats": _call_stats.get()} if _call_stats.get() is not None else {}),
             )
 
     def _tool_summary(self, day: str | None = None, **_kwargs: Any) -> Any:
@@ -444,9 +450,16 @@ class SamsungHealthMcpServer:
 
     def _tool_sync_status(self, refresh: bool = False, **_kwargs: Any) -> Any:
         if refresh:
-            if not self.sync_trigger_socket:
-                raise UsageError("Background refresh is not configured.")
-            self._request_refresh()
+            run_id = _call_run_id.get()
+            ops_journal.emit("mcp", "refresh_requested", run_id=run_id, outcome="accepted")
+            try:
+                if not self.sync_trigger_socket:
+                    raise UsageError("Background refresh is not configured.")
+                self._request_refresh()
+            except BaseException:
+                ops_journal.emit("mcp", "refresh_queued", run_id=run_id, outcome="rejected")
+                raise
+            ops_journal.emit("mcp", "refresh_queued", run_id=run_id, outcome="accepted")
         with SamsungHealthLocalClient(config=self.config) as client:
             return {
                 **client.cache_status(),
@@ -603,6 +616,35 @@ def list_registered_tools(server: SamsungHealthMcpServer) -> list[dict[str, Any]
 def invoke_tool(
     server: SamsungHealthMcpServer, name: str, arguments: dict[str, Any]
 ) -> dict[str, Any]:
+    if _call_run_id.get() is not None or name not in server._tools or not ops_journal.configured():
+        return _invoke_tool(server, name, arguments)
+    run_id = ops_journal.new_run_id()
+    token = _call_run_id.set(run_id)
+    stats: dict[str, int] = {}
+    stats_token = _call_stats.set(stats)
+    start = time.monotonic()
+    outcome = "cancelled"
+    try:
+        result = _invoke_tool(server, name, arguments)
+        outcome = "ok" if result["ok"] else "error"
+        return result
+    finally:
+        ops_journal.emit(
+            "mcp",
+            "tool_call",
+            run_id=run_id,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            tool=name,
+            **stats,
+        )
+        _call_stats.reset(stats_token)
+        _call_run_id.reset(token)
+
+
+def _invoke_tool(
+    server: SamsungHealthMcpServer, name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
     if name not in server._tools:
         return error_envelope("tool_not_found", f"unknown or disabled MCP tool: {name}")
 
@@ -659,9 +701,9 @@ def _validate_arguments(schema: dict[str, Any], arguments: Any) -> str | None:
 
 def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
     try:
-        from anyio import CapacityLimiter, to_thread
+        from anyio import CancelScope, CapacityLimiter, to_thread
         from mcp.server.lowlevel import Server
-        from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
+        from mcp.types import CallToolRequest, CallToolResult, TextContent, Tool, ToolAnnotations
     except ImportError as exc:
         raise SamsungHealthError("MCP support requires installation with the 'mcp' extra") from exc
 
@@ -701,6 +743,54 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
             isError=not result["ok"],
         )
 
+    sdk_handler = official.request_handlers[CallToolRequest]
+
+    async def logged_call(req):
+        name = req.params.name
+        if name not in mcp_server._tools or not ops_journal.configured():
+            return await sdk_handler(req)
+        run_id = ops_journal.new_run_id()
+        token = _call_run_id.set(run_id)
+        stats: dict[str, int] = {}
+        stats_token = _call_stats.set(stats)
+        start = time.monotonic()
+        outcome = "cancelled"
+        fields = {"tool": name}
+        arguments = req.params.arguments or {}
+        group_by = arguments.get("group_by")
+        if (
+            name == "analyze"
+            and isinstance(group_by, str)
+            and group_by in {"day", "week", "month", "year"}
+        ):
+            fields["group_by"] = group_by
+        try:
+            result = await sdk_handler(req)
+            outcome = "error" if result.root.isError else "ok"
+            return result
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            try:
+                with CancelScope(shield=True):
+                    await to_thread.run_sync(
+                        partial(
+                            ops_journal.emit,
+                            "mcp",
+                            "tool_call",
+                            run_id=run_id,
+                            outcome=outcome,
+                            duration_ms=int((time.monotonic() - start) * 1000),
+                            **fields,
+                            **stats,
+                        )
+                    )
+            finally:
+                _call_stats.reset(stats_token)
+                _call_run_id.reset(token)
+
+    official.request_handlers[CallToolRequest] = logged_call
     return official
 
 
@@ -832,14 +922,32 @@ def main(argv: list[str] | None = None) -> int:
         sync_trigger_socket=args.sync_trigger_socket,
     )
 
-    if args.transport == "stdio":
-        return run_stdio_server(server)
-
-    host = args.host or "127.0.0.1"
-    port = args.port or 8000
-    authority = f"[{host}]" if ":" in host else host
-    bind_host_header = authority if port == 80 else f"{authority}:{port}"
-    return _run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
+    run_id = ops_journal.new_run_id()
+    start = time.monotonic()
+    ops_journal.emit("mcp", "started", run_id=run_id)
+    outcome = "cancelled"
+    try:
+        if args.transport == "stdio":
+            result = run_stdio_server(server)
+        else:
+            host = args.host or "127.0.0.1"
+            port = args.port or 8000
+            authority = f"[{host}]" if ":" in host else host
+            bind_host_header = authority if port == 80 else f"{authority}:{port}"
+            result = _run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
+        outcome = "ok" if result == 0 else "error"
+        return result
+    except Exception:
+        outcome = "error"
+        raise
+    finally:
+        ops_journal.emit(
+            "mcp",
+            "finished",
+            run_id=run_id,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - start) * 1000),
+        )
 
 
 if __name__ == "__main__":

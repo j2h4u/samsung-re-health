@@ -186,6 +186,7 @@ class SamsungHealthLocalClient:
         compare: str | None = None,
         group_by: str | None = None,
         field: str | None = None,
+        _stats: dict[str, int] | None = None,
     ) -> dict[str, object]:
         if group_by is not None or field is not None:
             if (
@@ -222,22 +223,45 @@ class SamsungHealthLocalClient:
                 cache_start, cache_end = utc_date_bounds(start, end, self.config.timezone)
             records = self._cache.iter_records(manifest, since_ms=cache_start, until_ms=cache_end)
             unreadable_records = 0
+            read_ns = 0
+            records_processed = 0
 
             def measurements():
-                nonlocal unreadable_records
-                for record in records:
+                nonlocal unreadable_records, read_ns, records_processed
+                iterator = iter(records)
+                while True:
+                    read_start = time.monotonic_ns() if _stats is not None else 0
+                    try:
+                        record = next(iterator)
+                    except StopIteration:
+                        if _stats is not None:
+                            read_ns += time.monotonic_ns() - read_start
+                        break
+                    if _stats is not None:
+                        read_ns += time.monotonic_ns() - read_start
+                        records_processed += 1
                     try:
                         yield from iter_measurements(record, form)
                     except UnreadableMeasurementPayload:
                         unreadable_records += 1
 
-            buckets = grouped_analysis(
-                measurements(),
-                since_ms=start,
-                until_ms=end,
-                group_by=group_by,
-                timezone=self.config.timezone,
-            )
+            compute_start = time.monotonic_ns() if _stats is not None else 0
+            try:
+                buckets = grouped_analysis(
+                    measurements(),
+                    since_ms=start,
+                    until_ms=end,
+                    group_by=group_by,
+                    timezone=self.config.timezone,
+                )
+            finally:
+                if _stats is not None:
+                    elapsed = time.monotonic_ns() - compute_start
+                    _stats.update(
+                        read_ms=read_ns // 1_000_000,
+                        compute_ms=max(0, elapsed - read_ns) // 1_000_000,
+                        records_processed=records_processed,
+                    )
             result = {
                 "manifest_id": manifest,
                 "field": field,

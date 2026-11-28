@@ -8,11 +8,13 @@ import os
 import re
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import httpx
 
+from . import ops_journal
 from .catalog_observer import _authorization
 from .catalog_refresh import _DEVICE_HEADERS
 from .exceptions import SamsungHealthCloudError
@@ -136,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--authorization-file", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
+    run_id = ops_journal.new_run_id()
+    started = time.monotonic()
+    ops_journal.emit("registry", "started", run_id=run_id)
+    outcome = "error"
+    fields = {}
     tmp = None
     try:
         data = sys.stdin.read(1024 * 1024 + 1)
@@ -160,14 +167,22 @@ def main(argv: list[str] | None = None) -> int:
         summary = result["summary"]
         totals = {key: count for key, count in summary.items() if key != "schemas"}
         totals["schemas"] = len(summary["schemas"])
+        fields = {"schemas_checked": sum(summary[key] for key in ("updated", "unchanged", "missing", "conflicting")),
+                  "schemas_updated": summary["updated"]}
+        outcome = "ok"
         print(json.dumps(totals, sort_keys=True))
         return 0
     except (OSError, ValueError, TypeError, RecursionError, ET.ParseError, SamsungHealthCloudError):
         print(json.dumps({"error": "registry refresh failed"}))
         return 1
+    except KeyboardInterrupt:
+        outcome = "cancelled"
+        raise
     finally:
         if tmp:
             os.unlink(tmp)
+        ops_journal.emit("registry", "finished", run_id=run_id, outcome=outcome,
+                         duration_ms=int((time.monotonic() - started) * 1000), **fields)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
+import io
 import json
 
 import httpx
 import pytest
 
+from samsung_health_cloud import metric_registry
 from samsung_health_cloud.manifest_resolver import ManifestResolver
 from samsung_health_cloud.metric_registry import _parse, refresh
 
@@ -76,3 +78,31 @@ def test_missing_conflicting_keep_old_and_bad_batch_does_not_mutate():
 def test_rejects_unsafe_or_wrong_xml(data):
     with pytest.raises(ValueError):
         _parse(data, A, 2)
+
+
+@pytest.mark.parametrize("outcome", ["ok", "error", "cancelled"])
+def test_main_journals_lifecycle(tmp_path, monkeypatch, capsys, outcome):
+    events = []
+    monkeypatch.setattr(metric_registry.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([A])))
+    monkeypatch.setattr(metric_registry, "_authorization", lambda path: "secret")
+    def run_refresh(*args):
+        if outcome == "error":
+            raise ValueError("secret")
+        if outcome == "cancelled":
+            raise KeyboardInterrupt
+        return {"summary": {"updated": 1, "unchanged": 2, "missing": 1, "conflicting": 0, "schemas": {}}}
+    monkeypatch.setattr(metric_registry, "refresh", run_refresh)
+    args = ["--authorization-file", "auth", "--output", str(tmp_path / "registry.json")]
+    if outcome == "cancelled":
+        with pytest.raises(KeyboardInterrupt):
+            metric_registry.main(args)
+    else:
+        assert metric_registry.main(args) == (0 if outcome == "ok" else 1)
+        assert json.loads(capsys.readouterr().out)
+    assert [event[0] for event in events] == [("registry", "started"), ("registry", "finished")]
+    assert events[0][1]["run_id"] == events[1][1]["run_id"]
+    assert events[1][1]["outcome"] == outcome and events[1][1]["duration_ms"] >= 0
+    if outcome == "ok":
+        assert events[1][1]["schemas_checked"] == 4 and events[1][1]["schemas_updated"] == 1
+    assert A not in str(events) and "secret" not in str(events)

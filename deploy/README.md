@@ -3,10 +3,19 @@
 From the repository root on the `deploy` branch:
 
 ```sh
+install -d -m 0700 /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal
 docker compose up -d --build --wait samsung-health
 ```
 
 The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`; prefix its tool names once with `samsung-health__` (for example, `samsung-health__sync_status`). Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
+
+MCP, sync, catalog, and metric registry share an operational journal in the dedicated `ops-journal` directory created above. The bind mount requires that directory to exist before starting any of those containers. Inspect recent events locally with:
+
+```sh
+docker compose exec -T samsung-health python -m samsung_health_cloud.ops_journal --component mcp --limit 50
+```
+
+Filters include `--since`, `--until`, `--component`, `--event`, `--tool`, `--outcome`, and `--min-duration-ms`; use `--help` for the available choices. Retention defaults to 50,000 events and 14 days. To change it, set `SAMSUNG_HEALTH_JOURNAL_MAX_ROWS` and `SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS` in the Compose environment for all four services; use the same values for every writer.
 
 Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
@@ -41,7 +50,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now samsung-health-catalog.timer
 ```
 
-It reads only `manifest_id`, `schema_revision`, and `manifest_version` from the mirror through host `sqlite3` in read-only mode, then pipes that JSON into the catalog container. The container mounts only `/srv/samsung-health/.manifest-catalog/.env`, read-only; it has no account-token mounts, mirror mount, or exposed port. It needs outbound network access to resolve manifest metadata and uses the already installed local image without pulling. The observer reports metadata and status counts; these do not prove authorization for the health account or confirm data availability. It does not inspect health records or automatically activate catalog entries. Check the timer with `systemctl --user status samsung-health-catalog.timer` and the latest result with `journalctl --user -u samsung-health-catalog.service`. A failed catalog run does not stop the sync timer, which runs every 30 minutes.
+It reads only `manifest_id`, `schema_revision`, and `manifest_version` from the mirror through host `sqlite3` in read-only mode, then pipes that JSON into the catalog container. The container mounts `/srv/samsung-health/.manifest-catalog/.env` read-only and the shared journal directory read-write; it has no account-token mounts, mirror mount, or exposed port. It needs outbound network access to resolve manifest metadata and uses the already installed local image without pulling. The observer reports metadata and status counts; these do not prove authorization for the health account or confirm data availability. It does not inspect health records or automatically activate catalog entries. Check the timer with `systemctl --user status samsung-health-catalog.timer` and the latest result with `journalctl --user -u samsung-health-catalog.service`. A failed catalog run does not stop the sync timer, which runs every 30 minutes.
 
 The metric registry runs daily at 03:05 Asia/Almaty. It discovers names in the mirror catalog, the member names of Samsung export ZIPs in `/srv/health-connect/inbox`, and optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`. It also revisits previously discovered entries and follows parent names advertised by Samsung. Export contents and APK code stay outside the catalog container. The service downloads full XML for new or changed revisions and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`.
 

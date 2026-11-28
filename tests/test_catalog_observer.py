@@ -1,5 +1,6 @@
 import io
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -39,6 +40,8 @@ def run(tmp_path, monkeypatch, capsys, rows, response, status=200):
 
 
 def test_all_observation_outcomes(tmp_path, monkeypatch, capsys):
+    events = []
+    monkeypatch.setattr(catalog_observer.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs)))
     rows = [{"manifest_id": n, "schema_revision": 2, "manifest_version": 1} for n in NAMES]
     def metadata(index, revision, version=1):
         return {"manifest_id": NAMES[index], "manifest_cn": revision, "manifest_ver": version, "push_id": PUSH}
@@ -52,12 +55,43 @@ def test_all_observation_outcomes(tmp_path, monkeypatch, capsys):
     assert report["actionable"]["higher"][0]["observed_revision"] == 3
     assert report["actionable"]["missing"][0]["observed_revision"] is None
     assert len(requests) == 2
+    assert [event[0] for event in events] == [("catalog", "started"), ("catalog", "finished")]
+    assert events[0][1]["run_id"] == events[1][1]["run_id"]
+    assert events[1][1]["outcome"] == "ok"
+    assert events[1][1]["schemas_checked"] == 6 and events[1][1]["changed"] is True
+    assert events[1][1]["duration_ms"] >= 0
+    assert SECRET not in str(events) and PUSH not in str(events) and NAMES[0] not in str(events)
 
 
 @pytest.mark.parametrize("rows,status", [([], 200), ([{"manifest_id": NAMES[0], "schema_revision": 2, "manifest_version": 1}], 401)])
 def test_empty_and_auth_failure_fail_visibly(tmp_path, monkeypatch, capsys, rows, status):
+    events = []
+    monkeypatch.setattr(catalog_observer.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs)))
     result, report, _ = run(tmp_path, monkeypatch, capsys, rows, [], status)
     assert result == 1 and report["error"]
+    assert events[-1][1]["outcome"] == "error"
+
+
+def test_interruption_is_recorded(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(catalog_observer.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setattr(catalog_observer, "_catalog", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        catalog_observer.main(["--authorization-file", str(tmp_path / "auth")])
+    assert events[-1][1]["outcome"] == "cancelled"
+
+
+def test_success_is_written_to_journal(tmp_path, monkeypatch, capsys):
+    journal = tmp_path / "journal.db"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
+    rows = [{"manifest_id": NAMES[0], "schema_revision": 2, "manifest_version": 1}]
+    response = [{"manifest_id": NAMES[0], "manifest_cn": 3, "manifest_ver": 1, "push_id": PUSH}]
+    assert run(tmp_path, monkeypatch, capsys, rows, response)[0] == 0
+    with sqlite3.connect(journal) as db:
+        events = db.execute("SELECT event, outcome, fields FROM events ORDER BY id").fetchall()
+    assert [event[0] for event in events] == ["started", "finished"]
+    assert events[1][1] == "ok"
+    assert json.loads(events[1][2]) == {"schemas_checked": 1, "changed": True}
 
 
 def test_authorization_requires_private_single_assignment(tmp_path):
