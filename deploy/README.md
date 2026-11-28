@@ -12,7 +12,7 @@ The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noaut
 MCP, sync, catalog, and metric registry share an operational journal in the dedicated `ops-journal` directory created above. The bind mount requires that directory to exist before starting any of those containers. Inspect recent events locally with:
 
 ```sh
-docker compose exec -T samsung-health python -m samsung_health_cloud.ops_journal --component mcp --limit 50
+docker compose exec -T samsung-health samsung-re-health-journal --component mcp --limit 50
 ```
 
 Filters include `--since`, `--until`, `--component`, `--event`, `--tool`, `--outcome`, and `--min-duration-ms`; use `--help` for the available choices. Retention defaults to 50,000 events and 14 days. To change it, set `SAMSUNG_HEALTH_JOURNAL_MAX_ROWS` and `SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS` in the Compose environment for all four services; use the same values for every writer.

@@ -38,6 +38,7 @@ dev = [
 [project.scripts]
 samsung-re-health = "samsung_health_cloud.cli:main"
 samsung-re-health-mcp = "samsung_health_cloud.mcp_server:main"
+samsung-re-health-journal = "samsung_health_cloud.ops_journal:main"
 samsung-health = "samsung_health_cloud.cli:main"
 samsung-health-cloud = "samsung_health_cloud.cli:main"
 samsung-health-mcp = "samsung_health_cloud.mcp_server:main"
