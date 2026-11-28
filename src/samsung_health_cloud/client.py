@@ -20,7 +20,7 @@ from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import grouped_analysis, utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry
-from .metric_forms import iter_measurements, metric_form
+from .metric_forms import UnreadableMeasurementPayload, iter_measurements, metric_form
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -221,15 +221,24 @@ class SamsungHealthLocalClient:
             if form.time_basis != "instant":
                 cache_start, cache_end = utc_date_bounds(start, end, self.config.timezone)
             records = self._cache.iter_records(manifest, since_ms=cache_start, until_ms=cache_end)
-            measurements = (item for record in records for item in iter_measurements(record, form))
+            unreadable_records = 0
+
+            def measurements():
+                nonlocal unreadable_records
+                for record in records:
+                    try:
+                        yield from iter_measurements(record, form)
+                    except UnreadableMeasurementPayload:
+                        unreadable_records += 1
+
             buckets = grouped_analysis(
-                measurements,
+                measurements(),
                 since_ms=start,
                 until_ms=end,
                 group_by=group_by,
                 timezone=self.config.timezone,
             )
-            return {
+            result = {
                 "manifest_id": manifest,
                 "field": field,
                 "group_by": group_by,
@@ -238,6 +247,9 @@ class SamsungHealthLocalClient:
                 "until": until,
                 "buckets": buckets,
             }
+            if unreadable_records:
+                result["unreadable_records"] = unreadable_records
+            return result
         if compare is not None and compare != "previous":
             raise UsageError(
                 f"unsupported compare value: {compare!r}, only \x27previous\x27 is supported"

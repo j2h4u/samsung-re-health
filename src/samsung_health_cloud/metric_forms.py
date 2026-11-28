@@ -8,6 +8,10 @@ from datetime import UTC, datetime
 from .stored_payloads import decode_payload
 
 
+class UnreadableMeasurementPayload(ValueError):
+    """A present measurement source could not be projected."""
+
+
 @dataclass(frozen=True)
 class MetricForm:
     field: str
@@ -16,6 +20,9 @@ class MetricForm:
     value_key: str
     selector: str | None = None
     time_basis: str = "instant"
+    collection_path: str | None = None
+    time_field: str | None = None
+    unit: str | None = None
 
 
 STRESS = "com.samsung.shealth.stress"
@@ -55,6 +62,32 @@ FORMS = {
     )
     for key in keys
 }
+DESCRIBED_FORMS: dict[tuple[str, str], MetricForm] = {}
+RECOVERY_HEART_RATE = "com.samsung.shealth.exercise.recovery_heart_rate"
+_field = "heart_rate.chart_data.heart_rate"
+FORMS[(RECOVERY_HEART_RATE, _field)] = MetricForm(
+    _field,
+    "points",
+    "heart_rate",
+    "heart_rate",
+    collection_path="chart_data",
+    time_field="start_time",
+    unit="bpm",
+)
+for _manifest, _source, _value, _time, _unit in (
+    (
+        "com.samsung.health.advanced_glycation_endproduct.raw",
+        "binning_data",
+        "score",
+        "timestamp",
+        None,
+    ),
+    ("com.samsung.health.floors_climbed", "raw_data", "floor", "end_time", None),
+):
+    _field = f"{_source}.{_value}"
+    FORMS[(_manifest, _field)] = MetricForm(
+        _field, "points", _source, _value, time_field=_time, unit=_unit
+    )
 for _key in (
     "asymmetry",
     "effective_contact_time",
@@ -67,12 +100,60 @@ for _key in (
     FORMS[(EXERCISE, _field)] = MetricForm(
         _field, "summary", "additional_internal", "overall_score", _key
     )
+    _field = f"additional_internal.Myotest.{_key}.chart_data"
+    DESCRIBED_FORMS[(EXERCISE, _field)] = MetricForm(
+        _field,
+        "points",
+        "additional_internal",
+        "",
+        _key,
+        time_basis="relative",
+        time_field="duration",
+    )
+_field = "additional_internal.Laps.intervals"
+DESCRIBED_FORMS[(EXERCISE, _field)] = MetricForm(
+    _field, "intervals", "additional_internal", "", time_basis="unknown"
+)
+_field = "source_data"
+DESCRIBED_FORMS[("com.samsung.shealth.exercise.route", _field)] = MetricForm(
+    _field, "location_series", "source_data", "", time_basis="unknown"
+)
+for _manifest, _field, _shape, _source in (
+    ("com.samsung.health.ecg", "chart_data.chart_values", "waveform", "chart_data"),
+    ("com.samsung.health.ecg", "__data_blob", "binary", "__data_blob"),
+    ("com.samsung.shealth.exercise.photo", "__image_blob", "binary", "__image_blob"),
+    ("com.samsung.shealth.step_daily_trend", "binning_data", "series", "binning_data"),
+    ("com.samsung.shealth.tracker.floors_day_summary", "binning_data", "series", "binning_data"),
+    (
+        "com.samsung.shealth.tracker.pedometer_day_summary",
+        "binning_data",
+        "series",
+        "binning_data",
+    ),
+    ("com.samsung.shealth.activity.day_summary", "extra_data", "object", "extra_data"),
+    ("com.samsung.shealth.calories_burned", "extra_data.activityList", "series", "extra_data"),
+    ("com.samsung.shealth.stress", "histogram", "histogram", "histogram"),
+):
+    DESCRIBED_FORMS[(_manifest, _field)] = MetricForm(
+        _field, _shape, _source, "", time_basis="unknown"
+    )
+_field = "binning_data.activity_level"
+DESCRIBED_FORMS[("com.samsung.health.movement", _field)] = MetricForm(
+    _field, "intervals", "binning_data", "activity_level", time_field="start_time"
+)
+for _value in ("heart_rate", "heart_rate_min", "heart_rate_max"):
+    _field = f"binning_data.{_value}"
+    DESCRIBED_FORMS[("com.samsung.shealth.alerted_heart_rate", _field)] = MetricForm(
+        _field, "intervals", "binning_data", _value, time_field="start_time", unit="bpm"
+    )
 
 
 def metric_form(manifest_id: str, field: str) -> MetricForm | None:
     """Return a confirmed nested form, or a scalar form for a top-level field."""
     if (manifest_id, field) in FORMS:
         return FORMS[(manifest_id, field)]
+    if (manifest_id, field) in DESCRIBED_FORMS:
+        return None
     if "." not in field:
         basis = (
             "utc_date"
@@ -113,13 +194,16 @@ def iter_measurements(record: dict, form: MetricForm):
         if _instant(time) and _number(value):
             yield time, value
         return
-    try:
-        payload = decode_payload(record.get(form.source), recursive=form.shape == "summary")
-    except ValueError:
+    source = record.get(form.source)
+    if source is None:
         return
+    try:
+        payload = decode_payload(source, recursive=form.shape == "summary")
+    except ValueError as exc:
+        raise UnreadableMeasurementPayload from exc
     if form.shape == "summary":
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-            return
+            raise UnreadableMeasurementPayload
         for service in payload["data"]:
             if not isinstance(service, dict) or service.get("service_name") != "Myotest":
                 continue
@@ -133,9 +217,20 @@ def iter_measurements(record: dict, form: MetricForm):
                     if _instant(time) and _number(value):
                         yield time, value
         return
-    if isinstance(payload, list):
-        for item in payload:
-            if isinstance(item, dict):
-                time, value = item.get("start_time"), item.get(form.value_key)
-                if _instant(time) and _number(value):
-                    yield time, value
+    if form.collection_path is not None:
+        if not isinstance(payload, dict):
+            raise UnreadableMeasurementPayload
+        if (
+            form == FORMS[(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")]
+            and "chart_data" not in payload
+            and payload.get("is_valid") is False
+        ):
+            return
+        payload = payload.get(form.collection_path)
+    if not isinstance(payload, list):
+        raise UnreadableMeasurementPayload
+    for item in payload:
+        if isinstance(item, dict):
+            time, value = item.get(form.time_field or "start_time"), item.get(form.value_key)
+            if _instant(time) and _number(value):
+                yield time, value

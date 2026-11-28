@@ -110,6 +110,49 @@ def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     assert invoke_tool(create_mcp_server(config=config), "analyze", args)["ok"] is False
 
 
+def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
+    import base64
+    import gzip
+    import json
+
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
+    from samsung_health_cloud.cache import HealthCache
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    stamp = ms("2024-01-01T12:00:00")
+    payload = base64.b64encode(
+        gzip.compress(json.dumps([{"start_time": stamp, "heart_rate": 72}]).encode())
+    ).decode()
+    values = [None, "bad", "[]", payload, "{}", "H4sIAAAA"]
+    cache = HealthCache(path)
+    cache.upsert_documents(
+        "com.samsung.health.heart_rate",
+        [
+            {
+                "data": {
+                    "datauuid": str(i),
+                    "start_time": stamp,
+                    **({"binning_data": value} if value is not None else {}),
+                }
+            }
+            for i, value in enumerate(values)
+        ],
+    )
+    with SamsungHealthLocalClient(HealthConfig(cache_path=path, timezone="Europe/Paris")) as client:
+        result = client.analyze(
+            "heart_rate",
+            field="binning_data.heart_rate",
+            since="2024-01-01",
+            until="2024-01-01",
+            group_by="day",
+        )
+    assert result["unreadable_records"] == 3
+    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 72)]
+
+
 @pytest.mark.parametrize("group_by", ["day", "week", "month", "year"])
 @pytest.mark.parametrize(
     "manifest,field,hour",

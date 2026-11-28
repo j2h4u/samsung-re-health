@@ -14,7 +14,7 @@ from typing import Any
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
-from .metric_discovery import discover, field_selection_policy, load_registry
+from .metric_discovery import discover, field_selection_policy, load_registry, measurement_forms
 from .serialization import envelope, error_envelope, project_numeric_fields, redact_raw_records
 from .state import StateStore
 
@@ -350,7 +350,11 @@ class SamsungHealthMcpServer:
                     offset=offset,
                 )
             result = client.inventory(manifest_id=manifest_id)
-            if not manifest_id:
+            if manifest_id:
+                result["measurement_forms"] = measurement_forms(
+                    result["manifest_id"], self.allow_records
+                )
+            else:
                 result["discovery"] = discover(
                     client.cache, self.config.cache_path, self.allow_records
                 )

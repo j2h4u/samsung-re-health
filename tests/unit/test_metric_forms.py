@@ -3,11 +3,16 @@ import gzip
 import json
 from datetime import date
 
+import pytest
+
 from samsung_health_cloud.metric_forms import (
     DAILY,
+    DESCRIBED_FORMS,
     EXERCISE,
     HRV,
+    RECOVERY_HEART_RATE,
     STRESS,
+    UnreadableMeasurementPayload,
     iter_measurements,
     metric_form,
 )
@@ -50,6 +55,55 @@ def test_scalar_and_timed_series():
     assert metric_form(EXERCISE, "live_data.unknown") is None
 
 
+def test_recovery_heart_rate_and_descriptive_only_forms():
+    t = 1700000000000
+    form = metric_form(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")
+    assert form.unit == "bpm"
+    assert list(
+        iter_measurements(
+            {
+                "heart_rate": packed(
+                    {
+                        "chart_data": [
+                            {"start_time": t, "elapsed_time": 12, "heart_rate": 110},
+                            {"start_time": 12, "elapsed_time": 12, "heart_rate": 100},
+                        ]
+                    }
+                )
+            },
+            form,
+        )
+    ) == [(t, 110)]
+    assert list(iter_measurements({"heart_rate": packed({"chart_data": []})}, form)) == []
+    assert list(iter_measurements({"heart_rate": packed({"is_valid": False})}, form)) == []
+    assert list(iter_measurements({}, form)) == []
+    for invalid in ([], {}, {"is_valid": True}, {"is_valid": False, "chart_data": {}}, "bad"):
+        with pytest.raises(UnreadableMeasurementPayload):
+            list(iter_measurements({"heart_rate": packed(invalid)}, form))
+    for manifest, field in DESCRIBED_FORMS:
+        assert metric_form(manifest, field) is None
+
+
+@pytest.mark.parametrize(
+    "manifest,source,field,time_field,value",
+    [
+        (
+            "com.samsung.health.advanced_glycation_endproduct.raw",
+            "binning_data",
+            "score",
+            "timestamp",
+            7.2,
+        ),
+        ("com.samsung.health.floors_climbed", "raw_data", "floor", "end_time", 3),
+    ],
+)
+def test_verified_point_time_fields(manifest, source, field, time_field, value):
+    t = 1700000000000
+    form = metric_form(manifest, f"{source}.{field}")
+    record = {source: packed([{time_field: t, field: value, "start_time": 4}])}
+    assert list(iter_measurements(record, form)) == [(t, value)]
+
+
 def test_summary_does_not_assign_dates_to_chart_points():
     t = 1700000000000
     record = {
@@ -74,10 +128,12 @@ def test_summary_does_not_assign_dates_to_chart_points():
     form = metric_form(EXERCISE, "additional_internal.Myotest.asymmetry.overall_score")
     assert list(iter_measurements(record, form)) == [(t, 42)]
     assert metric_form(EXERCISE, "additional_internal.Myotest.asymmetry.chart_data.value") is None
-    assert (
+    with pytest.raises(UnreadableMeasurementPayload):
         list(iter_measurements({"binning_data": "bad"}, metric_form(STRESS, "binning_data.score")))
-        == []
-    )
+    assert list(iter_measurements({}, form)) == []
+    assert list(iter_measurements({"additional_internal": packed({"data": []})}, form)) == []
+    with pytest.raises(UnreadableMeasurementPayload):
+        list(iter_measurements({"additional_internal": packed([])}, form))
 
 
 def test_discovery_exposes_nested_forms_and_scalar_shapes():
@@ -94,6 +150,7 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
         "source": "binning_data",
         "field": "binning_data.score",
         "time_basis": "instant",
+        "provenance": "observed_local_payload",
     }
     assert detail["local"]["available"] is None
     assert detail["grouped_analysis_supported"] is True

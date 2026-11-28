@@ -4,8 +4,8 @@ import json
 import re
 from pathlib import Path
 
-from .exceptions import UsageError
-from .metric_forms import FORMS, metric_form
+from .exceptions import SamsungHealthCloudError, UsageError
+from .metric_forms import DESCRIBED_FORMS, FORMS, metric_form
 from .semantics import SEMANTICS
 from .serialization import is_visible_record_field
 
@@ -139,6 +139,11 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
         return "invalid"
     if unit:
         return "declared"
+    if (manifest_id, field) == (
+        "com.samsung.shealth.tracker.floors_day_summary",
+        "floor_count",
+    ):
+        return "observed"
     stream = manifest_id.removeprefix("com.samsung.health.")
     if (
         stream != manifest_id
@@ -253,7 +258,7 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
     return {"registry": status, "group_source": GROUP_SOURCE, "groups": groups}
 
 
-def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> dict:
+def search(schemas: dict, status: str, query: str, limit: int, offset: int, local=None) -> dict:
     needle = normalize(query)
     if not needle:
         raise UsageError("query cannot be blank")
@@ -278,13 +283,20 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> d
                             "manifest_id": name,
                             "field": path,
                             "description": descriptions[0].get("text") if descriptions else None,
-                            "unit": item.get("attributes", {}).get("unit") or semantic.get("unit"),
+                            "unit": item.get("attributes", {}).get("unit")
+                            or semantic.get("unit")
+                            or getattr(
+                                FORMS.get((name, path)) or DESCRIBED_FORMS.get((name, path)),
+                                "unit",
+                                None,
+                            ),
                         },
                     )
                 )
-    for (name, path), form in FORMS.items():
-        if name not in schemas or any(
-            ".".join(item.get("path", [])) == path for item in schemas[name].get("fields", [])
+    for (name, path), form in {**DESCRIBED_FORMS, **FORMS}.items():
+        if (name not in schemas and name not in (local or set())) or any(
+            ".".join(item.get("path", [])) == path
+            for item in schemas.get(name, {}).get("fields", [])
         ):
             continue
         if needle in normalize(name) or needle in normalize(path):
@@ -297,8 +309,9 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> d
                         "manifest_id": name,
                         "field": path,
                         "description": None,
-                        "unit": None,
+                        "unit": form.unit,
                         "measurement_form": form.shape,
+                        "provenance": "observed_local_payload",
                     },
                 )
             )
@@ -311,6 +324,30 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int) -> d
         "limit": limit,
         "registry": status,
     }
+
+
+def form_metadata(form) -> dict:
+    return {
+        key: value
+        for key in ("collection_path", "time_field", "unit")
+        if (value := getattr(form, key)) is not None
+    }
+
+
+def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
+    return [
+        {
+            "field": path,
+            "shape": form.shape,
+            "source": form.source,
+            "time_basis": form.time_basis,
+            "provenance": "observed_local_payload",
+            "grouped_analysis_supported": (manifest_id, path) in FORMS and allow_records,
+            **form_metadata(form),
+        }
+        for (name, path), form in sorted({**DESCRIBED_FORMS, **FORMS}.items())
+        if name == manifest_id
+    ]
 
 
 def field_detail(
@@ -328,7 +365,9 @@ def field_detail(
         (f for f in schema.get("fields", []) if ".".join(f.get("path", [])) == field), None
     )
     form = metric_form(manifest_id, field)
-    nested_form = form if (manifest_id, field) in FORMS else None
+    nested_form = (
+        form if (manifest_id, field) in FORMS else DESCRIBED_FORMS.get((manifest_id, field))
+    )
     if match is None:
         if not selectable and nested_form is None:
             raise UsageError("field not found in registry")
@@ -380,17 +419,14 @@ def field_detail(
     ]
     if projections:
         result["measurement_projections"] = projections
-    if manifest_id == "com.samsung.health.exercise" and field == "additional_internal":
-        result["relative_series"] = [
-            "additional_internal.Myotest.<data_type>.chart_data",
-            "additional_internal.Laps.intervals",
-        ]
     if nested_form:
         result["measurement_form"] = {
             "shape": nested_form.shape,
             "source": nested_form.source,
             "field": field,
             "time_basis": nested_form.time_basis,
+            "provenance": "observed_local_payload",
+            **form_metadata(nested_form),
         }
     elif selectable:
         result["measurement_form"] = {
@@ -403,7 +439,9 @@ def field_detail(
             "start_time" if form.time_basis == "instant" else "day_time"
         )
     if nested_form or selectable:
-        result["grouped_analysis_supported"] = active and allow_records
+        result["grouped_analysis_supported"] = bool(
+            (selectable or (manifest_id, field) in FORMS) and active and allow_records
+        )
     semantic = SEMANTICS.get((manifest_id, field), {})
     if "." in field:
         result["local"] = {
@@ -417,6 +455,10 @@ def field_detail(
     if semantic:
         result["documented_semantics"] = semantic
         result["unit"] = result["unit"] or semantic.get("unit")
+    if nested_form:
+        result["unit"] = result["unit"] or nested_form.unit
+    if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
+        result["unit"] = result["unit"] or "count"
     if pilot:
         result["formula"] = {
             "expression": "body fat mass / total body mass * 100",
@@ -456,7 +498,11 @@ def discover(
     if any(len(x) > 255 for x in (group, query, field) if x):
         raise UsageError("discovery parameter is too long")
     if query is not None:
-        return search(schemas, status, query, limit, offset)
+        try:
+            local = {item.manifest_id for item in cache.load()}
+        except SamsungHealthCloudError:
+            local = set()
+        return search(schemas, status, query, limit, offset, local)
     if group:
         selected = next(
             (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
