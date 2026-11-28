@@ -69,8 +69,13 @@ def test_oversized_first_result_and_cell_are_rejected():
 
 
 def test_source_budget_and_deadline():
-    table = SqlTable((("x", "INTEGER"),), ((1,) for _ in range(250001)))
-    with pytest.raises(UsageError, match="250000"):
+    tables = {
+        name: SqlTable((("x", "INTEGER"),), ((1,) for _ in range(175000)))
+        for name in ("a", "b")
+    }
+    assert run("SELECT count(*) FROM a", tables, seconds=30)["rows"] == [[175000]]
+    table = SqlTable((("x", "INTEGER"),), ((1,) for _ in range(350001)))
+    with pytest.raises(UsageError, match="350000"):
         run("SELECT count(*) FROM data", {"data": table}, seconds=30)
     with pytest.raises(UsageError, match="time limit"):
         run("SELECT 1", seconds=-1)

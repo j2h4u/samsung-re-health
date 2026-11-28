@@ -62,7 +62,7 @@ _FUNCTIONS = frozenset(
         "upper",
     ]
 )
-_MAX_ROWS = 250_000
+_MAX_ROWS = 350_000
 _MAX_RESULT_BYTES = 16 * 1024
 _MAX_CELL_BYTES = 16 * 1024
 
@@ -132,13 +132,14 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
             db.execute("PRAGMA query_only=OFF")
 
             count = 0
-            for name, table in tables.items():
-                placeholders = ", ".join("?" for _ in table.columns)
-                for row in table.rows:
+
+            def validated_rows(rows: Iterable[tuple]) -> Iterable[tuple]:
+                nonlocal count
+                for row in rows:
                     check_time()
                     count += 1
                     if count > _MAX_ROWS:
-                        raise UsageError("SQL source exceeds the 250000 row limit")
+                        raise UsageError(f"SQL source exceeds the {_MAX_ROWS} row limit")
                     if any(
                         isinstance(cell, (str, bytes))
                         and len(cell.encode("utf-8") if isinstance(cell, str) else cell)
@@ -146,7 +147,12 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
                         for cell in row
                     ):
                         raise UsageError("SQL source contains an oversized value")
-                    db.execute(f"INSERT INTO {_identifier(name)} VALUES ({placeholders})", row)
+                    yield row
+
+            for name, table in tables.items():
+                placeholders = ", ".join("?" for _ in table.columns)
+                statement = f"INSERT INTO {_identifier(name)} VALUES ({placeholders})"
+                db.executemany(statement, validated_rows(table.rows))
 
             db.execute("PRAGMA query_only=ON")
             db.set_authorizer(authorize)
