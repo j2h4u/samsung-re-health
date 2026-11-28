@@ -113,6 +113,8 @@ def redact_secrets(data: Any) -> Any:
     if isinstance(data, dict):
         result: dict[str, Any] = {}
         for key, value in data.items():
+            if not isinstance(key, str):
+                key = json.dumps(key, ensure_ascii=False)
             low = key.lower()
             if low in _SECRET_KEYS:
                 result[key] = "<redacted>"
