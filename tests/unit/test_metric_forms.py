@@ -104,6 +104,35 @@ def test_verified_point_time_fields(manifest, source, field, time_field, value):
     assert list(iter_measurements(record, form)) == [(t, value)]
 
 
+def test_exercise_location_projections_exclude_coordinates():
+    t = 1700000000000
+    record = {
+        "location_data": packed(
+            [
+                {
+                    "start_time": t,
+                    "altitude": 123.5,
+                    "accuracy": 4.2,
+                    "latitude": 1.0,
+                    "longitude": 2.0,
+                },
+                {"start_time": t + 1, "altitude": 124.0, "latitude": 1.1, "longitude": 2.1},
+            ]
+        )
+    }
+    for field, expected in (
+        ("altitude", [(t, 123.5), (t + 1, 124.0)]),
+        ("accuracy", [(t, 4.2)]),
+    ):
+        form = metric_form(EXERCISE, f"location_data.{field}")
+        assert form.shape == "points"
+        assert form.time_field == "start_time"
+        assert form.unit is None
+        assert list(iter_measurements(record, form)) == expected
+    for field in ("latitude", "longitude", "unknown"):
+        assert metric_form(EXERCISE, f"location_data.{field}") is None
+
+
 def test_summary_does_not_assign_dates_to_chart_points():
     t = 1700000000000
     record = {

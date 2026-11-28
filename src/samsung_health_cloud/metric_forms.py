@@ -75,6 +75,8 @@ FORMS[(RECOVERY_HEART_RATE, _field)] = MetricForm(
     unit="bpm",
 )
 for _manifest, _source, _value, _time, _unit in (
+    (EXERCISE, "location_data", "altitude", "start_time", None),
+    (EXERCISE, "location_data", "accuracy", "start_time", None),
     (
         "com.samsung.health.advanced_glycation_endproduct.raw",
         "binning_data",

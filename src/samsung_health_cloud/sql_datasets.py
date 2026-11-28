@@ -89,6 +89,135 @@ class SqlDataset:
         }
 
 
+_CYCLE_DATES = (
+    "menstruation_start_date",
+    "menstruation_end_date",
+    "fertile_window_start_date",
+    "fertile_window_end_date",
+    "ovulation_date",
+    "original_period_prediction_date",
+    "previous_menstruation_start_date",
+    "previous_menstruation_end_date",
+    "next_menstruation_start_date",
+    "next_menstruation_end_date",
+)
+_CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
+
+_DOCUMENT_TABLES = {
+    "com.samsung.shealth.exercise.route": (
+        "com_samsung_shealth_exercise_route_scalars",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn(
+                "saved_at_ms", "INTEGER", "create_time", "ms_since_epoch", meaning="Route save time"
+            ),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("distance", "REAL", "distance", "m"),
+            SqlColumn("duration", "REAL", "duration", "ms"),
+            SqlColumn("altitude_gain", "REAL", "altitude_gain", "m"),
+            SqlColumn("altitude_loss", "REAL", "altitude_loss", "m"),
+            SqlColumn("mean_grade", "REAL", "mean_grade", "%"),
+        ),
+    ),
+    "com.samsung.shealth.cycle.prediction": (
+        "cycle_predictions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            *(
+                SqlColumn(
+                    field.removesuffix("_date") + "_day", "TEXT", field, meaning="UTC calendar date"
+                )
+                for field in _CYCLE_DATES
+            ),
+            *(SqlColumn(field, "INTEGER", field, unit="day") for field in _CYCLE_LENGTHS),
+            SqlColumn(
+                "ovulation_status",
+                "INTEGER",
+                "ovulation_status",
+                enum={
+                    1: "confirmed",
+                    2: "not confirmed",
+                    3: "waiting",
+                    4: "prediction",
+                    5: "ovulation day",
+                    6: "anovulatory",
+                },
+            ),
+            SqlColumn(
+                "is_menstrual_cycle_completed",
+                "INTEGER",
+                "is_menstrual_cycle_completed",
+                enum={100: "completed", 200: "not completed"},
+            ),
+        ),
+    ),
+    "com.samsung.shealth.best_records": (
+        "best_records",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "date", "ms_since_epoch", meaning="Achievement time"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("record_type", "INTEGER", "type", meaning="Record type; codes are unknown"),
+            SqlColumn(
+                "extra_type", "INTEGER", "extra_type", meaning="Context type; codes are unknown"
+            ),
+            SqlColumn(
+                "value",
+                "REAL",
+                "value",
+                meaning="Record value; unit depends on type and is unknown",
+            ),
+            SqlColumn(
+                "workout_id",
+                "TEXT",
+                meaning="Linked exercise when source_id identifies an exercise",
+            ),
+        ),
+    ),
+    "com.samsung.shealth.program.sleep_coaching.session": (
+        "sleep_coaching_sessions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("start_day", "TEXT", "start_date", meaning="UTC calendar date"),
+            SqlColumn("end_day", "TEXT", "end_date", meaning="UTC calendar date"),
+            SqlColumn("session_type", "INTEGER", "type"),
+            SqlColumn("mission_count", "INTEGER", "mission_count"),
+        ),
+    ),
+    "com.samsung.shealth.exercise.photo": (
+        "exercise_photos",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("workout_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("has_image", "INTEGER", meaning="Image payload is present"),
+        ),
+    ),
+    "com.samsung.shealth.mood": (
+        "mood_entries",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("mood_type", "INTEGER", "mood_type", meaning="Mood type; codes are unknown"),
+            SqlColumn(
+                "is_ai_generated",
+                "INTEGER",
+                "is_ai_generated",
+                meaning="AI-generated indicator; codes are unknown",
+            ),
+        ),
+    ),
+}
+
+
 def _table_prefix(manifest_id: str) -> str:
     # Keep the full namespace to prevent collisions between unrelated Samsung manifests.
     return manifest_id.replace(".", "_")
@@ -104,12 +233,15 @@ def sql_datasets(
     result = {}
     for mid in sorted(names):
         prefix = _table_prefix(mid)
+        if mid in _DOCUMENT_TABLES:
+            name, axis, columns = _DOCUMENT_TABLES[mid]
+            result[name] = SqlDataset(mid, name, columns, axis, "document")
         for (manifest, name), spec in RELATIVE_TABLES.items():
             if manifest != mid:
                 continue
             cols = (
                 SqlColumn("record_id", "TEXT"),
-                SqlColumn("session_start_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
                 SqlColumn("day", "TEXT"),
             )
             if mid == EXERCISE:
@@ -161,7 +293,7 @@ def sql_datasets(
                     else None,
                 )
             )
-        if fields:
+        if fields and mid != "com.samsung.shealth.exercise.route":
             basis = metric_form(mid, fields[0].name).time_basis
             axis = "day" if basis != "instant" else "instant"
             cols = (
@@ -355,6 +487,97 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone):
     return row
 
 
+def _utc_day(value):
+    if not _instant(value) or value % 86_400_000:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, UTC).date().isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _document_row(db, dataset, record, record_id, start, end, timezone):
+    def integer(key):
+        value = record.get(key)
+        return value if type(value) is int else None
+
+    if dataset.name == "sleep_coaching_sessions":
+        first, last = record.get("start_date"), record.get("end_date")
+        first_day, last_day = _utc_day(first), _utc_day(last)
+        if first_day is None or last_day is None or last < first:
+            return None
+        return (record_id, first_day, last_day, integer("type"), integer("mission_count"))
+    if dataset.name == "cycle_predictions":
+        first = record.get("menstruation_start_date")
+        dates = tuple(_utc_day(record.get(field)) for field in _CYCLE_DATES)
+        if dates[0] is None or not start <= first <= end:
+            return None
+        return (
+            record_id,
+            *dates,
+            *(integer(field) for field in _CYCLE_LENGTHS),
+            integer("ovulation_status"),
+            integer("is_menstrual_cycle_completed"),
+        )
+    axis_field = (
+        "date"
+        if dataset.name == "best_records"
+        else "create_time"
+        if dataset.name == "com_samsung_shealth_exercise_route_scalars"
+        else "start_time"
+    )
+    axis = record.get(axis_field)
+    if not _instant(axis) or not start <= axis <= end:
+        return None
+    day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
+    if dataset.name == "com_samsung_shealth_exercise_route_scalars":
+        return (
+            record_id,
+            axis,
+            day,
+            *(
+                value if _number(value := record.get(field)) else None
+                for field in (
+                    "distance",
+                    "duration",
+                    "altitude_gain",
+                    "altitude_loss",
+                    "mean_grade",
+                )
+            ),
+        )
+    if dataset.name == "exercise_photos":
+        parent = record.get("exercise_id")
+        image = record.get("__image_blob")
+        return (
+            record_id,
+            _opaque(EXERCISE, parent) if isinstance(parent, str) and parent else None,
+            axis,
+            day,
+            int(isinstance(image, str) and bool(image)),
+        )
+    if dataset.name == "mood_entries":
+        return (record_id, axis, day, integer("mood_type"), integer("is_ai_generated"))
+    parent = record.get("source_id")
+    linked = (
+        isinstance(parent, str)
+        and bool(parent)
+        and db.execute(
+            "SELECT 1 FROM documents WHERE manifest_id = ? AND document_id = ?", (EXERCISE, parent)
+        ).fetchone()
+    )
+    value = record.get("value")
+    return (
+        record_id,
+        axis,
+        day,
+        integer("type"),
+        integer("extra_type"),
+        value if _number(value) else None,
+        _opaque(EXERCISE, parent) if linked else None,
+    )
+
+
 @contextmanager
 def dataset_rows(
     cache: HealthCache,
@@ -385,10 +608,34 @@ def dataset_rows(
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
-            cursor = db.execute(
-                "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
-                (dataset.manifest_id, start, end),
-            )
+            if dataset.name in ("best_records", "sleep_coaching_sessions", "cycle_predictions"):
+                condition = (
+                    "json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?"
+                    if dataset.name == "best_records"
+                    else "json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?"
+                    if dataset.name == "cycle_predictions"
+                    else "json_extract(envelope_json, '$.data.end_date') >= ? AND json_extract(envelope_json, '$.data.start_date') <= ?"
+                )
+                cursor = db.execute(
+                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
+                    + condition,
+                    (dataset.manifest_id, start, end),
+                )
+            elif dataset.name == "com_samsung_shealth_exercise_route_scalars":
+                cursor = db.execute(
+                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND create_time BETWEEN ? AND ?",
+                    (dataset.manifest_id, start, end),
+                )
+            elif dataset.name in ("exercise_photos", "mood_entries"):
+                cursor = db.execute(
+                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND start_time BETWEEN ? AND ?",
+                    (dataset.manifest_id, start, end),
+                )
+            else:
+                cursor = db.execute(
+                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
+                    (dataset.manifest_id, start, end),
+                )
             for document_id, length in cursor:
                 if time.monotonic() >= deadline:
                     raise SamsungHealthCloudError("SQL projection deadline exceeded")
@@ -406,8 +653,14 @@ def dataset_rows(
                     if not isinstance(record, dict):
                         raise ValueError("Invalid record")
                     record_id = _opaque(dataset.manifest_id, document_id)
-                    if dataset.source == "relative":
-                        start_time = record.get("start_time")
+                    if dataset.source == "document":
+                        row = _document_row(db, dataset, record, record_id, start, end, timezone)
+                        if row is not None:
+                            yield row
+                    elif dataset.source == "relative":
+                        start_time = record.get(
+                            RELATIVE_TABLES[(dataset.manifest_id, dataset.name)].anchor_source
+                        )
                         if not _instant(start_time) or not since_ms <= start_time <= until_ms:
                             continue
                         prefix = (

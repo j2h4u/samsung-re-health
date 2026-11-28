@@ -55,6 +55,10 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
   For `stress_points`, `day` is the point's date in the configured timezone and `time_ms` is Unix epoch milliseconds. Other tables can use a documented source calendar label instead; check `time_basis` in their inventory description.
 
   The `com_samsung_health_sleep_intervals` and `com_samsung_health_sleep_stage_intervals` tables expose start, end and elapsed duration, with a matching opaque `sleep_id`. A range selects overlapping intervals; `duration_ms` remains the full source interval. `ecg_samples`, `running_dynamics_points` (Myotest), and `exercise_laps` use `session_start_ms` and source point order. ECG sample offsets are derived from sample frequency; the Myotest `duration` unit is unknown, and a lap's source position is not an asserted chronological lap number.
+
+  `best_records` uses the achievement date, while `sleep_coaching_sessions` uses UTC calendar date labels. `exercise_photos` exposes only timestamps, an opaque exercise link and image presence. `stress_calibration_bins` uses the saved date; the bin meanings are undocumented. Exercise location data includes altitude and accuracy with unspecified units. `mood_entries` exposes mood and AI-generated codes whose meanings are unknown.
+
+  `cycle_predictions` filters on Samsung's predicted menstruation start day, a UTC calendar label; it can be empty if Samsung has not sent records. `com_samsung_shealth_exercise_route_scalars` uses `saved_at_ms` from the route's creation time, not the workout time, and includes numeric distance, duration, altitude gain and loss, and mean grade. Route coordinates are not exposed.
 - `sync`: Standalone direct cloud synchronization, enabled only with `--allow-sync`. This option is for standalone servers; deployed mode uses the sync trigger socket through `sync_status` instead.
 
 MCP tool names are unprefixed. When registering this server in Gateway, use `samsung-health__` as the single Gateway namespace prefix.

@@ -5,11 +5,37 @@ import json
 import pytest
 
 from samsung_health_cloud.metric_forms import UnreadableMeasurementPayload
-from samsung_health_cloud.relative_rows import relative_rows
+from samsung_health_cloud.relative_rows import RELATIVE_TABLES, relative_rows
 
 
 def packed(value):
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
+
+
+def test_stress_calibration_bins_preserve_order_and_stored_anchor():
+    record = {
+        "histogram": packed({"values": [3, 1], "pwa": [7], "version": 2}),
+        "base_hr": 60,
+        "decay_time": 30,
+    }
+    assert list(relative_rows("stress_calibration_bins", record)) == [
+        ("values", 0, 3, 2, 60, 30),
+        ("values", 1, 1, 2, 60, 30),
+        ("pwa", 0, 7, 2, 60, 30),
+    ]
+    table = RELATIVE_TABLES[("com.samsung.shealth.stress.histogram", "stress_calibration_bins")]
+    assert (table.anchor_source, table.anchor_label) == ("create_time", "saved_at_ms")
+    record["histogram"] = packed({"values": [3], "version": 2})
+    assert list(relative_rows("stress_calibration_bins", record)) == [("values", 0, 3, 2, 60, 30)]
+    assert list(relative_rows("stress_calibration_bins", {})) == []
+    for payload in (
+        {"values": [True], "version": 2},
+        {"values": [], "version": None},
+        {"values": [], "version": 2, "pwa": None},
+    ):
+        record["histogram"] = packed(payload)
+        with pytest.raises(UnreadableMeasurementPayload):
+            list(relative_rows("stress_calibration_bins", record))
 
 
 def test_ecg_samples_preserve_values_and_relative_offsets():

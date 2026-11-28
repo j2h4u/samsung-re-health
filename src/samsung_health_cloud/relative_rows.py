@@ -11,6 +11,8 @@ from .stored_payloads import decode_payload
 class RelativeTable:
     source: str
     columns: tuple[tuple[str, str, str, str | None], ...]
+    anchor_source: str = "start_time"
+    anchor_label: str = "session_start_ms"
 
 
 RELATIVE_TABLES = {
@@ -75,6 +77,19 @@ RELATIVE_TABLES = {
             ("offset_ms", "REAL", "chart_data.chart_values[]", "ms"),
         ),
     ),
+    ("com.samsung.shealth.stress.histogram", "stress_calibration_bins"): RelativeTable(
+        "histogram",
+        (
+            ("series", "TEXT", "histogram", None),
+            ("bin_index", "INTEGER", "histogram", None),
+            ("bin_value", "INTEGER", "histogram", None),
+            ("histogram_version", "INTEGER", "histogram.version", None),
+            ("base_hr", "INTEGER", "base_hr", None),
+            ("decay_time_raw", "INTEGER", "decay_time", None),
+        ),
+        anchor_source="create_time",
+        anchor_label="saved_at_ms",
+    ),
 }
 
 _DATA_TYPES = frozenset(
@@ -107,6 +122,21 @@ def relative_rows(name, record):
         raise UnreadableMeasurementPayload from exc
     if not isinstance(payload, dict):
         raise UnreadableMeasurementPayload
+    if name == "stress_calibration_bins":
+        version = payload.get("version")
+        base_hr, decay_time = record.get("base_hr"), record.get("decay_time")
+        if type(version) is not int or any(
+            value is not None and type(value) is not int for value in (base_hr, decay_time)
+        ):
+            raise UnreadableMeasurementPayload
+        for series in ("values", "pwa"):
+            if series == "pwa" and series not in payload:
+                continue
+            for index, value in enumerate(_list(payload.get(series))):
+                if type(value) is not int:
+                    raise UnreadableMeasurementPayload
+                yield series, index, value, version, base_hr, decay_time
+        return
     if name == "ecg_samples":
         frequency = record.get("sample_frequency")
         values = _list(payload.get("chart_values"))

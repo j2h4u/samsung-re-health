@@ -332,3 +332,204 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
         unreadable={},
     ) as rows:
         assert list(rows[selected[2].name])[0][3] == 20
+
+
+def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    best = "com.samsung.shealth.best_records"
+    coaching = "com.samsung.shealth.program.sleep_coaching.session"
+    photo = "com.samsung.shealth.exercise.photo"
+    mood = "com.samsung.shealth.mood"
+    with cache._connect() as db:
+        db.executemany(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')",
+            [(m,) for m in (best, coaching, photo, mood)],
+        )
+    day = 1704067200000
+    cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "private-workout", "start_time": day}}])
+    cache.upsert_documents(
+        best,
+        [
+            {
+                "data": {
+                    "datauuid": "best",
+                    "date": day + 100,
+                    "create_time": day + 10 * 86_400_000,
+                    "type": 2,
+                    "extra_type": 3,
+                    "value": 42,
+                    "source_id": "private-workout",
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        coaching,
+        [
+            {
+                "data": {
+                    "datauuid": "coach",
+                    "start_date": day,
+                    "end_date": day + 86_400_000,
+                    "create_time": day + 10 * 86_400_000,
+                    "type": 1,
+                    "mission_count": 4,
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        photo,
+        [
+            {
+                "data": {
+                    "datauuid": "private-photo",
+                    "start_time": day + 200,
+                    "exercise_id": "private-workout",
+                    "__image_blob": "secret-image",
+                    "latitude": 42,
+                    "image": "secret-url",
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        mood,
+        [
+            {
+                "data": {
+                    "datauuid": "mood",
+                    "start_time": day + 300,
+                    "mood_type": 2,
+                    "is_ai_generated": 1,
+                    "note": "secret-note",
+                }
+            }
+        ],
+    )
+    datasets = sql_datasets(cache, path)
+    selected = tuple(
+        datasets[n]
+        for n in ("best_records", "sleep_coaching_sessions", "exercise_photos", "mood_entries")
+    )
+    tz = ZoneInfo("America/Los_Angeles")
+    start = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=day,
+        until_ms=day + 1000,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        best_row = list(rows["best_records"])[0]
+        photo_row = list(rows["exercise_photos"])[0]
+        mood_row = list(rows["mood_entries"])[0]
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=start,
+        until_ms=start + 86_399_999,
+        timezone=tz,
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        coaching_row = list(rows["sleep_coaching_sessions"])[0]
+    assert best_row[1:6] == (day + 100, "2024-01-01", 2, 3, 42)
+    assert photo_row[1] == best_row[-1] and photo_row[2:] == (day + 200, "2024-01-01", 1)
+    assert coaching_row[1:] == ("2024-01-01", "2024-01-02", 1, 4)
+    assert mood_row[3:] == (2, 1)
+    assert all(
+        secret not in str((best_row, photo_row, mood_row))
+        for secret in (
+            "private-workout",
+            "private-photo",
+            "secret-image",
+            "secret-url",
+            "secret-note",
+        )
+    )
+
+
+def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.cycle.prediction"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    day = 1704067200000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "private-cycle",
+                    "menstruation_start_date": day,
+                    "menstruation_end_date": day + 86_400_000,
+                    "ovulation_date": day + 1,
+                    "period": 5,
+                    "ovulation_status": 4,
+                    "is_menstrual_cycle_completed": 200,
+                    "metadata": "secret",
+                }
+            }
+        ],
+    )
+    dataset = sql_datasets(cache, path)["cycle_predictions"]
+    tz = ZoneInfo("America/Los_Angeles")
+    start = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=start,
+        until_ms=start + 86_399_999,
+        timezone=tz,
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
+    assert row["menstruation_start_day"] == "2024-01-01"
+    assert row["menstruation_end_day"] == "2024-01-02"
+    assert row["ovulation_day"] is None and row["next_menstruation_start_day"] is None
+    assert row["period"] == 5 and row["ovulation_status"] == 4
+    assert row["is_menstrual_cycle_completed"] == 200
+    assert "private-cycle" not in str(row) and "secret" not in str(row)
+
+
+def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.exercise.route"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    t = 1704067200000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "private-route",
+                    "create_time": t,
+                    "distance": 1234,
+                    "duration": 5000,
+                    "altitude_gain": 20,
+                    "mean_grade": 3,
+                    "source_data": "private-coordinates",
+                    "name": "secret-name",
+                }
+            }
+        ],
+    )
+    dataset = sql_datasets(cache, path)["com_samsung_shealth_exercise_route_scalars"]
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=t,
+        until_ms=t,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
+    assert row["saved_at_ms"] == t and row["distance"] == 1234 and row["duration"] == 5000
+    assert row["altitude_gain"] == 20 and row["altitude_loss"] is None and row["mean_grade"] == 3
+    assert "private" not in str(row) and "secret" not in str(row)
