@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Iterable, Mapping
+from contextlib import closing
+from dataclasses import dataclass
+
+from .exceptions import UsageError
+
+
+@dataclass(frozen=True)
+class SqlTable:
+    columns: tuple[tuple[str, str], ...]
+    rows: Iterable[tuple]
+
+
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_FUNCTIONS = frozenset(
+    [
+        "abs",
+        "avg",
+        "ceil",
+        "ceiling",
+        "coalesce",
+        "count",
+        "date",
+        "datetime",
+        "dense_rank",
+        "first_value",
+        "floor",
+        "ifnull",
+        "julianday",
+        "lag",
+        "last_value",
+        "lead",
+        "length",
+        "lower",
+        "ltrim",
+        "max",
+        "min",
+        "nth_value",
+        "ntile",
+        "nullif",
+        "percent_rank",
+        "rank",
+        "replace",
+        "round",
+        "row_number",
+        "rtrim",
+        "strftime",
+        "substr",
+        "substring",
+        "sum",
+        "time",
+        "total",
+        "trim",
+        "typeof",
+        "unixepoch",
+        "upper",
+    ]
+)
+_MAX_ROWS = 250_000
+_MAX_RESULT_BYTES = 16 * 1024
+_MAX_CELL_BYTES = 16 * 1024
+
+
+def _identifier(name: str) -> str:
+    if not isinstance(name, str) or not _NAME.fullmatch(name) or name.lower().startswith("sqlite_"):
+        raise UsageError("invalid SQL table or column name")
+    return f'"{name}"'
+
+
+def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) -> dict:
+    """Run a bounded read-only query over a fresh, isolated in-memory database."""
+    if not isinstance(sql, str) or not sql.strip() or len(sql.encode("utf-8")) > 4096:
+        raise UsageError("SQL must be non-empty and at most 4096 bytes")
+
+    def check_time() -> None:
+        if time.monotonic() >= deadline:
+            raise UsageError("SQL query exceeded its time limit")
+
+    def authorize(
+        action: int, arg1: str | None, arg2: str | None, database: str | None, source: str | None
+    ) -> int:
+        if action == sqlite3.SQLITE_SELECT:
+            return sqlite3.SQLITE_OK
+        if (
+            action == sqlite3.SQLITE_READ
+            and (database == "main" or (database is None and arg2 == ""))
+            and arg1 in tables
+        ):
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_FUNCTION and arg2 and arg2.lower() in _FUNCTIONS:
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    check_time()
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("PRAGMA temp_store=MEMORY")
+            for limit, value in (
+                (sqlite3.SQLITE_LIMIT_LENGTH, 65536),
+                (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 4096),
+                (sqlite3.SQLITE_LIMIT_COLUMN, 100),
+                (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 100),
+                (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 20),
+                (sqlite3.SQLITE_LIMIT_ATTACHED, 0),
+            ):
+                db.setlimit(limit, value)
+            for name, table in tables.items():
+                check_time()
+                table_name = _identifier(name)
+                if not table.columns:
+                    raise UsageError("SQL tables must have columns")
+                columns = []
+                for column, kind in table.columns:
+                    if kind not in {"INTEGER", "REAL", "TEXT"}:
+                        raise UsageError("invalid SQL column type")
+                    columns.append(f"{_identifier(column)} {kind}")
+                db.execute(f"CREATE TABLE {table_name} ({', '.join(columns)})")
+
+            db.execute("PRAGMA query_only=ON")
+            db.set_authorizer(authorize)
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            db.execute("EXPLAIN " + sql).close()
+            check_time()
+            db.set_authorizer(None)
+            db.set_progress_handler(None, 0)
+            db.execute("PRAGMA query_only=OFF")
+
+            count = 0
+            for name, table in tables.items():
+                placeholders = ", ".join("?" for _ in table.columns)
+                for row in table.rows:
+                    check_time()
+                    count += 1
+                    if count > _MAX_ROWS:
+                        raise UsageError("SQL source exceeds the 250000 row limit")
+                    if any(
+                        isinstance(cell, (str, bytes))
+                        and len(cell.encode("utf-8") if isinstance(cell, str) else cell)
+                        > _MAX_CELL_BYTES
+                        for cell in row
+                    ):
+                        raise UsageError("SQL source contains an oversized value")
+                    db.execute(f"INSERT INTO {_identifier(name)} VALUES ({placeholders})", row)
+
+            db.execute("PRAGMA query_only=ON")
+            db.set_authorizer(authorize)
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            cursor = db.execute(sql)
+            columns = [column[0] for column in cursor.description]
+            result = {"columns": columns, "rows": [], "truncated": False}
+            for row in cursor:
+                check_time()
+                if any(isinstance(cell, bytes) for cell in row):
+                    raise UsageError("SQL results cannot contain binary values")
+                result["rows"].append(list(row))
+                if (
+                    len(result["rows"]) > 100
+                    or len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+                    > _MAX_RESULT_BYTES - 1
+                ):
+                    result["rows"].pop()
+                    if not result["rows"]:
+                        raise UsageError("SQL result row exceeds the response size limit")
+                    result["truncated"] = True
+                    break
+            check_time()
+            if (
+                len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+                > _MAX_RESULT_BYTES
+            ):
+                raise UsageError("SQL result exceeds the response size limit")
+            return result
+    except sqlite3.Error:
+        if time.monotonic() >= deadline:
+            raise UsageError("SQL query exceeded its time limit") from None
+        raise UsageError("SQL query is invalid, unsupported, or exceeds a limit") from None
+    except (OverflowError, ValueError, UnicodeError):
+        raise UsageError("SQL input or result contains an unsupported value") from None

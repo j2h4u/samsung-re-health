@@ -44,6 +44,15 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 - `sync_status`: Inspect local cache size and synchronization state. Each stream includes `last_successful_sync_ms`; `sync_in_progress` reports whether a sync is running. Pass `refresh: true` to request an on-demand run when a sync trigger socket is configured. The response sets `refresh_accepted: true` only when the request was acknowledged; acceptance means queued, not completed. The default is `refresh: false`.
 
 - `read_records`: Retrieve individual records with a hard server-enforced limit (max 50) and automatic redaction of internal URLs, hardware IDs, and private tokens. Enabled only with `--allow-records`. Use `field` for one numeric measurement or `fields` for several, for example `manifest_id: "weight", fields: ["weight", "body_fat", "body_fat_mass"]`. Selected records contain timestamps and those measurements only; absent or non-finite measurements are null. Inventory field details report whether selection is supported. `since`, `until`, `limit` and `offset` apply to selected records as well.
+- `query`: Run read-only SQL over one to four explicitly listed approved local tables. Enabled only with `--allow-records`. First use `inventory` with a manifest ID to discover its `sql_tables`, columns, units and time basis. Supply `sql`, `tables`, `since`, and `until`; dates and timestamps use ISO-8601, and a date-only `until` includes the entire day in the configured timezone. Results contain `columns`, `rows`, `truncated`, and `timezone`; `unreadable_records`, when present, counts source records that could not be read by table. Queries have a 10-second execution budget, at most 50,000 source documents (128 MiB) and 250,000 projected rows, and results are limited to 100 rows and 16 KiB. Queries run one at a time without blocking other tools. Narrow the range if a query exceeds a limit.
+
+  For example, average stress score by day:
+
+  ```json
+  {"sql":"SELECT day, AVG(score) AS average_score FROM stress_points GROUP BY day ORDER BY day","tables":["stress_points"],"since":"2024-01-01","until":"2024-01-31"}
+  ```
+
+  For `stress_points`, `day` is the point's date in the configured timezone and `time_ms` is Unix epoch milliseconds. Other tables can use a documented source calendar label instead; check `time_basis` in their inventory description.
 - `sync`: Standalone direct cloud synchronization, enabled only with `--allow-sync`. This option is for standalone servers; deployed mode uses the sync trigger socket through `sync_status` instead.
 
 MCP tool names are unprefixed. When registering this server in Gateway, use `samsung-health__` as the single Gateway namespace prefix.

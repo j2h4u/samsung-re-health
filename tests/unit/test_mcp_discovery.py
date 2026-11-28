@@ -45,8 +45,9 @@ def test_mcp_opt_in_tools_discovery():
     tool_names = {t["name"] for t in tools}
 
     assert "read_records" in tool_names
+    assert "query" in tool_names
     assert "sync" in tool_names
-    assert len(tools) == 8
+    assert len(tools) == 9
     sync = next(tool for tool in tools if tool["name"] == "sync")
     assert sync["annotations"] == {
         "readOnlyHint": False,

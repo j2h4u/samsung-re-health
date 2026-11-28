@@ -63,8 +63,17 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
                 await request("initialize", init, Origin="https://untrusted.test")
             ).status_code == 403
             tools = (await request("tools/list", {})).json()["result"]["tools"]
-            assert len(tools) == (8 if mode == "sync" else 7)
-            assert "read_records" in {tool["name"] for tool in tools}
+            names = {tool["name"] for tool in tools}
+            assert names == {
+                "status",
+                "types",
+                "inventory",
+                "analyze",
+                "summary",
+                "sync_status",
+                "read_records",
+                "query",
+            } | ({"sync"} if mode == "sync" else set())
 
             async def call_sync():
                 response = await request(

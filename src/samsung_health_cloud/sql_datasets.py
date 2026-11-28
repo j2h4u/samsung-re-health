@@ -1,0 +1,310 @@
+"""Bounded, privacy-preserving tabular projections of cached measurements."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .cache import HealthCache
+from .exceptions import SamsungHealthCloudError
+from .grouped_analysis import utc_date_bounds
+from .metric_discovery import field_selection_policy, load_registry
+from .metric_forms import (
+    EXERCISE,
+    FORMS,
+    RECOVERY_HEART_RATE,
+    _instant,
+    _number,
+    measurement_payload,
+    metric_form,
+)
+from .semantics import SEMANTICS
+
+MAX_DOCUMENTS = 50_000
+MAX_BYTES = 128 * 1024 * 1024
+_NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
+_INTEGER = {"integer", "int", "long", "short"}
+
+
+@dataclass(frozen=True)
+class SqlColumn:
+    name: str
+    sql_type: str
+    source_path: str | None = None
+    unit: str | None = None
+
+    def describe(self) -> dict:
+        return {
+            "name": self.name,
+            "type": self.sql_type,
+            "source_path": self.source_path,
+            "unit": self.unit,
+        }
+
+
+@dataclass(frozen=True)
+class SqlDataset:
+    manifest_id: str
+    name: str
+    columns: tuple[SqlColumn, ...]
+    time_axis: str
+    source: str | None = None
+    forms: tuple = ()
+
+    def describe(self) -> dict:
+        return {
+            "name": self.name,
+            "manifest_id": self.manifest_id,
+            "time_basis": self.time_axis,
+            "time_axis": self.time_axis,
+            "columns": [column.describe() for column in self.columns],
+        }
+
+
+def _table_prefix(manifest_id: str) -> str:
+    # Keep the full namespace to prevent collisions between unrelated Samsung manifests.
+    return manifest_id.replace(".", "_")
+
+
+def sql_datasets(
+    cache: HealthCache, cache_path: Path, *, manifest_id: str | None = None
+) -> dict[str, SqlDataset]:
+    schemas, _ = load_registry(cache_path)
+    names = {item.manifest_id for item in cache.load()}
+    if manifest_id is not None:
+        names &= {manifest_id}
+    result = {}
+    for mid in sorted(names):
+        prefix = _table_prefix(mid)
+        fields = []
+        for item in schemas.get(mid, {}).get("fields", []):
+            path, kind = item.get("path"), str(item.get("type", "")).lower()
+            if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
+                continue
+            field = path[0]
+            if kind not in _NUMERIC or field_selection_policy(mid, field, schemas) == "invalid":
+                continue
+            unit = SEMANTICS.get((mid, field), {}).get("unit") or item.get("attributes", {}).get(
+                "unit"
+            )
+            fields.append(SqlColumn(field, "INTEGER" if kind in _INTEGER else "REAL", field, unit))
+        if fields:
+            basis = metric_form(mid, fields[0].name).time_basis
+            axis = "day" if basis != "instant" else "instant"
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn(
+                    "day" if axis == "day" else "time_ms",
+                    "TEXT" if axis == "day" else "INTEGER",
+                    unit=None if axis == "day" else "ms_since_epoch",
+                ),
+            ) + tuple(sorted(fields, key=lambda col: col.name))
+            if axis == "instant":
+                cols = cols[:2] + (SqlColumn("day", "TEXT"),) + cols[2:]
+            name = prefix + "_scalars"
+            result[name] = SqlDataset(mid, name, cols, basis)
+        groups = {}
+        for (name, _), form in sorted(FORMS.items()):
+            if name == mid:
+                key = (form.source, form.shape, form.collection_path, form.time_field)
+                groups.setdefault(key, []).append(form)
+        for (source, shape, collection, time_field), forms in groups.items():
+            if mid == "com.samsung.shealth.stress" and source == "binning_data":
+                name = "stress_points"
+            elif mid == EXERCISE and source == "live_data":
+                name = "exercise_points"
+            else:
+                name = f"{prefix}_{source}_{'summaries' if shape == 'summary' else 'points'}"
+                if collection:
+                    name += "_" + collection
+                if time_field:
+                    name += "_" + time_field
+            cols = [
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("time_ms", "INTEGER", unit="ms_since_epoch"),
+            ]
+            cols.append(SqlColumn("day", "TEXT"))
+            if shape != "summary":
+                cols.append(SqlColumn("point_index", "INTEGER"))
+            if shape == "intervals":
+                cols.append(SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"))
+            if mid in (EXERCISE, RECOVERY_HEART_RATE):
+                cols.append(SqlColumn("workout_id", "TEXT"))
+            for form in forms:
+                column_name = form.selector if shape == "summary" else form.value_key
+                cols.append(SqlColumn(column_name, "REAL", form.field, form.unit))
+            result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+    return result
+
+
+def _opaque(mid: str, document_id: str) -> str:
+    return hashlib.sha256((mid + "\0" + document_id).encode()).hexdigest()
+
+
+def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
+    basis = dataset.time_axis
+    raw_time = record.get("start_time" if basis == "instant" else "day_time")
+    if not _instant(raw_time) or (basis == "utc_midnight_date" and raw_time % 86_400_000):
+        return None
+    if basis == "instant" and not since_ms <= raw_time <= until_ms:
+        return None
+    try:
+        axis = (
+            raw_time
+            if basis == "instant"
+            else datetime.fromtimestamp(raw_time / 1000, UTC).date().isoformat()
+        )
+    except (ValueError, OSError, OverflowError):
+        return None
+    if basis == "instant":
+        day = datetime.fromtimestamp(raw_time / 1000, timezone).date().isoformat()
+        prefix, fields = (record_id, axis, day), dataset.columns[3:]
+    else:
+        first = datetime.fromtimestamp(since_ms / 1000, timezone).date().isoformat()
+        last = datetime.fromtimestamp(until_ms / 1000, timezone).date().isoformat()
+        if not first <= axis <= last:
+            return None
+        prefix, fields = (record_id, axis), dataset.columns[2:]
+    values = tuple(
+        value if _number(value := record.get(col.source_path)) else None for col in fields
+    )
+    return (*prefix, *values) if any(value is not None for value in values) else None
+
+
+def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
+    forms = dataset.forms
+    payload = measurement_payload(record, forms[0])
+    if payload is None:
+        return
+    if forms[0].shape == "summary":
+        axis = record.get("start_time")
+        if not _instant(axis) or not since_ms <= axis <= until_ms:
+            return
+        for service in payload["data"]:
+            if not isinstance(service, dict) or service.get("service_name") != "Myotest":
+                continue
+            metrics = service.get("advanced_metrics")
+            if not isinstance(metrics, list):
+                continue
+            values = {
+                metric.get("data_type"): metric.get("overall_score")
+                for metric in metrics
+                if isinstance(metric, dict)
+            }
+            projected = tuple(
+                v if _number(v := values.get(form.selector)) else None for form in forms
+            )
+            if any(v is not None for v in projected):
+                yield (
+                    record_id,
+                    axis,
+                    datetime.fromtimestamp(axis / 1000, timezone).date().isoformat(),
+                    record_id,
+                    *projected,
+                )
+        return
+    for index, item in enumerate(payload):
+        if not isinstance(item, dict):
+            continue
+        axis = item.get(forms[0].time_field or "start_time")
+        if not _instant(axis) or not since_ms <= axis <= until_ms:
+            continue
+        projected = tuple(v if _number(v := item.get(form.value_key)) else None for form in forms)
+        if any(v is not None for v in projected):
+            prefix = (
+                record_id,
+                axis,
+                datetime.fromtimestamp(axis / 1000, timezone).date().isoformat(),
+                index,
+            )
+            if forms[0].shape == "intervals":
+                end = item.get("end_time")
+                prefix += (end if _instant(end) else None,)
+            if dataset.manifest_id == EXERCISE:
+                prefix += (record_id,)
+            elif dataset.manifest_id == RECOVERY_HEART_RATE:
+                exercise_id = record.get("exercise_id")
+                prefix += (
+                    _opaque(EXERCISE, exercise_id)
+                    if isinstance(exercise_id, str) and exercise_id
+                    else None,
+                )
+            yield (*prefix, *projected)
+
+
+@contextmanager
+def dataset_rows(
+    cache: HealthCache,
+    datasets: tuple[SqlDataset, ...],
+    *,
+    since_ms: int,
+    until_ms: int,
+    timezone: ZoneInfo,
+    deadline: float,
+    unreadable: dict[str, int],
+):
+    """Stream selected tables from one read-only snapshot, within shared input budgets."""
+    db = sqlite3.connect(
+        cache.path.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        timeout=max(0, min(1, deadline - time.monotonic())),
+    )
+    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    try:
+        db.execute("BEGIN")
+        db.execute("SELECT count(*) FROM manifests").fetchone()
+        count = size = 0
+
+        def rows(dataset):
+            nonlocal count, size
+            start, end = (
+                utc_date_bounds(since_ms, until_ms, timezone)
+                if dataset.time_axis != "instant"
+                else (since_ms, until_ms)
+            )
+            cursor = db.execute(
+                "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
+                (dataset.manifest_id, start, end),
+            )
+            for document_id, length in cursor:
+                if time.monotonic() >= deadline:
+                    raise SamsungHealthCloudError("SQL projection deadline exceeded")
+                key = (dataset.manifest_id, document_id)
+                count += 1
+                size += length
+                if count > MAX_DOCUMENTS or size > MAX_BYTES:
+                    raise SamsungHealthCloudError("SQL projection input budget exceeded")
+                envelope = db.execute(
+                    "SELECT envelope_json FROM documents WHERE manifest_id = ? AND document_id = ?",
+                    key,
+                ).fetchone()[0]
+                try:
+                    record = json.loads(envelope).get("data")
+                    if not isinstance(record, dict):
+                        raise ValueError("Invalid record")
+                    record_id = _opaque(dataset.manifest_id, document_id)
+                    if dataset.source is None:
+                        row = _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone)
+                        if row is not None:
+                            yield row
+                    else:
+                        yield from _nested_rows(
+                            dataset, record, record_id, since_ms, until_ms, timezone
+                        )
+                except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
+                    unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+        yield {dataset.name: rows(dataset) for dataset in datasets}
+    except sqlite3.OperationalError as exc:
+        if time.monotonic() >= deadline:
+            raise SamsungHealthCloudError("SQL projection deadline exceeded") from exc
+        raise
+    finally:
+        db.close()

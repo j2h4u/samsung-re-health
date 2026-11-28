@@ -223,6 +223,34 @@ class SamsungHealthMcpServer:
         # 7. read_records (sensitive / bounded / opt-in)
         if self.allow_records:
             self._register_tool(
+                name="query",
+                description="Query approved local health tables with read-only SQL. Find tables and columns with inventory(manifest_id).",
+                input_schema={
+                    "type": "object",
+                    "required": ["sql", "tables", "since", "until"],
+                    "properties": {
+                        "sql": {"type": "string", "minLength": 1, "maxLength": 4096},
+                        "tables": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "maxItems": 4,
+                            "uniqueItems": True,
+                        },
+                        "since": {
+                            "type": "string",
+                            "description": "Start ISO-8601 date or timestamp",
+                        },
+                        "until": {
+                            "type": "string",
+                            "description": "End ISO-8601 date or timestamp; dates include the whole local day",
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+                handler=self._tool_query,
+            )
+            self._register_tool(
                 name="read_records",
                 description="Retrieve bounded, privacy-redacted cached records; HRV intervals are decoded or null if invalid or oversized.",
                 input_schema={
@@ -354,11 +382,25 @@ class SamsungHealthMcpServer:
                 result["measurement_forms"] = measurement_forms(
                     result["manifest_id"], self.allow_records
                 )
+                if self.allow_records:
+                    from .sql_datasets import sql_datasets
+
+                    result["sql_tables"] = [
+                        dataset.describe()
+                        for dataset in sql_datasets(
+                            client.cache, self.config.cache_path, manifest_id=result["manifest_id"]
+                        ).values()
+                    ]
             else:
                 result["discovery"] = discover(
                     client.cache, self.config.cache_path, self.allow_records
                 )
             return result
+
+    def _tool_query(self, sql: str, tables: list[str], since: str, until: str) -> Any:
+        from .sql_worker import run_query_worker
+
+        return run_query_worker(self.config, sql=sql, tables=tables, since=since, until=until)
 
     def _tool_analyze(
         self,
@@ -625,6 +667,7 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
 
     official = Server("samsung-re-health", version="0.7.2")
     sync_limiter = CapacityLimiter(1)
+    query_limiter = CapacityLimiter(1)
 
     @official.list_tools()
     async def handle_list_tools() -> list[Tool]:
@@ -645,7 +688,9 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
             mcp_server,
             name,
             arguments,
-            limiter=sync_limiter
+            limiter=query_limiter
+            if name == "query"
+            else sync_limiter
             if name == "sync" or (name == "sync_status" and arguments.get("refresh") is True)
             else None,
         )

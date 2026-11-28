@@ -175,6 +175,34 @@ def _instant(value):
     return type(value) is int and 100_000_000_000 <= value < 2**63
 
 
+def measurement_payload(record: dict, form: MetricForm):
+    """Decode and validate the common source shape for a confirmed nested form."""
+    source = record.get(form.source)
+    if source is None:
+        return None
+    try:
+        payload = decode_payload(source, recursive=form.shape == "summary")
+    except ValueError as exc:
+        raise UnreadableMeasurementPayload from exc
+    if form.shape == "summary":
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise UnreadableMeasurementPayload
+        return payload
+    if form.collection_path is not None:
+        if not isinstance(payload, dict):
+            raise UnreadableMeasurementPayload
+        if (
+            form == FORMS[(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")]
+            and "chart_data" not in payload
+            and payload.get("is_valid") is False
+        ):
+            return []
+        payload = payload.get(form.collection_path)
+    if not isinstance(payload, list):
+        raise UnreadableMeasurementPayload
+    return payload
+
+
 def iter_measurements(record: dict, form: MetricForm):
     """Yield measurement instants or UTC calendar dates and finite values."""
     if form.shape == "scalar":
@@ -194,16 +222,10 @@ def iter_measurements(record: dict, form: MetricForm):
         if _instant(time) and _number(value):
             yield time, value
         return
-    source = record.get(form.source)
-    if source is None:
+    payload = measurement_payload(record, form)
+    if payload is None:
         return
-    try:
-        payload = decode_payload(source, recursive=form.shape == "summary")
-    except ValueError as exc:
-        raise UnreadableMeasurementPayload from exc
     if form.shape == "summary":
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-            raise UnreadableMeasurementPayload
         for service in payload["data"]:
             if not isinstance(service, dict) or service.get("service_name") != "Myotest":
                 continue
@@ -217,18 +239,6 @@ def iter_measurements(record: dict, form: MetricForm):
                     if _instant(time) and _number(value):
                         yield time, value
         return
-    if form.collection_path is not None:
-        if not isinstance(payload, dict):
-            raise UnreadableMeasurementPayload
-        if (
-            form == FORMS[(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")]
-            and "chart_data" not in payload
-            and payload.get("is_valid") is False
-        ):
-            return
-        payload = payload.get(form.collection_path)
-    if not isinstance(payload, list):
-        raise UnreadableMeasurementPayload
     for item in payload:
         if isinstance(item, dict):
             time, value = item.get(form.time_field or "start_time"), item.get(form.value_key)
