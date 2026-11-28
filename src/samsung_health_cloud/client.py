@@ -18,7 +18,7 @@ from .credentials import load_master_credentials
 from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
-from .grouped_analysis import grouped_analysis
+from .grouped_analysis import grouped_analysis, utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry
 from .metric_forms import iter_measurements, metric_form
 from .scsp import ScspIdentity
@@ -217,7 +217,10 @@ class SamsungHealthLocalClient:
                     and field not in self._cache.numeric_fields(manifest, [field])
                 ):
                     raise UsageError("field selection is not approved for this manifest and field")
-            records = self._cache.iter_records(manifest, since_ms=start, until_ms=end)
+            cache_start, cache_end = start, end
+            if form.time_basis != "instant":
+                cache_start, cache_end = utc_date_bounds(start, end, self.config.timezone)
+            records = self._cache.iter_records(manifest, since_ms=cache_start, until_ms=cache_end)
             measurements = (item for record in records for item in iter_measurements(record, form))
             buckets = grouped_analysis(
                 measurements,

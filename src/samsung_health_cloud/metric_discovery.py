@@ -390,9 +390,18 @@ def field_detail(
             "shape": nested_form.shape,
             "source": nested_form.source,
             "field": field,
+            "time_basis": nested_form.time_basis,
         }
     elif selectable:
-        result["measurement_form"] = {"shape": "scalar", "source": field, "field": field}
+        result["measurement_form"] = {
+            "shape": "scalar",
+            "source": field,
+            "field": field,
+            "time_basis": form.time_basis,
+        }
+        result["measurement_form"]["time_field"] = (
+            "start_time" if form.time_basis == "instant" else "day_time"
+        )
     if nested_form or selectable:
         result["grouped_analysis_supported"] = active and allow_records
     semantic = SEMANTICS.get((manifest_id, field), {})

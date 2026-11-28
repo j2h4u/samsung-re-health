@@ -108,3 +108,63 @@ def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     assert invoke_tool(server, "analyze", {**args, "field": "datauuid"})["ok"] is False
     assert invoke_tool(server, "analyze", {**args, "period": "week"})["ok"] is False
     assert invoke_tool(create_mcp_server(config=config), "analyze", args)["ok"] is False
+
+
+@pytest.mark.parametrize("group_by", ["day", "week", "month", "year"])
+@pytest.mark.parametrize(
+    "manifest,field,hour",
+    [
+        ("com.samsung.shealth.step_daily_trend", "count", 0),
+        ("com.samsung.health.advanced_glycation_endproduct", "score", 9),
+    ],
+)
+def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field, hour):
+    import json
+    from datetime import UTC
+
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import HealthConfig
+    from samsung_health_cloud.cache import HealthCache
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    if "advanced_glycation" in manifest:
+        with cache._connect() as db:
+            db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (manifest, 1, 1, ""))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "int", "attributes": {"unit": "count"}}
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    stamp = int(datetime(2024, 1, 1, hour, tzinfo=UTC).timestamp() * 1000)
+    cache.upsert_documents(manifest, [{"data": {"day_time": stamp, field: 42}}])
+    server = create_mcp_server(
+        HealthConfig(cache_path=path, timezone="America/Los_Angeles"), allow_records=True
+    )
+    result = invoke_tool(
+        server,
+        "analyze",
+        {
+            "health_type": manifest,
+            "field": field,
+            "since": "2024-01-01T12:00:00",
+            "until": "2024-01-01T13:00:00",
+            "group_by": group_by,
+        },
+    )
+    assert result["ok"], result
+    assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [42]

@@ -1,8 +1,16 @@
 import base64
 import gzip
 import json
+from datetime import date
 
-from samsung_health_cloud.metric_forms import EXERCISE, HRV, STRESS, iter_measurements, metric_form
+from samsung_health_cloud.metric_forms import (
+    DAILY,
+    EXERCISE,
+    HRV,
+    STRESS,
+    iter_measurements,
+    metric_form,
+)
 
 
 def packed(value):
@@ -85,8 +93,33 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
         "shape": "intervals",
         "source": "binning_data",
         "field": "binning_data.score",
+        "time_basis": "instant",
     }
     assert detail["local"]["available"] is None
     assert detail["grouped_analysis_supported"] is True
     detail = field_detail({}, "weight", "weight", True, True, True, True, True)
     assert detail["measurement_form"]["shape"] == "scalar"
+    detail = field_detail(
+        {}, "com.samsung.shealth.vitality_score", "total_score", True, True, True, True, True
+    )
+    assert detail["measurement_form"]["time_field"] == "day_time"
+    assert detail["measurement_form"]["time_basis"] == "utc_midnight_date"
+
+
+def test_daily_dates_validate_source_and_ages_accepts_non_midnight():
+    daily = metric_form("com.samsung.shealth.vitality_score", "total_score")
+    ages = metric_form("com.samsung.health.advanced_glycation_endproduct", "score")
+    midnight = 1704067200000
+    assert len(DAILY) == 6
+    for manifest in DAILY:
+        assert list(
+            iter_measurements({"day_time": midnight, "value": 1}, metric_form(manifest, "value"))
+        ) == [(date(2024, 1, 1), 1)]
+    assert list(iter_measurements({"day_time": midnight, "total_score": 42}, daily)) == [
+        (date(2024, 1, 1), 42)
+    ]
+    for value in (None, "1704067200000", midnight + 1, 10**30):
+        assert list(iter_measurements({"day_time": value, "total_score": 42}, daily)) == []
+    assert list(iter_measurements({"day_time": midnight + 9 * 3600000, "score": 7}, ages)) == [
+        (date(2024, 1, 1), 7)
+    ]

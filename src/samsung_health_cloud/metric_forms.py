@@ -1,7 +1,9 @@
 """Measurement forms and pure projections from cached records."""
 
 import math
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from .stored_payloads import decode_payload
 
@@ -13,11 +15,21 @@ class MetricForm:
     source: str
     value_key: str
     selector: str | None = None
+    time_basis: str = "instant"
 
 
 STRESS = "com.samsung.shealth.stress"
 HRV = "com.samsung.health.hrv"
 EXERCISE = "com.samsung.health.exercise"
+DAILY = {
+    "com.samsung.shealth.activity.day_summary",
+    "com.samsung.shealth.calories_burned",
+    "com.samsung.shealth.step_daily_trend",
+    "com.samsung.shealth.tracker.floors_day_summary",
+    "com.samsung.shealth.tracker.pedometer_day_summary",
+    "com.samsung.shealth.vitality_score",
+}
+AGES = "com.samsung.health.advanced_glycation_endproduct"
 
 # These paths are supported by observed payload shapes, not inferred from names.
 FORMS = {
@@ -62,7 +74,14 @@ def metric_form(manifest_id: str, field: str) -> MetricForm | None:
     if (manifest_id, field) in FORMS:
         return FORMS[(manifest_id, field)]
     if "." not in field:
-        return MetricForm(field, "scalar", field, field)
+        basis = (
+            "utc_date"
+            if manifest_id == AGES
+            else "utc_midnight_date"
+            if manifest_id in DAILY
+            else "instant"
+        )
+        return MetricForm(field, "scalar", field, field, time_basis=basis)
     return None
 
 
@@ -76,8 +95,19 @@ def _instant(value):
 
 
 def iter_measurements(record: dict, form: MetricForm):
-    """Yield absolute measurement times and finite values in source order."""
+    """Yield measurement instants or UTC calendar dates and finite values."""
     if form.shape == "scalar":
+        if form.time_basis != "instant":
+            value = record.get(form.value_key)
+            day_time = record.get("day_time")
+            if (
+                _instant(day_time)
+                and _number(value)
+                and (form.time_basis == "utc_date" or day_time % 86_400_000 == 0)
+            ):
+                with suppress(OverflowError, OSError, ValueError):
+                    yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
+            return
         time = record.get("start_time")
         value = record.get(form.value_key)
         if _instant(time) and _number(value):

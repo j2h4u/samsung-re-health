@@ -1,10 +1,20 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .exceptions import UsageError
+
+
+def utc_date_bounds(since_ms, until_ms, timezone):
+    """Convert local calendar bounds to inclusive UTC date-label keys."""
+    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
+    first = datetime.fromtimestamp(since_ms / 1000, tz).date()
+    last = datetime.fromtimestamp(until_ms / 1000, tz).date()
+    start = int(datetime.combine(first, time.min, UTC).timestamp() * 1000)
+    end = int(datetime.combine(last + timedelta(days=1), time.min, UTC).timestamp() * 1000) - 1
+    return start, end
 
 
 def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
@@ -12,6 +22,7 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     first = datetime.fromtimestamp(since_ms / 1000, tz).date()
     last = datetime.fromtimestamp(until_ms / 1000, tz).date()
+    first_day = first
     if group_by == "week":
         first -= timedelta(days=first.weekday())
     elif group_by == "month":
@@ -37,9 +48,14 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
     indices = {start: index for index, start in enumerate(starts[:-1])}
     totals = [[0, Decimal(0), None, None] for _ in starts[:-1]]
     for instant, value in measurements:
-        if not since_ms <= instant <= until_ms:
-            continue
-        day = datetime.fromtimestamp(instant / 1000, tz).date()
+        if isinstance(instant, date):
+            if not first_day <= instant <= last:
+                continue
+            day = instant
+        else:
+            if not since_ms <= instant <= until_ms:
+                continue
+            day = datetime.fromtimestamp(instant / 1000, tz).date()
         if group_by == "week":
             day -= timedelta(days=day.weekday())
         elif group_by == "month":
