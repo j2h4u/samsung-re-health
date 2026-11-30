@@ -71,11 +71,42 @@ def test_values_versions_and_distinct_services():
         ("asymmetry", -1.01),
         ("effective_contact_time", -1),
         ("regularity", 3),
+        ("regularity", -0.01),
+        ("effective_flight_time", -1),
+        ("undulation", -1),
+        ("stiffness", -1),
     ):
         point = myotest.project_myotest(
             payload(service(series(kind, [{"duration": 0, "value": value}])))
         )[0]
         assert (point.normalized_value, point.value_unit) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "kind,value,expected,unit",
+    [
+        ("effective_flight_time", 123, 123, "ms"),
+        ("regularity", 0, 0, "1"),
+        ("regularity", 1, 1, "1"),
+        ("regularity", 0.2, 0.2, "1"),
+        ("undulation", 0.08, 8, "cm"),
+        ("stiffness", 15000, 15, "kNm"),
+    ],
+)
+def test_additional_v2_values(kind, value, expected, unit):
+    point = myotest.project_myotest(
+        payload(service(series(kind, [{"duration": 0, "value": value, "score": 4}])))
+    )[0]
+    assert (point.value, point.score, point.normalized_value, point.value_unit) == (
+        value,
+        4,
+        expected,
+        unit,
+    )
+    unsupported = myotest.project_myotest(
+        payload(service(series(kind, [{"duration": 0, "value": value}]), version=3))
+    )[0]
+    assert (unsupported.normalized_value, unsupported.value_unit) == (None, None)
 
 
 @pytest.mark.parametrize(

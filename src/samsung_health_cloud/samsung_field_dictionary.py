@@ -31,24 +31,56 @@ def myotest_field_path(data_type: str) -> str:
     return f"additional_internal.Myotest.{data_type}.chart_data.value"
 
 
-def _percent(value: int | float) -> int | float:
+def _times_100(value: int | float) -> int | float:
     return value * 100
+
+
+def _thousandth(value: int | float) -> int | float:
+    return value / 1000
 
 
 FIELD_DICTIONARY = {
     (EXERCISE, myotest_field_path("asymmetry")): FieldDefinition(
         "%",
         "Asymmetry",
-        "Left/right running asymmetry.",
-        (VersionConversion(2, -1, 1, _percent),),
-        "Samsung Health Android 7.1.4.003",
+        "Difference in impact between the left and right legs.",
+        (VersionConversion(2, -1, 1, _times_100),),
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
     ),
     (EXERCISE, myotest_field_path("effective_contact_time")): FieldDefinition(
         "ms",
         "Ground contact time",
-        "Effective ground contact time.",
+        "Time each foot spends in contact with the ground.",
         (VersionConversion(2, 0, None),),
-        "Samsung Health Android 7.1.4.003",
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
+    ),
+    (EXERCISE, myotest_field_path("effective_flight_time")): FieldDefinition(
+        "ms",
+        "Flight time",
+        "Time from toe-off to the other foot's touchdown.",
+        (VersionConversion(2, 0, None),),
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
+    ),
+    (EXERCISE, myotest_field_path("regularity")): FieldDefinition(
+        "1",
+        "Regularity",
+        "Consistency of running over time.",
+        (VersionConversion(2, 0, 1),),
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
+    ),
+    (EXERCISE, myotest_field_path("undulation")): FieldDefinition(
+        "cm",
+        "Vertical oscillation",
+        "Vertical movement of the center of mass.",
+        (VersionConversion(2, 0, None, _times_100),),
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
+    ),
+    (EXERCISE, myotest_field_path("stiffness")): FieldDefinition(
+        "kNm",
+        "Stiffness",
+        "Elastic energy storage and return in the lower limbs.",
+        (VersionConversion(2, 0, None, _thousandth),),
+        "Samsung Health Android 7.1.4.003; Myotest Core Features",
     ),
 }
 
