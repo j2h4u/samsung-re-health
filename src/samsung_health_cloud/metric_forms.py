@@ -28,6 +28,8 @@ class MetricForm:
 STRESS = "com.samsung.shealth.stress"
 HRV = "com.samsung.health.hrv"
 EXERCISE = "com.samsung.health.exercise"
+CARDIO_DAILY = "com.samsung.shealth.training_load.daily"
+SCALAR_TIME_FIELDS = {CARDIO_DAILY: "time"}
 DAILY = {
     "com.samsung.shealth.activity.day_summary",
     "com.samsung.shealth.calories_burned",
@@ -164,7 +166,14 @@ def metric_form(manifest_id: str, field: str) -> MetricForm | None:
             if manifest_id in DAILY
             else "instant"
         )
-        return MetricForm(field, "scalar", field, field, time_basis=basis)
+        return MetricForm(
+            field,
+            "scalar",
+            field,
+            field,
+            time_basis=basis,
+            time_field=SCALAR_TIME_FIELDS.get(manifest_id),
+        )
     return None
 
 
@@ -217,7 +226,7 @@ def iter_measurements(record: dict, form: MetricForm, *, include_unrated=False):
                 with suppress(OverflowError, OSError, ValueError):
                     yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
             return
-        time = record.get("start_time")
+        time = record.get(form.time_field or "start_time")
         if _instant(time):
             yield time, value
         return

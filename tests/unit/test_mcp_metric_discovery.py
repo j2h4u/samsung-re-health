@@ -319,6 +319,75 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     assert {field: record[field] for field in values} == expected
 
 
+def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.training_load.daily"
+    table = "com_samsung_shealth_training_load_daily_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "long"}
+                            for field in ("time", "recovery_time", "accumulated_training_load")
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    t = 1704067200000 + 12 * 3600000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "time": t,
+                    "create_time": t + 86400000,
+                    "recovery_time": 90,
+                    "accumulated_training_load": 25,
+                }
+            }
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2024-01-01", "until": "2024-01-01"}
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    found = call("inventory", {"query": "Daily Cardio Load"})["matches"]
+    assert {match["field"] for match in found} == {"accumulated_training_load", "recovery_time"}
+    detail = call("inventory", {"manifest_id": manifest, "field": "recovery_time"})
+    assert detail["unit"] == "min" and detail["measurement_form"]["time_field"] == "time"
+    result = call(
+        "analyze", {"health_type": manifest, "field": "recovery_time", "group_by": "day", **window}
+    )
+    assert result["buckets"][0]["mean"] == 90
+    sql = call(
+        "query",
+        {
+            "sql": f"SELECT time_ms, recovery_time / 60.0 AS hours FROM {table}",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert sql["rows"] == [[t, 1.5]]
+    records = call("read_records", {"manifest_id": manifest, "field": "recovery_time", **window})[
+        "records"
+    ]
+    assert records == [{"time": t, "recovery_time": 90}]
+
+
 def test_multiple_numeric_fields_and_pagination(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError, UsageError
-from .metric_forms import DESCRIBED_FORMS, EXERCISE, FORMS, metric_form
+from .metric_forms import CARDIO_DAILY, DESCRIBED_FORMS, EXERCISE, FORMS, metric_form
 from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
@@ -19,6 +19,7 @@ from .serialization import is_visible_record_field
 
 GROUPS = {
     "Activity": [
+        CARDIO_DAILY,
         "com.samsung.health.exercise",
         "com.samsung.health.floors_climbed",
         "com.samsung.health.step_count",
@@ -284,6 +285,12 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                 texts.append("Energy Score")
             if component:
                 texts.append(f"Energy Score component: {component}")
+            if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
+                texts.append(
+                    "Daily Cardio Load"
+                    if path == "accumulated_training_load"
+                    else "Daily Cardio Load recovery time"
+                )
             normalized = [normalize(t) for t in texts]
             if any(needle in t for t in normalized):
                 semantic = SEMANTICS.get((name, path), {})
@@ -509,7 +516,7 @@ def field_detail(
             "time_basis": form.time_basis,
         }
         result["measurement_form"]["time_field"] = (
-            "start_time" if form.time_basis == "instant" else "day_time"
+            (form.time_field or "start_time") if form.time_basis == "instant" else "day_time"
         )
     if nested_form or selectable:
         result["grouped_analysis_supported"] = bool(

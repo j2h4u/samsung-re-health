@@ -21,6 +21,7 @@ from .metric_forms import (
     EXERCISE,
     FORMS,
     RECOVERY_HEART_RATE,
+    SCALAR_TIME_FIELDS,
     _instant,
     _number,
     measurement_payload,
@@ -335,6 +336,7 @@ def sql_datasets(
                 SqlColumn(
                     "day" if axis == "day" else "time_ms",
                     "TEXT" if axis == "day" else "INTEGER",
+                    source_path=SCALAR_TIME_FIELDS.get(mid) if axis == "instant" else None,
                     unit=None if axis == "day" else "ms_since_epoch",
                 ),
             ) + tuple(sorted(fields, key=lambda col: col.name))
@@ -388,7 +390,11 @@ def _opaque(mid: str, document_id: str) -> str:
 
 def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
     basis = dataset.time_axis
-    raw_time = record.get("start_time" if basis == "instant" else "day_time")
+    raw_time = record.get(
+        SCALAR_TIME_FIELDS.get(dataset.manifest_id, "start_time")
+        if basis == "instant"
+        else "day_time"
+    )
     if not _instant(raw_time) or (basis == "utc_midnight_date" and raw_time % 86_400_000):
         return None
     if basis == "instant" and not since_ms <= raw_time <= until_ms:

@@ -9,6 +9,7 @@ import math
 import zlib
 from typing import Any
 
+from .metric_forms import SCALAR_TIME_FIELDS
 from .semantics import SCALAR_ZERO_AS_MISSING
 
 __all__ = ["envelope", "error_envelope", "format_output", "redact_raw_records", "redact_secrets"]
@@ -188,9 +189,12 @@ def project_numeric_fields(
     record: dict[str, Any], fields: list[str], *, manifest_id: str
 ) -> dict[str, Any]:
     """Project approved measurements and their timestamps."""
+    clocks = ("start_time", "end_time", "day_time", "sleep_date", "record_time", "timestamp")
+    if clock := SCALAR_TIME_FIELDS.get(manifest_id):
+        clocks += (clock,)
     projected = {
         key: record[key]
-        for key in ("start_time", "end_time", "day_time", "sleep_date", "record_time", "timestamp")
+        for key in clocks
         if key in record
         and (
             type(record[key]) is int or (type(record[key]) is float and math.isfinite(record[key]))

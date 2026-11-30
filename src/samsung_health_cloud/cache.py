@@ -11,6 +11,7 @@ from typing import Literal
 
 from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock, lock_is_held
+from .metric_forms import SCALAR_TIME_FIELDS
 from .models import ManifestInfo
 
 
@@ -244,18 +245,21 @@ class HealthCache:
         self, db: sqlite3.Connection, manifest_id: str, envelopes: Iterable[dict]
     ) -> int:
         rows = []
+        time_field = SCALAR_TIME_FIELDS.get(manifest_id)
         for envelope in envelopes:
             data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
             data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            start_time = (
+                data.get(time_field)
+                if time_field
+                else data.get("start_time", data.get("day_time", data.get("create_time")))
+            )
             rows.append(
                 (
                     manifest_id,
                     self._document_id(envelope, data_json),
-                    data.get("start_time", data.get("day_time", data.get("create_time"))),
-                    data.get(
-                        "end_time",
-                        data.get("start_time", data.get("day_time", data.get("create_time"))),
-                    ),
+                    start_time,
+                    data.get("end_time", start_time),
                     data.get("create_time"),
                     data.get("update_time", data.get("create_time")),
                     json.dumps(
