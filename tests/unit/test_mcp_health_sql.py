@@ -82,6 +82,70 @@ def test_stress_score_categories_follow_samsung_display_ranges(tmp_path):
     ]
 
 
+def test_antioxidant_categories_use_published_bounds_and_keep_source_level(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.health.antioxidant"
+    table = "com_samsung_health_antioxidant_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "int"} for field in ("antioxidant", "level")
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    t = 1704067200000
+    scores = (49, 50, 74, 75, 100, 101)
+    cache.upsert_documents(
+        manifest,
+        [
+            {"data": {"datauuid": str(i), "start_time": t + i, "antioxidant": score}}
+            for i, score in enumerate(scores)
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2024-01-01", "until": "2024-01-01"}
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    detail = call("inventory", {"manifest_id": manifest, "field": "antioxidant"})
+    scale = detail["category_scales"]["records"]
+    assert scale["source_kind"] == "derived_from_score"
+    assert [x["maximum_inclusive"] for x in scale["ordered_categories"]] == [False, False, True]
+    summary = call(
+        "analyze", {"health_type": manifest, "field": "antioxidant", "group_by": "day", **window}
+    )
+    distribution = summary["buckets"][0]["category_distributions"]["records"]
+    assert distribution["unknown_count"] == 1
+    assert [x["count"] for x in distribution["categories"]] == [1, 2, 2]
+    data = call(
+        "query",
+        {
+            "sql": f"SELECT antioxidant, level, antioxidant_category FROM {table} ORDER BY time_ms",
+            "tables": [table],
+            **window,
+        },
+    )
+    labels = ("Very low", "Low", "Low", "Adequate", "Adequate", None)
+    assert data["rows"] == [
+        [score, None, label] for score, label in zip(scores, labels, strict=True)
+    ]
+
+
 def test_inventory_serializes_enum_keys_and_redacts_nested_secrets(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

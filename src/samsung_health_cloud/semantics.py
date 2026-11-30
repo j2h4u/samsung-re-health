@@ -112,6 +112,7 @@ ENERGY_SCORE = "com.samsung.shealth.vitality_score"
 SLEEP_COMBINED = "com.samsung.shealth.sleep_combined"
 BLOOD_PRESSURE = "com.samsung.health.blood_pressure"
 SKIN_TEMPERATURE = "com.samsung.health.skin_temperature"
+NUTRITION = "com.samsung.health.nutrition"
 SCALAR_ZERO_AS_MISSING = frozenset({(BLOOD_PRESSURE, "mean")})
 ENERGY_SCORE_COMPONENTS = {
     "sleep_score": "Sleep",
@@ -121,6 +122,37 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    **{
+        (NUTRITION, field): _registry(meaning, unit=unit)
+        for field, meaning, unit in (
+            ("carbohydrate", "Carbohydrate intake", "g"),
+            ("protein", "Protein intake", "g"),
+            ("dietary_fiber", "Dietary fiber intake", "g"),
+            ("sugar", "Sugar intake", "g"),
+            ("added_sugar", "Added sugar intake", "g"),
+            ("saturated_fat", "Saturated fat intake", "g"),
+            ("trans_fat", "Trans fat intake", "g"),
+            ("monosaturated_fat", "Monounsaturated fat intake", "g"),
+            ("polysaturated_fat", "Polyunsaturated fat intake", "g"),
+            ("cholesterol", "Cholesterol intake", "mg"),
+            ("sodium", "Sodium intake", "mg"),
+            ("potassium", "Potassium intake", "mg"),
+            ("calcium", "Calcium as a share of recommended daily intake", "percent"),
+            ("iron", "Iron as a share of recommended daily intake", "percent"),
+            ("vitamin_a", "Vitamin A as a share of recommended daily intake", "percent"),
+            ("vitamin_c", "Vitamin C as a share of recommended daily intake", "percent"),
+            ("vitamin_d", "Vitamin D as a share of recommended daily intake", "percent"),
+        )
+    },
+    ("com.samsung.shealth.breathing", "cycle"): _registry(
+        "Number of cycles in the breathing exercise", unit="count"
+    ),
+    ("com.samsung.shealth.stress", "min"): _registry(
+        "Samsung's minimum stress score for the session", unit="score"
+    ),
+    ("com.samsung.shealth.stress", "max"): _registry(
+        "Samsung's maximum stress score for the session", unit="score"
+    ),
     (BLOOD_PRESSURE, "systolic"): _registry("Systolic blood pressure", unit="mmHg"),
     (BLOOD_PRESSURE, "diastolic"): _registry("Diastolic blood pressure", unit="mmHg"),
     (BLOOD_PRESSURE, "mean"): _registry(

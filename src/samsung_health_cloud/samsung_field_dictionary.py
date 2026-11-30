@@ -60,13 +60,17 @@ class ScoreCategoryScale:
     labels: dict[int, str]
     colors: dict[int, str]
     evidence: str
+    upper_inclusive: bool = True
+
+    def _includes_upper(self, upper: int) -> bool:
+        return self.upper_inclusive or upper == next(reversed(self.labels))
 
     def decode(self, score) -> Category:
         if score is None:
             return Category(None, "missing")
         if _number(score) and score >= 0:
             for upper, label in self.labels.items():
-                if score <= upper:
+                if score < upper or (score == upper and self._includes_upper(upper)):
                     return Category(label, "rated")
         return Category(None, "unknown")
 
@@ -77,11 +81,11 @@ class ScoreCategoryScale:
             entries.append(
                 {
                     "label": label,
-                    "color": self.colors[upper],
+                    **({"color": self.colors[upper]} if upper in self.colors else {}),
                     "minimum": lower,
-                    "minimum_inclusive": not entries,
+                    "minimum_inclusive": not entries or not self.upper_inclusive,
                     "maximum": upper,
-                    "maximum_inclusive": True,
+                    "maximum_inclusive": self._includes_upper(upper),
                 }
             )
             lower = upper
@@ -106,6 +110,14 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    ("com.samsung.health.antioxidant", "antioxidant"): ScoreCategoryScale(
+        "samsung_antioxidant_index",
+        1,
+        {50: "Very low", 75: "Low", 100: "Adequate"},
+        {},
+        "https://www.samsung.com/uk/apps/samsung-health/",
+        upper_inclusive=False,
+    ),
     (STRESS, "binning_data.score"): ScoreCategoryScale(
         "samsung_stress_display",
         1,

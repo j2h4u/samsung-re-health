@@ -29,7 +29,7 @@ from .metric_forms import (
 from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
-from .samsung_field_dictionary import CATEGORY_SCALES
+from .samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
 from .semantics import ENERGY_SCORE, SCALAR_ZERO_AS_MISSING, SEMANTICS, SLEEP_COMBINED
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
@@ -302,8 +302,10 @@ def sql_datasets(
             if mid == _SLEEP_STAGE and field == "stage":
                 continue
             scale = CATEGORY_SCALES.get((mid, field))
-            categorical = scale is not None or "enum" in SEMANTICS.get((mid, field), {})
-            if (kind not in _NUMERIC and not categorical) or (
+            categorical = isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get(
+                (mid, field), {}
+            )
+            if (kind not in _NUMERIC and not categorical and scale is None) or (
                 field_selection_policy(mid, field, schemas) == "invalid"
                 and (mid, field) not in _SQL_ONLY_FIELDS
                 and scale is None

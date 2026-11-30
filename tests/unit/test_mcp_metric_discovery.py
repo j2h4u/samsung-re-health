@@ -247,6 +247,14 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
         ("blood_pressure", {"systolic": 110, "diastolic": 70, "mean": 0}, {"mean"}, ("mmHg",) * 3),
         ("exercise", {"sweat_loss": 100}, set(), ("mL",)),
         (
+            "nutrition",
+            {"protein": 12.5, "sodium": 180, "vitamin_c": 0},
+            set(),
+            ("g", "mg", "percent"),
+        ),
+        ("com.samsung.shealth.breathing", {"cycle": 6}, set(), ("count",)),
+        ("com.samsung.shealth.stress", {"min": 0, "max": 48}, set(), ("score", "score")),
+        (
             "oxygen_saturation",
             {"min": 91, "max": 99, "low_duration": 0},
             set(),
@@ -263,7 +271,7 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
 def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, values, missing, units):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
-    mid = "com.samsung.health." + stream
+    mid = stream if stream.startswith("com.samsung.") else "com.samsung.health." + stream
     table = mid.replace(".", "_") + "_scalars"
     with cache._connect() as db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (mid,))
