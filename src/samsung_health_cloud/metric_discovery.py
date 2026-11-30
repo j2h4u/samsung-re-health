@@ -14,7 +14,7 @@ from .samsung_field_dictionary import (
     myotest_field_path,
     myotest_value_fields,
 )
-from .semantics import SEMANTICS
+from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SEMANTICS
 from .serialization import is_visible_record_field
 
 GROUPS = {
@@ -239,7 +239,7 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
             "Food intake": ("com.samsung.health.nutrition", "calorie"),
             "Rest": ("com.samsung.health.sleep_stage", "stage"),
             "Healthcare": ("com.samsung.health.weight", "body_fat"),
-            "Score": ("com.samsung.shealth.vitality_score", "total_score"),
+            "Score": (ENERGY_SCORE, "total_score"),
         }
         examples = []
         candidate = candidates.get(group)
@@ -279,8 +279,11 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
             descriptions = item.get("descriptions", [])
             titles = item.get("titles", [])
             texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
-            if name == "com.samsung.shealth.vitality_score" and path == "total_score":
+            component = ENERGY_SCORE_COMPONENTS.get(path) if name == ENERGY_SCORE else None
+            if name == ENERGY_SCORE and path == "total_score":
                 texts.append("Energy Score")
+            if component:
+                texts.append(f"Energy Score component: {component}")
             normalized = [normalize(t) for t in texts]
             if any(needle in t for t in normalized):
                 semantic = SEMANTICS.get((name, path), {})
@@ -300,6 +303,7 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                                 "unit",
                                 None,
                             ),
+                            **({"display_name": f"Energy Score: {component}"} if component else {}),
                         },
                     )
                 )
@@ -480,7 +484,7 @@ def field_detail(
         },
         "field_selection": selectable and active and allow_records,
         "display_name": "Energy Score"
-        if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score"
+        if manifest_id == ENERGY_SCORE and field == "total_score"
         else None,
     }
     projections = [
@@ -561,9 +565,12 @@ def field_detail(
             "source": BODY_FAT_SOURCE,
             "note": "This defines the percentage; Samsung's sensor estimation algorithm is not documented here.",
         }
-    if manifest_id == "com.samsung.shealth.vitality_score" and field == "total_score":
+    if manifest_id == ENERGY_SCORE and field in ENERGY_SCORE_COMPONENTS:
+        result["display_name"] = f"Energy Score: {ENERGY_SCORE_COMPONENTS[field]}"
+    if manifest_id == ENERGY_SCORE and field == "total_score":
         result["energy_score"] = {
             "components": ["sleep", "activity", "heart rate"],
+            "component_fields": dict(ENERGY_SCORE_COMPONENTS),
             "formula": "Samsung does not document the full formula",
             "source": ENERGY_SOURCE,
         }

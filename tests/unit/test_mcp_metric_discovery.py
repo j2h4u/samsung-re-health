@@ -96,6 +96,95 @@ def test_discovery_and_selected_records(tmp_path):
     assert call("inventory", {})["discovery"]["registry"] == "unavailable"
 
 
+def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (SCORE,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    labels = {
+        "sleep_score": "Sleep",
+        "activity_score": "Activity",
+        "shr_score": "Sleeping heart rate",
+        "shrv_score": "Sleeping heart rate variability",
+    }
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    SCORE: {
+                        "fields": [
+                            {"path": [name], "type": "float"} for name in ("total_score", *labels)
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    cache.upsert_documents(
+        SCORE,
+        [
+            {
+                "data": {
+                    "datauuid": "a",
+                    "day_time": 1704067200000,
+                    "total_score": 70,
+                    "sleep_score": 75,
+                    "activity_score": 65,
+                    "shr_score": 90,
+                    "shrv_score": 85,
+                }
+            },
+            {
+                "data": {
+                    "datauuid": "b",
+                    "day_time": 1704153600000,
+                    "total_score": 73,
+                    "sleep_score": 79,
+                    "activity_score": 72,
+                    "shr_score": 91,
+                }
+            },
+        ],
+    )
+    server = create_mcp_server(
+        HealthConfig(cache_path=path, timezone="America/Los_Angeles"), allow_records=True
+    )
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    total = call("inventory", {"manifest_id": SCORE, "field": "total_score"})
+    assert total["energy_score"]["component_fields"] == labels
+    found = call("inventory", {"query": "Energy Score"})["matches"]
+    assert {match["field"] for match in found} == {"total_score", *labels}
+    assert found[0]["field"] == "total_score"
+    window = {"since": "2024-01-01", "until": "2024-01-02"}
+    table = "com_samsung_shealth_vitality_score_scalars"
+    for field, label in labels.items():
+        detail = call("inventory", {"manifest_id": SCORE, "field": field})
+        assert detail["display_name"] == f"Energy Score: {label}"
+        assert detail["unit"] == "score" and detail["grouped_analysis_supported"]
+        result = call(
+            "analyze", {"health_type": SCORE, "field": field, "group_by": "week", **window}
+        )
+        sql = call(
+            "query",
+            {
+                "sql": f"SELECT COUNT({field}), AVG({field}) FROM {table}",
+                "tables": [table],
+                **window,
+            },
+        )
+        bucket = result["buckets"][0]
+        assert sql["rows"] == [[bucket["count"], bucket["mean"]]]
+        assert bucket["count"] == (1 if field == "shrv_score" else 2)
+
+
 def test_multiple_numeric_fields_and_pagination(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

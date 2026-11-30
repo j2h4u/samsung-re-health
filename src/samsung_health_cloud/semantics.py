@@ -108,8 +108,21 @@ APK_SLEEP_ITEM = "com.samsung.android.app.shealth.sleep.data.SleepItem"
 APK_SCORE_FACTORS = "com.samsung.android.app.shealth.sleep.data.ScoreFactors"
 APK_SCORE_MAPPING = f"{APK_SLEEP_ITEM}#L145-L179 + {APK_SCORE_FACTORS}#L179-L193"
 
+ENERGY_SCORE = "com.samsung.shealth.vitality_score"
+ENERGY_SCORE_COMPONENTS = {
+    "sleep_score": "Sleep",
+    "activity_score": "Activity",
+    "shr_score": "Sleeping heart rate",
+    "shrv_score": "Sleeping heart rate variability",
+}
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    **{
+        (ENERGY_SCORE, field): _registry(
+            f"{label} component score in Samsung Energy Score", unit="score"
+        )
+        for field, label in ENERGY_SCORE_COMPONENTS.items()
+    },
     ("com.samsung.health.caffeine_intake", "amount"): _registry(
         "Amount of caffeine consumed", unit="mg"
     ),
