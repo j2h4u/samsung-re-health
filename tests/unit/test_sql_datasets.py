@@ -8,9 +8,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from samsung_health_cloud.cache import HealthCache
+from samsung_health_cloud.config import HealthConfig
 from samsung_health_cloud.exceptions import SamsungHealthCloudError
+from samsung_health_cloud.health_sql import query
 from samsung_health_cloud.metric_forms import EXERCISE, STRESS
+from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
 from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
+from samsung_health_cloud.sql_execution import SqlTable, execute_sql
 
 
 def packed(value):
@@ -166,6 +170,187 @@ def test_unreadable_and_budget(tmp_path, monkeypatch):
         ) as rows,
     ):
         list(rows[dataset.name])
+
+
+def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
+    cache, path, _ = setup_cache(tmp_path)
+    t = 1704067200000
+    payload = packed(
+        {
+            "data": [
+                {
+                    "service_name": "Myotest",
+                    "version": 2,
+                    "advanced_metrics": [
+                        {
+                            "data_type": "asymmetry",
+                            "chart_data": [
+                                {"duration": 1, "value": -0.125},
+                                {"duration": 2, "value": 2},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    docs = [{"data": {"datauuid": f"empty-{i}", "start_time": t}} for i in range(10)]
+    docs += [
+        {"data": {"datauuid": "null", "start_time": t, "additional_internal": None}},
+        {"data": {"datauuid": "valid", "start_time": t, "additional_internal": payload}},
+        {"data": {"datauuid": "bad", "start_time": t, "additional_internal": 1}},
+        {"data": {"datauuid": "outside", "start_time": t + 1, "additional_internal": "bad"}},
+        {"data": {"datauuid": "broken", "start_time": t, "additional_internal": "bad"}},
+    ]
+    cache.upsert_documents(EXERCISE, docs)
+    with cache._connect() as db:
+        db.execute("UPDATE documents SET envelope_json = '{' WHERE document_id = 'broken'")
+    monkeypatch.setattr("samsung_health_cloud.sql_datasets.MAX_DOCUMENTS", 3)
+    dataset = sql_datasets(cache, path)["running_dynamics_points"]
+    errors = {}
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=t,
+        until_ms=t,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable=errors,
+    ) as rows:
+        result = list(rows[dataset.name])
+    assert [row[-2:] for row in result] == [(-12.5, "%"), (None, None)]
+    assert errors == {"running_dynamics_points": 2}
+    monkeypatch.setattr("samsung_health_cloud.sql_datasets.MAX_DOCUMENTS", 2)
+    with (
+        pytest.raises(SamsungHealthCloudError, match="budget"),
+        dataset_rows(
+            cache,
+            (dataset,),
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ) as rows,
+    ):
+        list(rows[dataset.name])
+
+
+def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
+    from samsung_health_cloud import myotest_source
+
+    cache, path, _ = setup_cache(tmp_path)
+    t = 1704067200000
+    payload = packed(
+        {
+            "data": [
+                {
+                    "service_name": "Myotest",
+                    "version": 2,
+                    "advanced_metrics": [
+                        {"data_type": "asymmetry", "chart_data": [{"duration": 1, "value": -0.125}]}
+                    ],
+                }
+            ]
+        }
+    )
+    cache.upsert_documents(
+        EXERCISE,
+        [
+            {
+                "data": {
+                    "datauuid": "a",
+                    "start_time": t,
+                    "additional_internal": payload,
+                }
+            }
+        ],
+    )
+    dataset = sql_datasets(cache, path)["running_dynamics_points"]
+    original = myotest_source.project_myotest
+    calls = []
+
+    def project(source):
+        calls.append(source)
+        return original(source)
+
+    monkeypatch.setattr(myotest_source, "project_myotest", project)
+    deadline = time.monotonic() + 5
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=t,
+        until_ms=t,
+        timezone=ZoneInfo("UTC"),
+        deadline=deadline,
+        unreadable={},
+    ) as rows:
+        result = execute_sql(
+            "SELECT a.data_type, a.normalized_value, b.value_unit FROM running_dynamics_points a "
+            "JOIN running_dynamics_points b ON a.record_id = b.record_id",
+            {
+                dataset.name: SqlTable(
+                    tuple((c.name, c.sql_type) for c in dataset.columns), rows[dataset.name]
+                )
+            },
+            deadline=deadline,
+        )
+    assert result["rows"] == [["asymmetry", -12.5, "%"]]
+    assert calls == [payload]
+
+
+def test_myotest_sql_groups_new_dictionary_metric_without_schema_change(tmp_path, monkeypatch):
+    cache, path, _ = setup_cache(tmp_path)
+    t = 1704067200000
+    series = [
+        {"data_type": name, "chart_data": [{"duration": 1, "value": value}]}
+        for name, value in (("asymmetry", -0.125), ("effective_contact_time", 223), ("third", 50))
+    ]
+    series.append({"data_type": "wrong_shape", "chart_data": "invalid content"})
+    cache.upsert_documents(
+        EXERCISE,
+        [
+            {
+                "data": {
+                    "datauuid": "workout",
+                    "start_time": t,
+                    "additional_internal": packed(
+                        {
+                            "data": [
+                                {
+                                    "service_name": "Myotest",
+                                    "version": 2,
+                                    "advanced_metrics": series,
+                                }
+                            ]
+                        }
+                    ),
+                }
+            }
+        ],
+    )
+    config = HealthConfig(cache_path=path)
+    args = {
+        "sql": "SELECT data_type, value_unit, COUNT(*), AVG(normalized_value) "
+        "FROM running_dynamics_points GROUP BY data_type, value_unit ORDER BY data_type",
+        "tables": ["running_dynamics_points"],
+        "since": "2024-01-01",
+        "until": "2024-01-01",
+    }
+    before = query(config, **args)
+    assert before["rows"] == [
+        ["asymmetry", "%", 1, -12.5],
+        ["effective_contact_time", "ms", 1, 223],
+    ]
+    contact = FIELD_DICTIONARY[(EXERCISE, myotest_field_path("effective_contact_time"))]
+    monkeypatch.setitem(FIELD_DICTIONARY, (EXERCISE, myotest_field_path("third")), contact)
+    monkeypatch.setitem(
+        FIELD_DICTIONARY, (EXERCISE, "additional_internal.Myotest.wrong_shape.score"), contact
+    )
+    after = query(config, **args)
+    assert after["columns"] == before["columns"]
+    assert after["rows"] == [*before["rows"], ["third", "ms", 1, 50]]
+    assert not before.get("unreadable_records") and not after.get("unreadable_records")
 
 
 def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):

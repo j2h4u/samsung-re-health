@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError, UsageError
-from .metric_forms import DESCRIBED_FORMS, FORMS, metric_form
+from .metric_forms import DESCRIBED_FORMS, EXERCISE, FORMS, metric_form
+from .samsung_field_dictionary import myotest_field, myotest_field_path, myotest_value_fields
 from .semantics import SEMANTICS
 from .serialization import is_visible_record_field
 
@@ -266,6 +267,8 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
     for name, schema in schemas.items():
         for item in schema.get("fields", []):
             path = ".".join(item.get("path", []))
+            if myotest_field(name, path):
+                continue
             descriptions = item.get("descriptions", [])
             titles = item.get("titles", [])
             texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
@@ -315,6 +318,30 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                     },
                 )
             )
+    for data_type, definition in myotest_value_fields().items():
+        path = myotest_field_path(data_type)
+        texts = [EXERCISE, path, definition.title, definition.description]
+        for item in schemas.get(EXERCISE, {}).get("fields", []):
+            if ".".join(item.get("path", [])) == path:
+                texts.extend(
+                    d.get("text", "") for d in item.get("descriptions", []) + item.get("titles", [])
+                )
+        normalized = [normalize(text) for text in texts]
+        if any(needle in text for text in normalized):
+            matches.append(
+                (
+                    0 if needle in normalized else 1,
+                    EXERCISE,
+                    path,
+                    {
+                        "manifest_id": EXERCISE,
+                        "field": path,
+                        "display_name": definition.title,
+                        "description": definition.description,
+                        "unit": definition.unit,
+                    },
+                )
+            )
     matches.sort(key=lambda row: row[:3])
     return {
         "query": query,
@@ -334,8 +361,20 @@ def form_metadata(form) -> dict:
     }
 
 
+def myotest_form(field: str, definition) -> dict:
+    return {
+        "field": field,
+        "shape": "points",
+        "source": "additional_internal",
+        "time_basis": "relative",
+        "time_field": "duration",
+        "grouping_time_basis": "workout start in the configured timezone",
+        "unit": definition.unit,
+    }
+
+
 def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
-    return [
+    forms = [
         {
             "field": path,
             "shape": form.shape,
@@ -348,6 +387,17 @@ def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
         for (name, path), form in sorted({**DESCRIBED_FORMS, **FORMS}.items())
         if name == manifest_id
     ]
+    if manifest_id == EXERCISE:
+        forms.extend(
+            {
+                **myotest_form(myotest_field_path(data_type), definition),
+                "display_name": definition.title,
+                "source_versions": list(definition.source_versions),
+                "grouped_analysis_supported": allow_records,
+            }
+            for data_type, definition in sorted(myotest_value_fields().items())
+        )
+    return forms
 
 
 def field_detail(
@@ -368,8 +418,9 @@ def field_detail(
     nested_form = (
         form if (manifest_id, field) in FORMS else DESCRIBED_FORMS.get((manifest_id, field))
     )
+    definition = myotest_field(manifest_id, field)
     if match is None:
-        if not selectable and nested_form is None:
+        if not selectable and nested_form is None and definition is None:
             raise UsageError("field not found in registry")
         match = {"path": [field]}
     pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
@@ -457,6 +508,26 @@ def field_detail(
         result["unit"] = result["unit"] or semantic.get("unit")
     if nested_form:
         result["unit"] = result["unit"] or nested_form.unit
+    if definition:
+        data_type = next(
+            data_type
+            for data_type in myotest_value_fields()
+            if myotest_field_path(data_type) == field
+        )
+        result["display_name"] = definition.title
+        result["description"] = [{"text": definition.description}]
+        result["unit"] = definition.unit
+        result["source_versions"] = list(definition.source_versions)
+        result["measurement_form"] = myotest_form(field, definition)
+        result["grouped_analysis_supported"] = bool(active and allow_records)
+        if allow_records and active:
+            result["sql"] = {
+                "table": "running_dynamics_points",
+                "column": "normalized_value",
+                "filter": {"column": "data_type", "value": data_type},
+                "raw_column": "value",
+                "unit_column": "value_unit",
+            }
     if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
         result["unit"] = result["unit"] or "count"
     if pilot:

@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 
 from .metric_forms import EXERCISE, UnreadableMeasurementPayload, _number
+from .myotest import project_myotest
 from .stored_payloads import decode_payload
 
 
@@ -46,6 +47,8 @@ RELATIVE_TABLES = {
                 "additional_internal.data[].advanced_metrics[].chart_data[].score",
                 None,
             ),
+            ("normalized_value", "REAL", None, None),
+            ("value_unit", "TEXT", None, None),
         ),
     ),
     (EXERCISE, "exercise_laps"): RelativeTable(
@@ -92,17 +95,6 @@ RELATIVE_TABLES = {
     ),
 }
 
-_DATA_TYPES = frozenset(
-    (
-        "asymmetry",
-        "effective_contact_time",
-        "effective_flight_time",
-        "regularity",
-        "undulation",
-        "stiffness",
-    )
-)
-
 
 def _list(value):
     if not isinstance(value, list):
@@ -114,6 +106,9 @@ def relative_rows(name, record):
     """Yield ordered rows without inventing absolute point timestamps."""
     table = next(table for (_, table_name), table in RELATIVE_TABLES.items() if table_name == name)
     source = record.get(table.source)
+    if name == "running_dynamics_points":
+        yield from project_myotest(source)
+        return
     if source is None:
         return
     try:
@@ -179,29 +174,3 @@ def relative_rows(name, record):
                     point["interval_group"],
                     point["interval_type"],
                 )
-        elif name == "running_dynamics_points" and service.get("service_name") == "Myotest":
-            for series_index, series in enumerate(_list(service.get("advanced_metrics"))):
-                if not isinstance(series, dict):
-                    raise UnreadableMeasurementPayload
-                data_type = series.get("data_type")
-                if not isinstance(data_type, str):
-                    raise UnreadableMeasurementPayload
-                if data_type not in _DATA_TYPES:
-                    continue
-                for index, point in enumerate(_list(series.get("chart_data"))):
-                    if (
-                        not isinstance(point, dict)
-                        or type(point.get("duration")) is not int
-                        or not _number(point.get("value"))
-                        or (point.get("score") is not None and not _number(point["score"]))
-                    ):
-                        raise UnreadableMeasurementPayload
-                    yield (
-                        service_index,
-                        series_index,
-                        data_type,
-                        index,
-                        point["duration"],
-                        point["value"],
-                        point.get("score"),
-                    )

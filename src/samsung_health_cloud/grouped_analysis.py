@@ -17,7 +17,7 @@ def utc_date_bounds(since_ms, until_ms, timezone):
     return start, end
 
 
-def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
+def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone, include_total=False):
     """Aggregate finite measurements into local calendar buckets."""
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     first = datetime.fromtimestamp(since_ms / 1000, tz).date()
@@ -46,7 +46,7 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
             current = current.replace(year=current.year + 1)
     starts.append(current)
     indices = {start: index for index, start in enumerate(starts[:-1])}
-    totals = [[0, Decimal(0), None, None] for _ in starts[:-1]]
+    totals = [[0, Decimal(0), None, None, 0] for _ in starts[:-1]]
     for instant, value in measurements:
         if isinstance(instant, date):
             if not first_day <= instant <= last:
@@ -63,10 +63,13 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
         elif group_by == "year":
             day = day.replace(month=1, day=1)
         index = indices[day]
+        bucket = totals[index]
+        bucket[4] += 1
+        if value is None:
+            continue
         number = Decimal(str(value))
         if not number.is_finite():
             continue
-        bucket = totals[index]
         bucket[0] += 1
         bucket[1] += number
         bucket[2] = number if bucket[2] is None else min(bucket[2], number)
@@ -79,6 +82,9 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone):
             "mean": float(total / count) if count else None,
             "min": float(low) if count else None,
             "max": float(high) if count else None,
+            **({"total_count": total_count} if include_total else {}),
         }
-        for start, end, (count, total, low, high) in zip(starts, starts[1:], totals, strict=False)
+        for start, end, (count, total, low, high, total_count) in zip(
+            starts, starts[1:], totals, strict=False
+        )
     ]

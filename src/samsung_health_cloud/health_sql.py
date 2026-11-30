@@ -7,6 +7,7 @@ from .cache import HealthCache
 from .config import HealthConfig
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
+from .projection_limits import DEADLINE_SECONDS
 from .sql_datasets import dataset_rows, sql_datasets
 from .sql_execution import SqlTable, execute_sql
 
@@ -35,7 +36,7 @@ def validate_request(sql: str, tables: list[str], since: str, until: str) -> Non
 
 
 def query(config: HealthConfig, *, sql: str, tables: list[str], since: str, until: str) -> dict:
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + DEADLINE_SECONDS
     validate_request(sql, tables, since, until)
     try:
         since_ms = parse_instant_ms(since, timezone=config.timezone)

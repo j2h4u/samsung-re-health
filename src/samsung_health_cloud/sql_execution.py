@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from .exceptions import UsageError
+from .projection_limits import MAX_ROWS as _MAX_ROWS
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,6 @@ _FUNCTIONS = frozenset(
         "upper",
     ]
 )
-_MAX_ROWS = 350_000
 _MAX_RESULT_BYTES = 16 * 1024
 _MAX_CELL_BYTES = 16 * 1024
 

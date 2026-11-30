@@ -26,11 +26,11 @@ from .metric_forms import (
     measurement_payload,
     metric_form,
 )
+from .myotest_source import iter_myotest_workouts
+from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
 from .semantics import SEMANTICS
 
-MAX_DOCUMENTS = 50_000
-MAX_BYTES = 128 * 1024 * 1024
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
 _SLEEP = "com.samsung.health.sleep"
@@ -601,13 +601,42 @@ def dataset_rows(
         db.execute("SELECT count(*) FROM manifests").fetchone()
         count = size = 0
 
-        def rows(dataset):
+        def check_document(length):
             nonlocal count, size
+            if time.monotonic() >= deadline:
+                raise SamsungHealthCloudError("SQL projection deadline exceeded")
+            count += 1
+            size += length
+            if count > MAX_DOCUMENTS or size > MAX_BYTES:
+                raise SamsungHealthCloudError("SQL projection input budget exceeded")
+
+        def rows(dataset):
             start, end = (
                 utc_date_bounds(since_ms, until_ms, timezone)
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
+            if dataset.name == "running_dynamics_points":
+
+                def on_unreadable():
+                    unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+                for document_id, start_time, points in iter_myotest_workouts(
+                    db,
+                    since_ms=start,
+                    until_ms=end,
+                    check_document=check_document,
+                    on_unreadable=on_unreadable,
+                ):
+                    record_id = _opaque(dataset.manifest_id, document_id)
+                    try:
+                        day = datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat()
+                    except (ValueError, OverflowError, OSError):
+                        on_unreadable()
+                        continue
+                    for point in points:
+                        yield (record_id, start_time, day, record_id, *point)
+                return
             if dataset.name in ("best_records", "sleep_coaching_sessions", "cycle_predictions"):
                 condition = (
                     "json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?"
@@ -637,13 +666,8 @@ def dataset_rows(
                     (dataset.manifest_id, start, end),
                 )
             for document_id, length in cursor:
-                if time.monotonic() >= deadline:
-                    raise SamsungHealthCloudError("SQL projection deadline exceeded")
+                check_document(length)
                 key = (dataset.manifest_id, document_id)
-                count += 1
-                size += length
-                if count > MAX_DOCUMENTS or size > MAX_BYTES:
-                    raise SamsungHealthCloudError("SQL projection input budget exceeded")
                 envelope = db.execute(
                     "SELECT envelope_json FROM documents WHERE manifest_id = ? AND document_id = ?",
                     key,

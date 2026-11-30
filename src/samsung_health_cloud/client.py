@@ -207,6 +207,32 @@ class SamsungHealthLocalClient:
             if start > end:
                 raise UsageError("since timestamp must not be after until timestamp")
             manifest = resolve_manifest(self._catalog_store.load(), health_type).manifest_id
+            from .metric_forms import EXERCISE
+            from .samsung_field_dictionary import myotest_field_path, myotest_value_fields
+
+            definitions = myotest_value_fields() if manifest == EXERCISE else {}
+            data_type = next((key for key in definitions if myotest_field_path(key) == field), None)
+            if data_type is not None:
+                from .myotest_analysis import analyze_myotest
+
+                result = analyze_myotest(
+                    self._cache,
+                    field=field,
+                    data_type=data_type,
+                    unit=definitions[data_type].unit,
+                    since_ms=start,
+                    until_ms=end,
+                    group_by=group_by,
+                    timezone=self.config.timezone,
+                )
+                return {
+                    "manifest_id": manifest,
+                    "group_by": group_by,
+                    "timezone": str(self.config.timezone),
+                    "since": since,
+                    "until": until,
+                    **result,
+                }
             form = metric_form(manifest, field)
             if form is None:
                 raise UsageError("unsupported measurement field")

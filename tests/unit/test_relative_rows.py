@@ -110,8 +110,8 @@ def test_exercise_points_keep_service_and_series_order():
         )
     }
     assert list(relative_rows("running_dynamics_points", record)) == [
-        (1, 1, "asymmetry", 0, 15, 1.5, 4),
-        (1, 1, "asymmetry", 1, 20, 2.5, None),
+        (1, 1, "asymmetry", 0, 15, 1.5, 4, None, None),
+        (1, 1, "asymmetry", 1, 20, 2.5, None, None, None),
     ]
     assert list(relative_rows("exercise_laps", record)) == [(2, 0, 7, 2, 1)]
 
