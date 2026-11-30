@@ -1,9 +1,79 @@
 """Confirmed Samsung field meanings and version-specific conversions."""
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from .metric_forms import EXERCISE
+
+
+class Category(NamedTuple):
+    label: str | None
+    status: str
+
+
+@dataclass(frozen=True)
+class CategoryScale:
+    name: str
+    revision: int
+    labels: dict[int, str]
+    evidence: str
+    source_version: int | None = None
+    colors: dict[int, str] | None = None
+    invalid_codes: tuple[int, ...] = ()
+
+    def decode(self, code, version=None) -> Category:
+        if code is None:
+            return Category(None, "missing")
+        if self.source_version is not None and (
+            type(version) is not int or version != self.source_version
+        ):
+            return Category(None, "unknown")
+        if type(code) not in (int, float):
+            return Category(None, "unknown")
+        if code in self.invalid_codes:
+            return Category(None, "invalid")
+        label = self.labels.get(code)
+        return Category(label, "rated" if label is not None else "unknown")
+
+    def describe(self) -> dict:
+        return {
+            "name": self.name,
+            "revision": self.revision,
+            "source_version": self.source_version,
+            "evidence": self.evidence,
+            "ordered_categories": [
+                {
+                    "code": code,
+                    "label": label,
+                    **({"color": self.colors[code]} if self.colors else {}),
+                }
+                for code, label in self.labels.items()
+            ],
+            "invalid_codes": list(self.invalid_codes),
+        }
+
+
+MYOTEST_SCORE = "additional_internal.Myotest.*.chart_data.score"
+MYOTEST_OVERALL = "additional_internal.Myotest.*.overall_score"
+_MYOTEST_SCALE = CategoryScale(
+    "myotest_running_technique",
+    1,
+    {0: "Improve", 1: "Good", 2: "Great"},
+    "Samsung Health Android 7.1.4.003",
+    source_version=2,
+    colors={0: "orange", 1: "green", 2: "blue"},
+    invalid_codes=(3,),
+)
+CATEGORY_SCALES = {
+    (EXERCISE, MYOTEST_SCORE): _MYOTEST_SCALE,
+    (EXERCISE, MYOTEST_OVERALL): _MYOTEST_SCALE,
+    ("com.samsung.shealth.activity_level", "activity_level"): CategoryScale(
+        "samsung_activity_intensity",
+        1,
+        {180002: "sedentary", 180003: "low active", 180004: "active", 180005: "very active"},
+        "Samsung Health Cloud metric registry",
+    ),
+}
 
 
 @dataclass(frozen=True)

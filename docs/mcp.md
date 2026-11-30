@@ -67,6 +67,10 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   SQL returns the window-wide unreadable workout count as `unreadable_records.running_dynamics_points`. It uses the workout-start window before metric filtering, so it is shared across metrics and may be nonzero when no rows for the selected type are returned. Unreadable workouts are excluded from both counts.
 
+  For the six Myotest fields, `analyze` reports `category_distributions.points` and `category_distributions.workouts` alongside the numeric measurement statistics. The workout rating comes from Samsung's `overall_score`. Each distribution gives the share among recognized ratings and separate counts for missing, unknown and invalid ratings. Use the `.overall_score` field to request only the workout distribution. `inventory` describes the scale, order, and colors. In SQL, `running_dynamics_points` exposes the source version, score, category and status. `running_dynamics_ratings` exposes one overall rating per workout and metric.
+
+  Use `activity_level` with the `com.samsung.shealth.activity_level` manifest for the calendar distribution of Samsung's activity intensity categories. The corresponding SQL columns are `activity_level`, `activity_level_category` and `activity_level_status` in `com_samsung_shealth_activity_level_scalars`.
+
   `best_records` uses the achievement date, while `sleep_coaching_sessions` uses UTC calendar date labels. `exercise_photos` exposes only timestamps, an opaque exercise link and image presence. `stress_calibration_bins` uses the saved date; the bin meanings are undocumented. Exercise location data includes altitude and accuracy with unspecified units. `mood_entries` exposes mood and AI-generated codes whose meanings are unknown.
 
   `cycle_predictions` filters on Samsung's predicted menstruation start day, a UTC calendar label; it can be empty if Samsung has not sent records. `com_samsung_shealth_exercise_route_scalars` uses `saved_at_ms` from the route's creation time, not the workout time, and includes numeric distance, duration, altitude gain and loss, and mean grade. Route coordinates are not exposed.

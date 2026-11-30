@@ -3,7 +3,7 @@
 import json
 
 from .metric_forms import EXERCISE, _instant
-from .myotest import project_myotest
+from .myotest import project_myotest_workout
 
 
 def iter_myotest_workouts(db, *, since_ms, until_ms, check_document, on_unreadable):
@@ -34,8 +34,8 @@ def iter_myotest_workouts(db, *, since_ms, until_ms, check_document, on_unreadab
             start_ms = record["start_time"]
             if not since_ms <= start_ms <= until_ms:
                 continue
-            points = project_myotest(record.get("additional_internal"))
+            points, summaries = project_myotest_workout(record.get("additional_internal"))
         except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
             on_unreadable()
             continue
-        yield document_id, start_ms, points
+        yield document_id, start_ms, points, summaries

@@ -14,7 +14,7 @@ EXERCISE = "com.samsung.health.exercise"
 FIELD = "additional_internal.Myotest.asymmetry.chart_data.value"
 
 
-def packed(version, values, scores=None):
+def packed(version, values, scores=None, overall=None):
     payload = {
         "data": [
             {
@@ -23,6 +23,7 @@ def packed(version, values, scores=None):
                 "advanced_metrics": [
                     {
                         "data_type": "asymmetry",
+                        "overall_score": overall,
                         "chart_data": [
                             {"duration": 100, "value": value, "score": score}
                             for value, score in zip(
@@ -50,8 +51,8 @@ def setup(tmp_path):
     with cache._connect() as db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (EXERCISE,))
     records = [
-        ("2024-12-30T23:55:00", packed(2, [-0.125, 0.125, 0], [0, 1, 3])),
-        ("2024-12-31T09:00:00", packed(3, [0.1])),
+        ("2024-12-30T23:55:00", packed(2, [-0.125, 0.125, 0], [0, 1, 3], overall=2)),
+        ("2024-12-31T09:00:00", packed(3, [0.1], [2], overall=1)),
         ("2024-12-31T10:00:00", "broken"),
         ("2025-01-01T00:00:00", packed(2, [0.2])),
     ]
@@ -132,6 +133,117 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
             (1, 1, 20),
             (0, 0, None),
         ]
+        first = data["buckets"][0]["category_distributions"]
+        assert first["points"] == {
+            "rated_count": 2,
+            "total_count": 3,
+            "missing_count": 0,
+            "unknown_count": 0,
+            "invalid_count": 1,
+            "categories": [
+                {"label": "Improve", "count": 1, "share": 0.5},
+                {"label": "Good", "count": 1, "share": 0.5},
+                {"label": "Great", "count": 0, "share": 0},
+            ],
+        }
+        assert first["workouts"]["categories"][2] == {"label": "Great", "count": 1, "share": 1}
+        assert first["workouts"]["total_count"] == 1
+        second = data["buckets"][1]["category_distributions"]
+        assert second["points"]["unknown_count"] == second["workouts"]["unknown_count"] == 1
+        assert second["points"]["categories"][2]["share"] is None
+        third = data["buckets"][2]["category_distributions"]
+        assert third["points"]["missing_count"] == third["workouts"]["missing_count"] == 1
+
+
+def test_sql_keeps_vendor_workout_ratings_separate(setup):
+    _, server = setup
+    result = invoke_tool(
+        server,
+        "query",
+        {
+            "sql": "SELECT source_version, overall_score, overall_category, overall_status "
+            "FROM running_dynamics_ratings ORDER BY session_start_ms",
+            "tables": ["running_dynamics_ratings"],
+            "since": "2024-12-30",
+            "until": "2025-01-02",
+        },
+    )
+    assert result["ok"], result
+    assert result["data"]["rows"] == [
+        [2, 2, "Great", "rated"],
+        [3, 1, None, "unknown"],
+        [2, None, None, "missing"],
+    ]
+    analysis = invoke_tool(
+        server,
+        "analyze",
+        {
+            "health_type": EXERCISE,
+            "field": "additional_internal.Myotest.asymmetry.overall_score",
+            "since": "2024-12-30",
+            "until": "2025-01-02",
+            "group_by": "week",
+        },
+    )
+    assert analysis["ok"], analysis
+    bucket = analysis["data"]["buckets"][0]
+    assert "mean" not in bucket
+    assert set(bucket["category_distributions"]) == {"workouts"}
+    assert bucket["category_distributions"]["workouts"]["rated_count"] == 1
+
+
+def test_activity_level_uses_the_same_category_contract_without_a_numeric_average(tmp_path):
+    manifest = "com.samsung.shealth.activity_level"
+    table = "com_samsung_shealth_activity_level_scalars"
+    path = tmp_path / "activity.sqlite3"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    instant = stamp("2024-12-30T10:00:00")
+    cache.upsert_documents(
+        manifest,
+        [
+            {"data": {"datauuid": str(i), "start_time": instant + i, "activity_level": code}}
+            for i, code in enumerate((180002, 180004, 0, None))
+        ],
+    )
+    server = create_mcp_server(
+        HealthConfig(cache_path=path, timezone="Europe/Paris"), allow_records=True
+    )
+    field = "activity_level"
+    window = {"since": "2024-12-30", "until": "2024-12-30"}
+    inventory = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})
+    assert inventory["ok"], inventory
+    analysis = invoke_tool(
+        server, "analyze", {"health_type": manifest, "field": field, "group_by": "day", **window}
+    )
+    assert analysis["ok"], analysis
+    data = analysis["data"]
+    assert data["category_scales"] == inventory["data"]["category_scales"]
+    bucket = data["buckets"][0]
+    assert "mean" not in bucket
+    distribution = bucket["category_distributions"]["records"]
+    assert distribution["total_count"] == 4
+    assert distribution["rated_count"] == 2
+    assert distribution["missing_count"] == distribution["unknown_count"] == 1
+    assert distribution["categories"][0] == {"label": "sedentary", "count": 1, "share": 0.5}
+    result = invoke_tool(
+        server,
+        "query",
+        {
+            "sql": f"SELECT activity_level, activity_level_category, activity_level_status "
+            f"FROM {table} ORDER BY time_ms",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert result["ok"], result
+    assert result["data"]["rows"] == [
+        [180002, "sedentary", "rated"],
+        [180004, "active", "rated"],
+        [0, None, "unknown"],
+        [None, None, "missing"],
+    ]
 
 
 def test_permission_and_budget_fail_without_partial_data(setup, monkeypatch):

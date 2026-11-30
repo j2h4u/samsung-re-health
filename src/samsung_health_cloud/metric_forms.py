@@ -205,23 +205,22 @@ def measurement_payload(record: dict, form: MetricForm):
     return payload
 
 
-def iter_measurements(record: dict, form: MetricForm):
+def iter_measurements(record: dict, form: MetricForm, *, decode_category=None):
     """Yield measurement instants or UTC calendar dates and finite values."""
     if form.shape == "scalar":
+        value = record.get(form.value_key)
+        if decode_category is not None:
+            value = decode_category(value)
+        elif not _number(value):
+            return
         if form.time_basis != "instant":
-            value = record.get(form.value_key)
             day_time = record.get("day_time")
-            if (
-                _instant(day_time)
-                and _number(value)
-                and (form.time_basis == "utc_date" or day_time % 86_400_000 == 0)
-            ):
+            if _instant(day_time) and (form.time_basis == "utc_date" or day_time % 86_400_000 == 0):
                 with suppress(OverflowError, OSError, ValueError):
                     yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
             return
         time = record.get("start_time")
-        value = record.get(form.value_key)
-        if _instant(time) and _number(value):
+        if _instant(time):
             yield time, value
         return
     payload = measurement_payload(record, form)

@@ -1,10 +1,37 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from .exceptions import UsageError
+
+
+class CategoryObservation(NamedTuple):
+    scope: str
+    label: str | None
+    status: str
+
+
+def _distribution(scale, counts):
+    rated = sum(counts["rated", label] for label in scale.labels.values())
+    return {
+        "rated_count": rated,
+        "total_count": sum(counts.values()),
+        "missing_count": counts["missing", None],
+        "unknown_count": counts["unknown", None],
+        "invalid_count": counts["invalid", None],
+        "categories": [
+            {
+                "label": label,
+                "count": counts["rated", label],
+                "share": counts["rated", label] / rated if rated else None,
+            }
+            for label in scale.labels.values()
+        ],
+    }
 
 
 def utc_date_bounds(since_ms, until_ms, timezone):
@@ -17,7 +44,17 @@ def utc_date_bounds(since_ms, until_ms, timezone):
     return start, end
 
 
-def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone, include_total=False):
+def grouped_analysis(
+    measurements,
+    *,
+    since_ms,
+    until_ms,
+    group_by,
+    timezone,
+    include_total=False,
+    category_scales=None,
+    include_numeric=True,
+):
     """Aggregate finite measurements into local calendar buckets."""
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     first = datetime.fromtimestamp(since_ms / 1000, tz).date()
@@ -47,6 +84,7 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone, in
     starts.append(current)
     indices = {start: index for index, start in enumerate(starts[:-1])}
     totals = [[0, Decimal(0), None, None, 0] for _ in starts[:-1]]
+    distributions = [{scope: Counter() for scope in (category_scales or {})} for _ in starts[:-1]]
     for instant, value in measurements:
         if isinstance(instant, date):
             if not first_day <= instant <= last:
@@ -63,6 +101,9 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone, in
         elif group_by == "year":
             day = day.replace(month=1, day=1)
         index = indices[day]
+        if isinstance(value, CategoryObservation):
+            distributions[index][value.scope][value.status, value.label] += 1
+            continue
         bucket = totals[index]
         bucket[4] += 1
         if value is None:
@@ -78,13 +119,29 @@ def grouped_analysis(measurements, *, since_ms, until_ms, group_by, timezone, in
         {
             "start": datetime.combine(start, time.min, tz).isoformat(),
             "end_exclusive": datetime.combine(end, time.min, tz).isoformat(),
-            "count": count,
-            "mean": float(total / count) if count else None,
-            "min": float(low) if count else None,
-            "max": float(high) if count else None,
+            **(
+                {
+                    "count": count,
+                    "mean": float(total / count) if count else None,
+                    "min": float(low) if count else None,
+                    "max": float(high) if count else None,
+                }
+                if include_numeric
+                else {}
+            ),
             **({"total_count": total_count} if include_total else {}),
+            **(
+                {
+                    "category_distributions": {
+                        scope: _distribution(scale, by_scope[scope])
+                        for scope, scale in category_scales.items()
+                    }
+                }
+                if category_scales
+                else {}
+            ),
         }
-        for start, end, (count, total, low, high, total_count) in zip(
-            starts, starts[1:], totals, strict=False
+        for start, end, (count, total, low, high, total_count), by_scope in zip(
+            starts, starts[1:], totals, distributions, strict=False
         )
     ]

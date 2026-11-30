@@ -134,6 +134,8 @@ def test_myotest_value_discovery_and_permissions(tmp_path):
         "filter": {"column": "data_type", "value": "effective_contact_time"},
         "raw_column": "value",
         "unit_column": "value_unit",
+        "category_column": "score_category",
+        "workout_rating_table": "running_dynamics_ratings",
     }
     locked = create_mcp_server(HealthConfig(cache_path=path), allow_records=False)
     detail = invoke_tool(locked, "inventory", {"manifest_id": manifest, "field": field})["data"]

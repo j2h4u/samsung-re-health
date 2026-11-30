@@ -29,6 +29,7 @@ from .metric_forms import (
 from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
+from .samsung_field_dictionary import CATEGORY_SCALES
 from .semantics import SEMANTICS
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
@@ -39,7 +40,6 @@ _MOVEMENT = "com.samsung.health.movement"
 _ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
 _SQL_ONLY_FIELDS = {
     ("com.samsung.health.antioxidant", "level"),
-    ("com.samsung.shealth.activity_level", "activity_level"),
     *(
         ("com.samsung.shealth.exercise.hr_zone", field)
         for field in ("max_hr_custom", "max_hr_auto", "at", "ant")
@@ -55,6 +55,7 @@ class SqlColumn:
     unit: str | None = None
     enum: dict[int, str] | None = None
     meaning: str | None = None
+    category_part: str | None = None
 
     def describe(self) -> dict:
         result = {
@@ -265,22 +266,49 @@ def sql_datasets(
                 )
             result[name] = SqlDataset(mid, name, cols, "instant", "interval")
         fields = []
+        scalar_schema = {}
         for item in schemas.get(mid, {}).get("fields", []):
-            path, kind = item.get("path"), str(item.get("type", "")).lower()
+            path = item.get("path")
             if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
                 continue
-            field = path[0]
+            scalar_schema[path[0]] = item
+        for manifest, field in CATEGORY_SCALES:
+            if manifest == mid and "." not in field:
+                scalar_schema.setdefault(field, {})
+        for field, item in scalar_schema.items():
+            kind = str(item.get("type", "")).lower()
             if mid == _SLEEP_STAGE and field == "stage":
                 continue
-            categorical = "enum" in SEMANTICS.get((mid, field), {})
+            scale = CATEGORY_SCALES.get((mid, field))
+            categorical = scale is not None or "enum" in SEMANTICS.get((mid, field), {})
             if (kind not in _NUMERIC and not categorical) or (
                 field_selection_policy(mid, field, schemas) == "invalid"
                 and (mid, field) not in _SQL_ONLY_FIELDS
+                and scale is None
             ):
                 continue
             unit = SEMANTICS.get((mid, field), {}).get("unit") or item.get("attributes", {}).get(
                 "unit"
             )
+            if scale:
+                fields.extend(
+                    (
+                        SqlColumn(
+                            field + "_category",
+                            "TEXT",
+                            field,
+                            meaning=f"{scale.name} revision {scale.revision}",
+                            category_part="label",
+                        ),
+                        SqlColumn(
+                            field + "_status",
+                            "TEXT",
+                            field,
+                            meaning="rated, missing, unknown or invalid",
+                            category_part="status",
+                        ),
+                    )
+                )
             fields.append(
                 SqlColumn(
                     field,
@@ -373,16 +401,18 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
         if not first <= axis <= last:
             return None
         prefix, fields = (record_id, axis), dataset.columns[2:]
-    values = tuple(
-        value
-        if _number(value := record.get(col.source_path))
-        and (
-            "enum" not in SEMANTICS.get((dataset.manifest_id, col.source_path), {})
-            or type(value) is int
-        )
-        else None
-        for col in fields
-    )
+    values = []
+    for col in fields:
+        value = record.get(col.source_path)
+        key = (dataset.manifest_id, col.source_path)
+        if col.category_part:
+            values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
+        elif _number(value) and (
+            key in CATEGORY_SCALES or "enum" not in SEMANTICS.get(key, {}) or type(value) is int
+        ):
+            values.append(value)
+        else:
+            values.append(None)
     return (*prefix, *values) if any(value is not None for value in values) else None
 
 
@@ -616,12 +646,12 @@ def dataset_rows(
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
-            if dataset.name == "running_dynamics_points":
+            if dataset.name in ("running_dynamics_points", "running_dynamics_ratings"):
 
                 def on_unreadable():
                     unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
 
-                for document_id, start_time, points in iter_myotest_workouts(
+                for document_id, start_time, points, ratings in iter_myotest_workouts(
                     db,
                     since_ms=start,
                     until_ms=end,
@@ -634,8 +664,8 @@ def dataset_rows(
                     except (ValueError, OverflowError, OSError):
                         on_unreadable()
                         continue
-                    for point in points:
-                        yield (record_id, start_time, day, record_id, *point)
+                    for row in points if dataset.name == "running_dynamics_points" else ratings:
+                        yield (record_id, start_time, day, record_id, *row)
                 return
             if dataset.name in ("best_records", "sleep_coaching_sessions", "cycle_predictions"):
                 condition = (

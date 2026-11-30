@@ -6,7 +6,14 @@ from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError, UsageError
 from .metric_forms import DESCRIBED_FORMS, EXERCISE, FORMS, metric_form
-from .samsung_field_dictionary import myotest_field, myotest_field_path, myotest_value_fields
+from .samsung_field_dictionary import (
+    CATEGORY_SCALES,
+    MYOTEST_OVERALL,
+    MYOTEST_SCORE,
+    myotest_field,
+    myotest_field_path,
+    myotest_value_fields,
+)
 from .semantics import SEMANTICS
 from .serialization import is_visible_record_field
 
@@ -370,6 +377,10 @@ def myotest_form(field: str, definition) -> dict:
         "time_field": "duration",
         "grouping_time_basis": "workout start in the configured timezone",
         "unit": definition.unit,
+        "category_scales": {
+            "points": CATEGORY_SCALES[EXERCISE, MYOTEST_SCORE].describe(),
+            "workouts": CATEGORY_SCALES[EXERCISE, MYOTEST_OVERALL].describe(),
+        },
     }
 
 
@@ -419,8 +430,12 @@ def field_detail(
         form if (manifest_id, field) in FORMS else DESCRIBED_FORMS.get((manifest_id, field))
     )
     definition = myotest_field(manifest_id, field)
+    scale = CATEGORY_SCALES.get((manifest_id, field))
+    overall = manifest_id == EXERCISE and nested_form is not None and nested_form.shape == "summary"
+    if overall:
+        scale = CATEGORY_SCALES[EXERCISE, MYOTEST_OVERALL]
     if match is None:
-        if not selectable and nested_form is None and definition is None:
+        if not selectable and nested_form is None and definition is None and scale is None:
             raise UsageError("field not found in registry")
         match = {"path": [field]}
     pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
@@ -508,6 +523,9 @@ def field_detail(
         result["unit"] = result["unit"] or semantic.get("unit")
     if nested_form:
         result["unit"] = result["unit"] or nested_form.unit
+    if scale:
+        result["category_scales"] = {"workouts" if overall else "records": scale.describe()}
+        result["grouped_analysis_supported"] = bool(active and allow_records)
     if definition:
         data_type = next(
             data_type
@@ -519,6 +537,7 @@ def field_detail(
         result["unit"] = definition.unit
         result["source_versions"] = list(definition.source_versions)
         result["measurement_form"] = myotest_form(field, definition)
+        result["category_scales"] = result["measurement_form"]["category_scales"]
         result["grouped_analysis_supported"] = bool(active and allow_records)
         if allow_records and active:
             result["sql"] = {
@@ -527,6 +546,8 @@ def field_detail(
                 "filter": {"column": "data_type", "value": data_type},
                 "raw_column": "value",
                 "unit_column": "value_unit",
+                "category_column": "score_category",
+                "workout_rating_table": "running_dynamics_ratings",
             }
     if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
         result["unit"] = result["unit"] or "count"

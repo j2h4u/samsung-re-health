@@ -61,7 +61,7 @@ def test_values_versions_and_distinct_services():
         ),
     )
     rows = myotest.project_myotest(source)
-    assert rows[0] == (0, 0, "asymmetry", 0, 0, -0.125, 4, -12.5, "%")
+    assert rows[0] == (0, 0, "asymmetry", 0, 0, -0.125, 4, -12.5, "%", 2, None, "unknown")
     assert [(p.normalized_value, p.value_unit) for p in rows[1:]] == [(223, "ms"), (0, "ms")]
     for version in (None, True, 2.0, "2", 3):
         point = myotest.project_myotest(payload(service(series(), version=version)))[0]

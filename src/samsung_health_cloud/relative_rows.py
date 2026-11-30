@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from .metric_forms import EXERCISE, UnreadableMeasurementPayload, _number
-from .myotest import project_myotest
+from .myotest import project_myotest_workout
 from .stored_payloads import decode_payload
 
 
@@ -49,6 +49,26 @@ RELATIVE_TABLES = {
             ),
             ("normalized_value", "REAL", None, None),
             ("value_unit", "TEXT", None, None),
+            ("source_version", "INTEGER", "additional_internal.data[].version", None),
+            ("score_category", "TEXT", None, None),
+            ("score_status", "TEXT", None, None),
+        ),
+    ),
+    (EXERCISE, "running_dynamics_ratings"): RelativeTable(
+        "additional_internal",
+        (
+            ("service_index", "INTEGER", "additional_internal.data[]", None),
+            ("series_index", "INTEGER", "additional_internal.data[].advanced_metrics[]", None),
+            ("data_type", "TEXT", "additional_internal.data[].advanced_metrics[].data_type", None),
+            ("source_version", "INTEGER", "additional_internal.data[].version", None),
+            (
+                "overall_score",
+                "REAL",
+                "additional_internal.data[].advanced_metrics[].overall_score",
+                None,
+            ),
+            ("overall_category", "TEXT", None, None),
+            ("overall_status", "TEXT", None, None),
         ),
     ),
     (EXERCISE, "exercise_laps"): RelativeTable(
@@ -106,8 +126,9 @@ def relative_rows(name, record):
     """Yield ordered rows without inventing absolute point timestamps."""
     table = next(table for (_, table_name), table in RELATIVE_TABLES.items() if table_name == name)
     source = record.get(table.source)
-    if name == "running_dynamics_points":
-        yield from project_myotest(source)
+    if name in ("running_dynamics_points", "running_dynamics_ratings"):
+        points, ratings = project_myotest_workout(source)
+        yield from points if name == "running_dynamics_points" else ratings
         return
     if source is None:
         return

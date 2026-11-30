@@ -18,9 +18,10 @@ from .credentials import load_master_credentials
 from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
-from .grouped_analysis import grouped_analysis, utc_date_bounds
+from .grouped_analysis import CategoryObservation, grouped_analysis, utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry
 from .metric_forms import UnreadableMeasurementPayload, iter_measurements, metric_form
+from .samsung_field_dictionary import CATEGORY_SCALES
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -208,10 +209,21 @@ class SamsungHealthLocalClient:
                 raise UsageError("since timestamp must not be after until timestamp")
             manifest = resolve_manifest(self._catalog_store.load(), health_type).manifest_id
             from .metric_forms import EXERCISE
-            from .samsung_field_dictionary import myotest_field_path, myotest_value_fields
+            from .samsung_field_dictionary import (
+                MYOTEST_OVERALL,
+                myotest_field_path,
+                myotest_value_fields,
+            )
 
             definitions = myotest_value_fields() if manifest == EXERCISE else {}
-            data_type = next((key for key in definitions if myotest_field_path(key) == field), None)
+            data_type = next(
+                (
+                    key
+                    for key in definitions
+                    if field in (myotest_field_path(key), MYOTEST_OVERALL.replace("*", key))
+                ),
+                None,
+            )
             if data_type is not None:
                 from .myotest_analysis import analyze_myotest
 
@@ -224,6 +236,7 @@ class SamsungHealthLocalClient:
                     until_ms=end,
                     group_by=group_by,
                     timezone=self.config.timezone,
+                    workouts_only=field == MYOTEST_OVERALL.replace("*", data_type),
                 )
                 return {
                     "manifest_id": manifest,
@@ -236,7 +249,12 @@ class SamsungHealthLocalClient:
             form = metric_form(manifest, field)
             if form is None:
                 raise UsageError("unsupported measurement field")
-            if form.shape == "scalar":
+            scale = CATEGORY_SCALES.get((manifest, field)) if form.shape == "scalar" else None
+
+            def decode_category(value):
+                return CategoryObservation("records", *scale.decode(value))
+
+            if form.shape == "scalar" and scale is None:
                 schemas, _ = load_registry(self.config.cache_path)
                 policy = field_selection_policy(manifest, field, schemas)
                 if policy == "invalid" or (
@@ -267,7 +285,9 @@ class SamsungHealthLocalClient:
                         read_ns += time.monotonic_ns() - read_start
                         records_processed += 1
                     try:
-                        yield from iter_measurements(record, form)
+                        yield from iter_measurements(
+                            record, form, decode_category=decode_category if scale else None
+                        )
                     except UnreadableMeasurementPayload:
                         unreadable_records += 1
 
@@ -279,6 +299,8 @@ class SamsungHealthLocalClient:
                     until_ms=end,
                     group_by=group_by,
                     timezone=self.config.timezone,
+                    category_scales={"records": scale} if scale else None,
+                    include_numeric=scale is None,
                 )
             finally:
                 if _stats is not None:
@@ -297,6 +319,8 @@ class SamsungHealthLocalClient:
                 "until": until,
                 "buckets": buckets,
             }
+            if scale:
+                result["category_scales"] = {"records": scale.describe()}
             if unreadable_records:
                 result["unreadable_records"] = unreadable_records
             return result

@@ -159,7 +159,7 @@ class SamsungHealthMcpServer:
                     },
                     "field": {
                         "type": "string",
-                        "description": "Numeric measurement to aggregate, as listed by inventory",
+                        "description": "Measurement or categorical field listed by inventory",
                     },
                     "period": {
                         "type": "string",

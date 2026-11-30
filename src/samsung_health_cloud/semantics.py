@@ -8,6 +8,8 @@ instead of inferred medical meaning.
 
 from __future__ import annotations
 
+from .samsung_field_dictionary import CATEGORY_SCALES
+
 COMMON = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Common.html"
 SESSION = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.SessionMeasurement.html"
 SLEEP = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Sleep.html"
@@ -132,7 +134,7 @@ SEMANTICS: dict[tuple[str, str], dict] = {
     ),
     ("com.samsung.shealth.activity_level", "activity_level"): _registry(
         "Activity level",
-        enum={180002: "sedentary", 180003: "low active", 180004: "active", 180005: "very active"},
+        enum=CATEGORY_SCALES["com.samsung.shealth.activity_level", "activity_level"].labels,
     ),
     ("com.samsung.shealth.exercise.hr_zone", "max_hr_custom"): _registry(
         "Custom maximum heart-rate threshold"

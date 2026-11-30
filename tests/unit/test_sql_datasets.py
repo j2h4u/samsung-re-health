@@ -218,7 +218,10 @@ def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
         unreadable=errors,
     ) as rows:
         result = list(rows[dataset.name])
-    assert [row[-2:] for row in result] == [(-12.5, "%"), (None, None)]
+    columns = [column.name for column in dataset.columns]
+    assert [
+        (row[columns.index("normalized_value")], row[columns.index("value_unit")]) for row in result
+    ] == [(-12.5, "%"), (None, None)]
     assert errors == {"running_dynamics_points": 2}
     monkeypatch.setattr("samsung_health_cloud.sql_datasets.MAX_DOCUMENTS", 2)
     with (
@@ -267,14 +270,14 @@ def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
         ],
     )
     dataset = sql_datasets(cache, path)["running_dynamics_points"]
-    original = myotest_source.project_myotest
+    original = myotest_source.project_myotest_workout
     calls = []
 
     def project(source):
         calls.append(source)
         return original(source)
 
-    monkeypatch.setattr(myotest_source, "project_myotest", project)
+    monkeypatch.setattr(myotest_source, "project_myotest_workout", project)
     deadline = time.monotonic() + 5
     with dataset_rows(
         cache,
@@ -505,7 +508,8 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
         "at",
         "ant",
     }
-    assert selected[0].columns[-1].describe()["enum"][180004] == "active"
+    activity_code = next(c for c in selected[0].columns if c.name == "activity_level")
+    assert activity_code.describe()["enum"][180004] == "active"
     assert "sleep_id" not in {c.name for c in selected[2].columns}
     with dataset_rows(
         cache,
