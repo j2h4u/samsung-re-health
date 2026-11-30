@@ -14,7 +14,7 @@ EXERCISE = "com.samsung.health.exercise"
 FIELD = "additional_internal.Myotest.asymmetry.chart_data.value"
 
 
-def packed(version, values):
+def packed(version, values, scores=None):
     payload = {
         "data": [
             {
@@ -23,7 +23,12 @@ def packed(version, values):
                 "advanced_metrics": [
                     {
                         "data_type": "asymmetry",
-                        "chart_data": [{"duration": 100, "value": value} for value in values],
+                        "chart_data": [
+                            {"duration": 100, "value": value, "score": score}
+                            for value, score in zip(
+                                values, scores or [None] * len(values), strict=True
+                            )
+                        ],
                     }
                 ],
             }
@@ -45,7 +50,7 @@ def setup(tmp_path):
     with cache._connect() as db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (EXERCISE,))
     records = [
-        ("2024-12-30T23:55:00", packed(2, [-0.125, 0.125])),
+        ("2024-12-30T23:55:00", packed(2, [-0.125, 0.125, 0], [0, 1, 3])),
         ("2024-12-31T09:00:00", packed(3, [0.1])),
         ("2024-12-31T10:00:00", "broken"),
         ("2025-01-01T00:00:00", packed(2, [0.2])),
@@ -122,7 +127,7 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
         ]
     if group_by == "day":
         assert [(b["total_count"], b["count"], b["mean"]) for b in data["buckets"]] == [
-            (2, 2, 0),
+            (3, 2, 0),
             (1, 0, None),
             (1, 1, 20),
             (0, 0, None),

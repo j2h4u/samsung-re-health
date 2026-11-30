@@ -82,6 +82,34 @@ def test_values_versions_and_distinct_services():
         assert (point.normalized_value, point.value_unit) == (None, None)
 
 
+def test_v2_invalid_score_preserves_raw_point_but_excludes_normalization():
+    points = myotest.project_myotest(
+        payload(
+            service(
+                series(
+                    "regularity",
+                    [
+                        {"duration": 0, "value": 0, "score": 0},
+                        {"duration": 1, "value": 0.5, "score": 3},
+                    ],
+                )
+            )
+        )
+    )
+    assert (points[0].value, points[0].score, points[0].normalized_value, points[0].value_unit) == (
+        0,
+        0,
+        0,
+        "1",
+    )
+    assert (points[1].value, points[1].score, points[1].normalized_value, points[1].value_unit) == (
+        0.5,
+        3,
+        None,
+        None,
+    )
+
+
 @pytest.mark.parametrize(
     "kind,value,expected,unit",
     [

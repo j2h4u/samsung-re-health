@@ -29,6 +29,7 @@ _LEGACY_TYPES = frozenset(
         "stiffness",
     )
 )
+_V2_INVALID_SCORE = 3
 
 
 def _list(value):
@@ -92,6 +93,7 @@ def project_myotest(source) -> list[MyotestPoint]:
                     for rule in definition.conversions:
                         if (
                             version == rule.version
+                            and not (version == 2 and score == _V2_INVALID_SCORE)
                             and value >= rule.minimum
                             and (rule.maximum is None or value <= rule.maximum)
                         ):
