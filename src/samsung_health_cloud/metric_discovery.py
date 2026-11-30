@@ -5,7 +5,15 @@ import re
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError, UsageError
-from .metric_forms import CARDIO_DAILY, DESCRIBED_FORMS, EXERCISE, FITNESS_INDEX, FORMS, metric_form
+from .metric_forms import (
+    CARDIO_DAILY,
+    DESCRIBED_FORMS,
+    EXERCISE,
+    FITNESS_INDEX,
+    FORMS,
+    HEART_HEALTH_SCORE,
+    metric_form,
+)
 from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
@@ -47,7 +55,7 @@ GROUPS = {
         "com.samsung.health.oxygen_saturation",
         "com.samsung.health.skin_temperature",
     ],
-    "Score": ["com.samsung.shealth.vitality_score", FITNESS_INDEX],
+    "Score": ["com.samsung.shealth.vitality_score", FITNESS_INDEX, HEART_HEALTH_SCORE],
     "User profile": ["com.samsung.health.user_profile"],
 }
 GROUP_SOURCE = "https://developer.samsung.com/health/data/migration-guide/overview.html"
@@ -75,6 +83,8 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
     ):
         return "invalid"
     parts = set(field.split("_"))
+    if (manifest_id, field) == (HEART_HEALTH_SCORE, "body_mass_index_score"):
+        parts.remove("index")
     forbidden_parts = {
         "id",
         "uuid",
@@ -287,6 +297,8 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                 texts.append(f"Energy Score component: {component}")
             if name == FITNESS_INDEX and (name, path) in SEMANTICS:
                 texts.append("Fitness Index")
+            if name == HEART_HEALTH_SCORE and (name, path) in SEMANTICS:
+                texts.append("Heart Health Score")
             if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
                 texts.append(
                     "Daily Cardio Load"

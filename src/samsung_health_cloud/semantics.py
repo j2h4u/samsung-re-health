@@ -8,7 +8,7 @@ instead of inferred medical meaning.
 
 from __future__ import annotations
 
-from .metric_forms import CARDIO_DAILY, FITNESS_INDEX
+from .metric_forms import CARDIO_DAILY, FITNESS_INDEX, HEART_HEALTH_SCORE
 from .samsung_field_dictionary import CATEGORY_SCALES
 
 COMMON = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Common.html"
@@ -123,6 +123,16 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    **{
+        (HEART_HEALTH_SCORE, field): _registry(label, unit="score")
+        for field, label in (
+            ("total_score", "Heart Health Score"),
+            ("exercise_score", "Heart Health Score exercise component"),
+            ("mean_arterial_pressure_score", "Heart Health Score mean arterial pressure component"),
+            ("sleep_score", "Heart Health Score sleep component"),
+            ("body_mass_index_score", "Heart Health Score body mass index component"),
+        )
+    },
     **{
         (FITNESS_INDEX, f"{field}_{suffix}"): _registry(f"{label} {period}", unit="score")
         for field, label in (

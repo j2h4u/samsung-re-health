@@ -30,8 +30,10 @@ HRV = "com.samsung.health.hrv"
 EXERCISE = "com.samsung.health.exercise"
 CARDIO_DAILY = "com.samsung.shealth.training_load.daily"
 FITNESS_INDEX = "com.samsung.shealth.physical_fitness_score"
+HEART_HEALTH_SCORE = "com.samsung.shealth.heart_health_score"
 SCALAR_TIME_FIELDS = {CARDIO_DAILY: "time", FITNESS_INDEX: "create_time"}
 DAILY = {
+    HEART_HEALTH_SCORE,
     "com.samsung.shealth.activity.day_summary",
     "com.samsung.shealth.calories_burned",
     "com.samsung.shealth.step_daily_trend",

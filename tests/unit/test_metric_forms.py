@@ -9,6 +9,7 @@ from samsung_health_cloud.metric_forms import (
     DAILY,
     DESCRIBED_FORMS,
     EXERCISE,
+    HEART_HEALTH_SCORE,
     HRV,
     RECOVERY_HEART_RATE,
     STRESS,
@@ -196,7 +197,7 @@ def test_daily_dates_validate_source_and_ages_accepts_non_midnight():
     daily = metric_form("com.samsung.shealth.vitality_score", "total_score")
     ages = metric_form("com.samsung.health.advanced_glycation_endproduct", "score")
     midnight = 1704067200000
-    assert len(DAILY) == 6
+    assert metric_form(HEART_HEALTH_SCORE, "total_score").time_basis == "utc_midnight_date"
     for manifest in DAILY:
         assert list(
             iter_measurements({"day_time": midnight, "value": 1}, metric_form(manifest, "value"))

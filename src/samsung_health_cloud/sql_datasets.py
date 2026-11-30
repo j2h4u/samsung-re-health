@@ -20,6 +20,7 @@ from .metric_forms import (
     DESCRIBED_FORMS,
     EXERCISE,
     FORMS,
+    HEART_HEALTH_SCORE,
     RECOVERY_HEART_RATE,
     SCALAR_TIME_FIELDS,
     _instant,
@@ -430,7 +431,9 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
             values.append(value)
         else:
             values.append(None)
-    return (*prefix, *values) if any(value is not None for value in values) else None
+    if dataset.manifest_id == HEART_HEALTH_SCORE or any(value is not None for value in values):
+        return (*prefix, *values)
+    return None
 
 
 def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
