@@ -185,6 +185,61 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
         assert bucket["count"] == (1 if field == "shrv_score" else 2)
 
 
+def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.sleep_combined"
+    table = "com_samsung_shealth_sleep_combined_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    values = {
+        "sleep_cycle": 4,
+        "movement_awakening": 9.25,
+        "physical_recovery": 16.5,
+        "mental_recovery": 41.5,
+    }
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "int" if field == "sleep_cycle" else "float"}
+                            for field in values
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    cache.upsert_documents(
+        manifest, [{"data": {"start_time": 1704063600000, "end_time": 1704092400000, **values}}]
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2023-12-31", "until": "2023-12-31"}
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    for field, value in values.items():
+        detail = call("inventory", {"manifest_id": manifest, "field": field})
+        assert detail["unit"] == ("count" if field == "sleep_cycle" else "percent")
+        assert detail["measurement_form"]["time_field"] == "start_time"
+        result = call(
+            "analyze", {"health_type": manifest, "field": field, "group_by": "day", **window}
+        )
+        assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, value)]
+    rows = call(
+        "query", {"sql": f"SELECT {', '.join(values)} FROM {table}", "tables": [table], **window}
+    )
+    assert rows["rows"] == [list(values.values())]
+
+
 def test_multiple_numeric_fields_and_pagination(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

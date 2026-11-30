@@ -30,7 +30,7 @@ from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
 from .samsung_field_dictionary import CATEGORY_SCALES
-from .semantics import ENERGY_SCORE, SEMANTICS
+from .semantics import ENERGY_SCORE, SEMANTICS, SLEEP_COMBINED
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
@@ -321,7 +321,7 @@ def sql_datasets(
                     unit,
                     SEMANTICS.get((mid, field), {}).get("enum"),
                     SEMANTICS.get((mid, field), {}).get("meaning")
-                    if mid in (ENERGY_SCORE, "com.samsung.shealth.exercise.hr_zone")
+                    if mid in (ENERGY_SCORE, SLEEP_COMBINED, "com.samsung.shealth.exercise.hr_zone")
                     else None,
                 )
             )

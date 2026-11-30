@@ -109,6 +109,7 @@ APK_SCORE_FACTORS = "com.samsung.android.app.shealth.sleep.data.ScoreFactors"
 APK_SCORE_MAPPING = f"{APK_SLEEP_ITEM}#L145-L179 + {APK_SCORE_FACTORS}#L179-L193"
 
 ENERGY_SCORE = "com.samsung.shealth.vitality_score"
+SLEEP_COMBINED = "com.samsung.shealth.sleep_combined"
 ENERGY_SCORE_COMPONENTS = {
     "sleep_score": "Sleep",
     "activity_score": "Activity",
@@ -123,6 +124,16 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
         for field, label in ENERGY_SCORE_COMPONENTS.items()
     },
+    (SLEEP_COMBINED, "sleep_cycle"): _registry("Number of sleep cycles", unit="count"),
+    (SLEEP_COMBINED, "movement_awakening"): _registry(
+        "Percentage of the sleep session spent awake", unit="percent"
+    ),
+    (SLEEP_COMBINED, "physical_recovery"): _registry(
+        "Percentage of the sleep session spent in deep sleep", unit="percent"
+    ),
+    (SLEEP_COMBINED, "mental_recovery"): _registry(
+        "Samsung's REM sleep consistency percentage", unit="percent"
+    ),
     ("com.samsung.health.caffeine_intake", "amount"): _registry(
         "Amount of caffeine consumed", unit="mg"
     ),
