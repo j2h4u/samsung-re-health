@@ -29,7 +29,8 @@ STRESS = "com.samsung.shealth.stress"
 HRV = "com.samsung.health.hrv"
 EXERCISE = "com.samsung.health.exercise"
 CARDIO_DAILY = "com.samsung.shealth.training_load.daily"
-SCALAR_TIME_FIELDS = {CARDIO_DAILY: "time"}
+FITNESS_INDEX = "com.samsung.shealth.physical_fitness_score"
+SCALAR_TIME_FIELDS = {CARDIO_DAILY: "time", FITNESS_INDEX: "create_time"}
 DAILY = {
     "com.samsung.shealth.activity.day_summary",
     "com.samsung.shealth.calories_burned",

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from .exceptions import SamsungHealthCloudError, UsageError
-from .metric_forms import CARDIO_DAILY, DESCRIBED_FORMS, EXERCISE, FORMS, metric_form
+from .metric_forms import CARDIO_DAILY, DESCRIBED_FORMS, EXERCISE, FITNESS_INDEX, FORMS, metric_form
 from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
@@ -47,7 +47,7 @@ GROUPS = {
         "com.samsung.health.oxygen_saturation",
         "com.samsung.health.skin_temperature",
     ],
-    "Score": ["com.samsung.shealth.vitality_score"],
+    "Score": ["com.samsung.shealth.vitality_score", FITNESS_INDEX],
     "User profile": ["com.samsung.health.user_profile"],
 }
 GROUP_SOURCE = "https://developer.samsung.com/health/data/migration-guide/overview.html"
@@ -285,6 +285,8 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                 texts.append("Energy Score")
             if component:
                 texts.append(f"Energy Score component: {component}")
+            if name == FITNESS_INDEX and (name, path) in SEMANTICS:
+                texts.append("Fitness Index")
             if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
                 texts.append(
                     "Daily Cardio Load"
