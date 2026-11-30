@@ -554,7 +554,10 @@ class SamsungHealthMcpServer:
             )
             is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
             clean_records = (
-                [project_numeric_fields(record, selected) for record in records]
+                [
+                    project_numeric_fields(record, selected, manifest_id=resolved)
+                    for record in records
+                ]
                 if selected is not None
                 else redact_raw_records(records, hrv=is_hrv)
             )

@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from conftest import seed_published_catalog
 
 from samsung_health_cloud import HealthConfig
@@ -238,6 +239,76 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
         "query", {"sql": f"SELECT {', '.join(values)} FROM {table}", "tables": [table], **window}
     )
     assert rows["rows"] == [list(values.values())]
+
+
+@pytest.mark.parametrize(
+    ("stream", "values", "missing", "units"),
+    [
+        ("blood_pressure", {"systolic": 110, "diastolic": 70, "mean": 0}, {"mean"}, ("mmHg",) * 3),
+        ("exercise", {"sweat_loss": 100}, set(), ("mL",)),
+        (
+            "oxygen_saturation",
+            {"min": 91, "max": 99, "low_duration": 0},
+            set(),
+            ("percent", "percent", "s"),
+        ),
+        (
+            "skin_temperature",
+            {"baseline": 32, "lower_bound": 31, "upper_bound": 33, "min": 30, "max": 34},
+            set(),
+            ("°C",) * 5,
+        ),
+    ],
+)
+def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, values, missing, units):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    mid = "com.samsung.health." + stream
+    table = mid.replace(".", "_") + "_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (mid,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    mid: {"fields": [{"type": "float", "path": [field]} for field in values]},
+                },
+            }
+        )
+    )
+    cache.upsert_documents(mid, [{"data": {"start_time": 1704067200000, **values}}])
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2024-01-01", "until": "2024-01-01"}
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    expected = {field: None if field in missing else value for field, value in values.items()}
+    for (field, value), unit in zip(expected.items(), units, strict=True):
+        detail = call("inventory", {"manifest_id": mid, "field": field})
+        assert detail["unit"] == unit
+        assert detail["local"]["available"] == (value is not None)
+        result = call("analyze", {"health_type": mid, "field": field, "group_by": "week", **window})
+        (bucket,) = result["buckets"]
+        assert (bucket["count"], bucket["mean"]) == (int(value is not None), value)
+    sql = call(
+        "query",
+        {
+            "sql": f"SELECT {', '.join(values)} FROM {table}",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert sql["rows"] == [list(expected.values())]
+    (record,) = call("read_records", {"manifest_id": mid, "fields": list(values), **window})[
+        "records"
+    ]
+    assert {field: record[field] for field in values} == expected
 
 
 def test_multiple_numeric_fields_and_pagination(tmp_path):

@@ -14,7 +14,7 @@ from .samsung_field_dictionary import (
     myotest_field_path,
     myotest_value_fields,
 )
-from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SEMANTICS
+from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_ZERO_AS_MISSING, SEMANTICS
 from .serialization import is_visible_record_field
 
 GROUPS = {
@@ -619,8 +619,9 @@ def discover(
         }
     if field:
         policy = field_selection_policy(manifest_id, field, schemas)
-        numeric_present = (
-            bool(cache.numeric_fields(manifest_id, [field])) if policy != "invalid" else False
+        nonzero = (manifest_id, field) in SCALAR_ZERO_AS_MISSING
+        numeric_present = policy != "invalid" and cache.has_field_value(
+            manifest_id, field, numeric=True, nonzero=nonzero
         )
         selectable = policy == "declared" or (policy == "observed" and numeric_present)
         present = (

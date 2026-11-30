@@ -9,7 +9,7 @@ from statistics import fmean, pstdev, stdev
 from zoneinfo import ZoneInfo
 
 from .cache import HealthCache
-from .semantics import field_semantics
+from .semantics import SCALAR_ZERO_AS_MISSING, field_semantics
 
 TZ = ZoneInfo("UTC")
 MAX_MS = 9_223_372_036_854_775_807
@@ -45,6 +45,8 @@ def _is_sensitive_field(key: str) -> bool:
 
 
 def _field_summary(manifest_id: str, key: str, observed: list[object], record_count: int) -> dict:
+    if (manifest_id, key) in SCALAR_ZERO_AS_MISSING:
+        observed = [None if value == 0 else value for value in observed]
     non_null = [value for value in observed if value is not None]
     type_names = sorted({type(value).__name__ for value in non_null})
     numeric = [

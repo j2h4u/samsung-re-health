@@ -209,7 +209,8 @@ def test_apk_semantics_are_distinct_from_official_docs_and_keep_unknown_units_un
         sleep["fields"]["movement_awakening"]["meaning"] == "Movement-awakenings sleep score factor"
     )
     assert "unit" not in sleep["fields"]["movement_awakening"]
-    assert oxygen["fields"]["low_duration"]["provenance"]["status"] == "raw_observed"
+    assert oxygen["fields"]["low_duration"]["provenance"]["status"] == "samsung_manifest_registry"
+    assert oxygen["fields"]["low_duration"]["unit"] == "s"
     assert sleep["coverage"]["apk_documented_fields"] == 3
 
 
@@ -317,7 +318,7 @@ def test_sleep_analysis_joins_stages_heart_rate_oxygen_and_snoring(tmp_path: Pat
         report["field_analysis"]["com.samsung.health.oxygen_saturation"]["fields"]["low_duration"][
             "provenance"
         ]["status"]
-        == "raw_observed"
+        == "samsung_manifest_registry"
     )
 
 

@@ -30,7 +30,7 @@ from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
 from .samsung_field_dictionary import CATEGORY_SCALES
-from .semantics import ENERGY_SCORE, SEMANTICS, SLEEP_COMBINED
+from .semantics import ENERGY_SCORE, SCALAR_ZERO_AS_MISSING, SEMANTICS, SLEEP_COMBINED
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
@@ -412,6 +412,8 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
     for col in fields:
         value = record.get(col.source_path)
         key = (dataset.manifest_id, col.source_path)
+        if value == 0 and key in SCALAR_ZERO_AS_MISSING:
+            value = None
         if col.category_part:
             values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
         elif _number(value) and (

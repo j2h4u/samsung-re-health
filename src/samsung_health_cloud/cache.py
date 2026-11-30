@@ -506,12 +506,16 @@ class HealthCache:
             )
             return {row[0] for row in rows}
 
-    def has_field_value(self, manifest_id: str, field: str, *, numeric: bool = False) -> bool:
+    def has_field_value(
+        self, manifest_id: str, field: str, *, numeric: bool = False, nonzero: bool = False
+    ) -> bool:
         condition = (
             "fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999"
             if numeric
             else "fields.type NOT IN ('null', 'array', 'object')"
         )
+        if nonzero:
+            condition += " AND fields.value != 0"
         with self._connect() as db:
             return (
                 db.execute(

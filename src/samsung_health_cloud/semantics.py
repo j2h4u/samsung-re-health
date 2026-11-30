@@ -110,6 +110,9 @@ APK_SCORE_MAPPING = f"{APK_SLEEP_ITEM}#L145-L179 + {APK_SCORE_FACTORS}#L179-L193
 
 ENERGY_SCORE = "com.samsung.shealth.vitality_score"
 SLEEP_COMBINED = "com.samsung.shealth.sleep_combined"
+BLOOD_PRESSURE = "com.samsung.health.blood_pressure"
+SKIN_TEMPERATURE = "com.samsung.health.skin_temperature"
+SCALAR_ZERO_AS_MISSING = frozenset({(BLOOD_PRESSURE, "mean")})
 ENERGY_SCORE_COMPONENTS = {
     "sleep_score": "Sleep",
     "activity_score": "Activity",
@@ -118,6 +121,36 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    (BLOOD_PRESSURE, "systolic"): _registry("Systolic blood pressure", unit="mmHg"),
+    (BLOOD_PRESSURE, "diastolic"): _registry("Diastolic blood pressure", unit="mmHg"),
+    (BLOOD_PRESSURE, "mean"): _registry(
+        "Mean blood pressure reported by Samsung; zero is treated as missing", unit="mmHg"
+    ),
+    ("com.samsung.health.exercise", "sweat_loss"): _registry(
+        "Samsung's estimated sweat loss during the workout", unit="mL"
+    ),
+    ("com.samsung.health.oxygen_saturation", "min"): _registry(
+        "Minimum SpO₂ during the session", unit="percent"
+    ),
+    ("com.samsung.health.oxygen_saturation", "max"): _registry(
+        "Maximum SpO₂ during the session", unit="percent"
+    ),
+    ("com.samsung.health.oxygen_saturation", "low_duration"): _registry(
+        "Time during the session with SpO₂ below 90%", unit="s"
+    ),
+    (SKIN_TEMPERATURE, "baseline"): _registry("Personal skin temperature baseline", unit="°C"),
+    (SKIN_TEMPERATURE, "lower_bound"): _registry(
+        "Lower bound of the personal skin temperature range", unit="°C"
+    ),
+    (SKIN_TEMPERATURE, "upper_bound"): _registry(
+        "Upper bound of the personal skin temperature range", unit="°C"
+    ),
+    (SKIN_TEMPERATURE, "min"): _registry(
+        "Minimum measured skin temperature in the session", unit="°C"
+    ),
+    (SKIN_TEMPERATURE, "max"): _registry(
+        "Maximum measured skin temperature in the session", unit="°C"
+    ),
     **{
         (ENERGY_SCORE, field): _registry(
             f"{label} component score in Samsung Energy Score", unit="score"

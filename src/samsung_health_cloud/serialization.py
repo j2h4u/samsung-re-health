@@ -9,6 +9,8 @@ import math
 import zlib
 from typing import Any
 
+from .semantics import SCALAR_ZERO_AS_MISSING
+
 __all__ = ["envelope", "error_envelope", "format_output", "redact_raw_records", "redact_secrets"]
 
 _SECRET_KEYS = {
@@ -182,7 +184,9 @@ def is_visible_record_field(field: str) -> bool:
     return field.lower() in _SAFE_RECORD_KEYS and field.lower() not in _FORBIDDEN_RECORD_KEYS
 
 
-def project_numeric_fields(record: dict[str, Any], fields: list[str]) -> dict[str, Any]:
+def project_numeric_fields(
+    record: dict[str, Any], fields: list[str], *, manifest_id: str
+) -> dict[str, Any]:
     """Project approved measurements and their timestamps."""
     projected = {
         key: record[key]
@@ -194,6 +198,8 @@ def project_numeric_fields(record: dict[str, Any], fields: list[str]) -> dict[st
     }
     for field in fields:
         value = record.get(field)
+        if value == 0 and (manifest_id, field) in SCALAR_ZERO_AS_MISSING:
+            value = None
         projected[field] = (
             value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
         )
