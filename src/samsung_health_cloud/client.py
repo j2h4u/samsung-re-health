@@ -20,8 +20,8 @@ from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import CategoryObservation, grouped_analysis, utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry
-from .metric_forms import UnreadableMeasurementPayload, iter_measurements, metric_form
-from .samsung_field_dictionary import CATEGORY_SCALES
+from .metric_forms import UnreadableMeasurementPayload, _number, iter_measurements, metric_form
+from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -249,10 +249,9 @@ class SamsungHealthLocalClient:
             form = metric_form(manifest, field)
             if form is None:
                 raise UsageError("unsupported measurement field")
-            scale = CATEGORY_SCALES.get((manifest, field)) if form.shape == "scalar" else None
-
-            def decode_category(value):
-                return CategoryObservation("records", *scale.decode(value))
+            scale = CATEGORY_SCALES.get((manifest, field))
+            scope = "records" if form.shape == "scalar" else "points"
+            include_numeric = scale is None or isinstance(scale, ScoreCategoryScale)
 
             if form.shape == "scalar" and scale is None:
                 schemas, _ = load_registry(self.config.cache_path)
@@ -285,9 +284,13 @@ class SamsungHealthLocalClient:
                         read_ns += time.monotonic_ns() - read_start
                         records_processed += 1
                     try:
-                        yield from iter_measurements(
-                            record, form, decode_category=decode_category if scale else None
-                        )
+                        for instant, value in iter_measurements(
+                            record, form, include_unrated=scale is not None
+                        ):
+                            if scale is not None:
+                                yield instant, CategoryObservation(scope, *scale.decode(value))
+                            if include_numeric and _number(value):
+                                yield instant, value
                     except UnreadableMeasurementPayload:
                         unreadable_records += 1
 
@@ -299,8 +302,8 @@ class SamsungHealthLocalClient:
                     until_ms=end,
                     group_by=group_by,
                     timezone=self.config.timezone,
-                    category_scales={"records": scale} if scale else None,
-                    include_numeric=scale is None,
+                    category_scales={scope: scale} if scale else None,
+                    include_numeric=include_numeric,
                 )
             finally:
                 if _stats is not None:
@@ -320,7 +323,7 @@ class SamsungHealthLocalClient:
                 "buckets": buckets,
             }
             if scale:
-                result["category_scales"] = {"records": scale.describe()}
+                result["category_scales"] = {scope: scale.describe()}
             if unreadable_records:
                 result["unreadable_records"] = unreadable_records
             return result

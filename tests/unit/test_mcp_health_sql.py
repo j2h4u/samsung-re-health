@@ -12,6 +12,76 @@ def packed(value):
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
 
+def test_stress_score_categories_follow_samsung_display_ranges(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    manifest = "com.samsung.shealth.stress"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    t = 1700000000000
+    cases = [
+        (0, "Relaxed"),
+        (10, "Relaxed"),
+        (10.1, "Low"),
+        (20, "Low"),
+        (20.1, "Moderate"),
+        (80, "Moderate"),
+        (80.1, "High"),
+        (100, "High"),
+        (-1, None),
+        (101, None),
+        (None, None),
+    ]
+    points = [
+        {"start_time": t + i, "score": score, "level": i % 2} for i, (score, _) in enumerate(cases)
+    ]
+    cache.upsert_documents(
+        manifest,
+        [{"data": {"start_time": t, "end_time": t + len(points), "binning_data": packed(points)}}],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    field = "binning_data.score"
+    window = {"since": "2023-11-14", "until": "2023-11-14"}
+    inventory = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})
+    analysis = invoke_tool(
+        server, "analyze", {"health_type": manifest, "field": field, "group_by": "day", **window}
+    )
+    assert inventory["ok"] and analysis["ok"], (inventory, analysis)
+    scale = analysis["data"]["category_scales"]["points"]
+    assert scale == inventory["data"]["category_scales"]["points"]
+    assert scale["source_kind"] == "derived_from_score"
+    overview = invoke_tool(server, "inventory", {"manifest_id": manifest})
+    form = next(f for f in overview["data"]["measurement_forms"] if f["field"] == field)
+    assert form["category_scales"]["points"] == scale
+    bucket = analysis["data"]["buckets"][0]
+    assert bucket["count"] == 10
+    assert bucket["category_distributions"]["points"] == {
+        "rated_count": 8,
+        "total_count": 11,
+        "missing_count": 1,
+        "unknown_count": 2,
+        "invalid_count": 0,
+        "categories": [
+            {"label": label, "count": 2, "share": 0.25}
+            for label in ("Relaxed", "Low", "Moderate", "High")
+        ],
+    }
+    result = invoke_tool(
+        server,
+        "query",
+        {
+            "sql": "SELECT score, score_category, score_status FROM stress_points ORDER BY time_ms",
+            "tables": ["stress_points"],
+            **window,
+        },
+    )
+    assert result["ok"], result
+    assert result["data"]["rows"] == [
+        [score, label, "rated" if label else "missing" if score is None else "unknown"]
+        for score, label in cases
+    ]
+
+
 def test_inventory_serializes_enum_keys_and_redacts_nested_secrets(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

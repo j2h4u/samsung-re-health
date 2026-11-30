@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
-from .metric_forms import EXERCISE
+from .metric_forms import EXERCISE, STRESS, _number
 
 
 class Category(NamedTuple):
@@ -53,6 +53,47 @@ class CategoryScale:
         }
 
 
+@dataclass(frozen=True)
+class ScoreCategoryScale:
+    name: str
+    revision: int
+    labels: dict[int, str]
+    colors: dict[int, str]
+    evidence: str
+
+    def decode(self, score) -> Category:
+        if score is None:
+            return Category(None, "missing")
+        if _number(score) and score >= 0:
+            for upper, label in self.labels.items():
+                if score <= upper:
+                    return Category(label, "rated")
+        return Category(None, "unknown")
+
+    def describe(self) -> dict:
+        entries = []
+        lower = 0
+        for upper, label in self.labels.items():
+            entries.append(
+                {
+                    "label": label,
+                    "color": self.colors[upper],
+                    "minimum": lower,
+                    "minimum_inclusive": not entries,
+                    "maximum": upper,
+                    "maximum_inclusive": True,
+                }
+            )
+            lower = upper
+        return {
+            "name": self.name,
+            "revision": self.revision,
+            "source_kind": "derived_from_score",
+            "evidence": self.evidence,
+            "ordered_categories": entries,
+        }
+
+
 MYOTEST_SCORE = "additional_internal.Myotest.*.chart_data.score"
 MYOTEST_OVERALL = "additional_internal.Myotest.*.overall_score"
 _MYOTEST_SCALE = CategoryScale(
@@ -65,6 +106,13 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    (STRESS, "binning_data.score"): ScoreCategoryScale(
+        "samsung_stress_display",
+        1,
+        {10: "Relaxed", 20: "Low", 80: "Moderate", 100: "High"},
+        {10: "blue", 20: "green", 80: "yellow", 100: "orange"},
+        "Samsung Health Android 7.1.4.003, StressLevel and tracker display",
+    ),
     (EXERCISE, MYOTEST_SCORE): _MYOTEST_SCALE,
     (EXERCISE, MYOTEST_OVERALL): _MYOTEST_SCALE,
     ("com.samsung.shealth.activity_level", "activity_level"): CategoryScale(

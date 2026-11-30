@@ -224,6 +224,28 @@ def _table_prefix(manifest_id: str) -> str:
     return manifest_id.replace(".", "_")
 
 
+def _category_columns(manifest, field, column_name):
+    scale = CATEGORY_SCALES.get((manifest, field))
+    if scale is None:
+        return ()
+    return (
+        SqlColumn(
+            column_name + "_category",
+            "TEXT",
+            field,
+            meaning=f"{scale.name} revision {scale.revision}",
+            category_part="label",
+        ),
+        SqlColumn(
+            column_name + "_status",
+            "TEXT",
+            field,
+            meaning="rated, missing, unknown or invalid",
+            category_part="status",
+        ),
+    )
+
+
 def sql_datasets(
     cache: HealthCache, cache_path: Path, *, manifest_id: str | None = None
 ) -> dict[str, SqlDataset]:
@@ -290,25 +312,7 @@ def sql_datasets(
             unit = SEMANTICS.get((mid, field), {}).get("unit") or item.get("attributes", {}).get(
                 "unit"
             )
-            if scale:
-                fields.extend(
-                    (
-                        SqlColumn(
-                            field + "_category",
-                            "TEXT",
-                            field,
-                            meaning=f"{scale.name} revision {scale.revision}",
-                            category_part="label",
-                        ),
-                        SqlColumn(
-                            field + "_status",
-                            "TEXT",
-                            field,
-                            meaning="rated, missing, unknown or invalid",
-                            category_part="status",
-                        ),
-                    )
-                )
+            fields.extend(_category_columns(mid, field, field))
             fields.append(
                 SqlColumn(
                     field,
@@ -369,6 +373,9 @@ def sql_datasets(
             for form in forms:
                 column_name = form.selector if shape == "summary" else form.value_key
                 cols.append(SqlColumn(column_name, "REAL", form.field, form.unit))
+            if shape != "summary":
+                for form in forms:
+                    cols.extend(_category_columns(mid, form.field, form.value_key))
             result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
     return result
 
@@ -448,6 +455,11 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
                     *projected,
                 )
         return
+    category_fields = [
+        (form.value_key, scale)
+        for form in forms
+        if (scale := CATEGORY_SCALES.get((dataset.manifest_id, form.field))) is not None
+    ]
     for index, item in enumerate(payload):
         if not isinstance(item, dict):
             continue
@@ -460,7 +472,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
         ):
             continue
         projected = tuple(v if _number(v := item.get(form.value_key)) else None for form in forms)
-        if any(v is not None for v in projected):
+        if category_fields or any(v is not None for v in projected):
             prefix = (
                 record_id,
                 axis,
@@ -478,7 +490,10 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
                     if isinstance(exercise_id, str) and exercise_id
                     else None,
                 )
-            yield (*prefix, *projected)
+            categories = tuple(
+                part for key, scale in category_fields for part in scale.decode(item.get(key))
+            )
+            yield (*prefix, *projected, *categories)
 
 
 def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone):

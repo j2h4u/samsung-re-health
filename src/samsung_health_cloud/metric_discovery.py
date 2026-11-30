@@ -398,6 +398,9 @@ def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
         for (name, path), form in sorted({**DESCRIBED_FORMS, **FORMS}.items())
         if name == manifest_id
     ]
+    for form in forms:
+        if scale := CATEGORY_SCALES.get((manifest_id, form["field"])):
+            form["category_scales"] = {"points": scale.describe()}
     if manifest_id == EXERCISE:
         forms.extend(
             {
@@ -524,7 +527,8 @@ def field_detail(
     if nested_form:
         result["unit"] = result["unit"] or nested_form.unit
     if scale:
-        result["category_scales"] = {"workouts" if overall else "records": scale.describe()}
+        scope = "workouts" if overall else "points" if nested_form else "records"
+        result["category_scales"] = {scope: scale.describe()}
         result["grouped_analysis_supported"] = bool(active and allow_records)
     if definition:
         data_type = next(
