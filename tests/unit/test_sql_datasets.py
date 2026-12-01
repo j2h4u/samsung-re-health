@@ -1372,3 +1372,94 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
                     manifest, field=field, since="2024-01-01", until="2024-01-01", group_by="day"
                 )
                 assert result["unit"] == "count" and result["buckets"][0]["mean"] == value
+
+
+def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_path):
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    path = tmp_path / "cache.sqlite"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.activity.day_summary"
+    with cache._connect() as db:
+        db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    day = 1704067200000
+    payload = {
+        "mActivityList": [
+            {"mStartTime": 0, "mEndTime": 600000, "mDuration": 600000},
+            {"mStartTime": 1, "mEndTime": 2, "mDuration": 2},
+            {"mStartTime": True, "mEndTime": 2, "mDuration": 1},
+            {"mStartTime": 86399999, "mEndTime": 86400000, "mDuration": 1},
+            {"mStartTime": 5, "mEndTime": 4, "mDuration": 0},
+            {},
+        ],
+        "mUnitDataList": [
+            {"mStartTime": 0, "mTimeUnit": 600000},
+            {"mStartTime": 85800000, "mTimeUnit": 600000},
+            {"mStartTime": 86400000, "mTimeUnit": 1},
+            {"mStartTime": 3, "mTimeUnit": "600000"},
+        ],
+    }
+    cache.upsert_documents(
+        manifest,
+        [
+            {"data": {"datauuid": "one", "day_time": day, "extra_data": packed(payload)}},
+            {"data": {"datauuid": "two", "day_time": day + 86400000, "extra_data": payload}},
+            {"data": {"datauuid": "missing", "day_time": day}},
+            {"data": {"datauuid": "invalid-date", "day_time": day + 1, "extra_data": payload}},
+        ],
+    )
+    tables = sql_datasets(cache, path, manifest_id=manifest)
+    names = ("activity_day_intervals", "activity_day_units")
+    selected = tuple(tables[name] for name in names)
+    server = create_mcp_server(
+        HealthConfig(cache_path=path, timezone="Asia/Almaty"), allow_records=True
+    )
+    inventory = invoke_tool(server, "inventory", {"manifest_id": manifest})["data"]
+    assert set(names) <= {table["name"] for table in inventory["sql_tables"]}
+    assert selected[0].columns[2].source_path == "extra_data.mActivityList[]"
+    assert selected[1].columns[-1].unit == "ms"
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=day - 5 * 3600000,
+        until_ms=day + 17 * 3600000,
+        timezone=ZoneInfo("Asia/Almaty"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        intervals, units = (list(rows[name]) for name in names)
+    assert [row[1:] for row in intervals] == [
+        ("2024-01-01", 0, 0, 600000, 600000),
+        ("2024-01-01", 3, 86399999, 86400000, 1),
+    ]
+    assert [row[1:] for row in units] == [
+        ("2024-01-01", 0, 0, 600000),
+        ("2024-01-01", 1, 85800000, 600000),
+    ]
+    assert intervals[0][0] == units[0][0]
+    deadline = time.monotonic() + 5
+    with dataset_rows(
+        cache,
+        selected,
+        since_ms=day - 5 * 3600000,
+        until_ms=day + 17 * 3600000,
+        timezone=ZoneInfo("Asia/Almaty"),
+        deadline=deadline,
+        unreadable={},
+    ) as rows:
+        result = execute_sql(
+            "SELECT i.day, i.start_offset_ms, u.duration_ms FROM activity_day_intervals i "
+            "JOIN activity_day_units u ON i.record_id = u.record_id "
+            "AND i.start_offset_ms = u.start_offset_ms",
+            {
+                table.name: SqlTable(
+                    tuple((c.name, c.sql_type) for c in table.columns), rows[table.name]
+                )
+                for table in selected
+            },
+            deadline=deadline,
+        )
+    assert result["rows"] == [["2024-01-01", 0, 600000]]

@@ -335,9 +335,13 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
             if manifest != mid:
                 continue
             cols = (
-                SqlColumn("record_id", "TEXT"),
-                SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
-                SqlColumn("day", "TEXT"),
+                (SqlColumn("record_id", "TEXT"), SqlColumn("day", "TEXT", "day_time"))
+                if spec.anchor_source == "day_time"
+                else (
+                    SqlColumn("record_id", "TEXT"),
+                    SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
+                    SqlColumn("day", "TEXT"),
+                )
             )
             if mid == EXERCISE:
                 cols += (SqlColumn("workout_id", "TEXT"),)
@@ -348,7 +352,13 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                     SqlColumn(category_prefix + "_scale_id", "TEXT"),
                     SqlColumn(category_prefix + "_category_code", "TEXT"),
                 )
-            result[name] = SqlDataset(mid, name, cols, "relative", "relative")
+            result[name] = SqlDataset(
+                mid,
+                name,
+                cols,
+                "utc_midnight_date" if spec.anchor_source == "day_time" else "relative",
+                "relative",
+            )
         if mid in (SLEEP, SLEEP_STAGE, ALERTED_STRESS, ALERTED_HEART_RATE):
             name = prefix + "_intervals"
             cols = (

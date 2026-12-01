@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from .measurement_values import is_measurement_number
-from .metric_forms import EXERCISE, UnreadableMeasurementPayload
+from .metric_forms import ACTIVITY_DAY, EXERCISE, UnreadableMeasurementPayload
 from .myotest import project_myotest_workout
 from .stored_payloads import decode_payload
 
@@ -18,6 +18,25 @@ class RelativeTable:
 
 
 RELATIVE_TABLES = {
+    (ACTIVITY_DAY, "activity_day_intervals"): RelativeTable(
+        "extra_data",
+        (
+            ("point_index", "INTEGER", "extra_data.mActivityList[]", None),
+            ("start_offset_ms", "INTEGER", "extra_data.mActivityList[].mStartTime", "ms"),
+            ("end_offset_ms", "INTEGER", "extra_data.mActivityList[].mEndTime", "ms"),
+            ("duration_ms", "INTEGER", "extra_data.mActivityList[].mDuration", "ms"),
+        ),
+        anchor_source="day_time",
+    ),
+    (ACTIVITY_DAY, "activity_day_units"): RelativeTable(
+        "extra_data",
+        (
+            ("point_index", "INTEGER", "extra_data.mUnitDataList[]", None),
+            ("start_offset_ms", "INTEGER", "extra_data.mUnitDataList[].mStartTime", "ms"),
+            ("duration_ms", "INTEGER", "extra_data.mUnitDataList[].mTimeUnit", "ms"),
+        ),
+        anchor_source="day_time",
+    ),
     (EXERCISE, "running_dynamics_points"): RelativeTable(
         "additional_internal",
         (
@@ -139,6 +158,28 @@ def relative_rows(name, record):
         raise UnreadableMeasurementPayload from exc
     if not isinstance(payload, dict):
         raise UnreadableMeasurementPayload
+    if name in ("activity_day_intervals", "activity_day_units"):
+        intervals = name == "activity_day_intervals"
+        collection = payload.get("mActivityList" if intervals else "mUnitDataList")
+        if collection is None:
+            return
+        for index, item in enumerate(_list(collection)):
+            if not isinstance(item, dict):
+                continue
+            keys = (
+                ("mStartTime", "mEndTime", "mDuration")
+                if intervals
+                else ("mStartTime", "mTimeUnit")
+            )
+            values = tuple(item.get(key) for key in keys)
+            if any(type(value) is not int or value < 0 or value > 86_400_000 for value in values):
+                continue
+            if intervals and (values[1] <= values[0] or values[2] != values[1] - values[0]):
+                continue
+            if not intervals and (values[1] == 0 or values[0] + values[1] > 86_400_000):
+                continue
+            yield index, *values
+        return
     if name == "stress_calibration_bins":
         version = payload.get("version")
         base_hr, decay_time = record.get("base_hr"), record.get("decay_time")

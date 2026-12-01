@@ -445,13 +445,19 @@ def project_record(
             yield row, None
     elif dataset.source == "relative":
         start_time = record.get(RELATIVE_TABLES[(dataset.manifest_id, dataset.name)].anchor_source)
-        if not is_epoch_millis(start_time) or not since_ms <= start_time <= until_ms:
-            return
-        prefix = (
-            record_id,
-            start_time,
-            datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat(),
-        )
+        if dataset.time_axis == "utc_midnight_date":
+            day = _utc_day(start_time)
+            if day is None or not start <= start_time <= end:
+                return
+            prefix = (record_id, day)
+        else:
+            if not is_epoch_millis(start_time) or not since_ms <= start_time <= until_ms:
+                return
+            prefix = (
+                record_id,
+                start_time,
+                datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat(),
+            )
         if dataset.manifest_id == EXERCISE:
             prefix += (record_id,)
         for row in relative_rows(dataset.name, record):
