@@ -286,11 +286,30 @@ def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
         )
     )
     cache.upsert_documents(
-        manifest, [{"data": {"datauuid": "c", "day_time": 1704067200000, "active_calorie": 0}}]
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "c",
+                    "day_time": 1704067200000,
+                    "active_calorie": 0,
+                    "total_exercise_calories": 0,
+                }
+            }
+        ],
     )
     with SamsungHealthLocalClient(HealthConfig(cache_path=path, timezone="Europe/Paris")) as client:
         result = client.analyze(
             manifest, field="active_calorie", since="2024-01-01", until="2024-01-01", group_by="day"
         )
+        exercise = client.analyze(
+            manifest,
+            field="total_exercise_calories",
+            since="2024-01-01",
+            until="2024-01-01",
+            group_by="day",
+        )
     assert result["unit"] == "kcal"
     assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]
+    assert exercise["unit"] == "kcal"
+    assert [(b["count"], b["mean"]) for b in exercise["buckets"]] == [(1, 0)]

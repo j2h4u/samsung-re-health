@@ -404,6 +404,8 @@ def sql_datasets(
             if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
                 continue
             scalar_schema[path[0]] = item
+        if mid == "com.samsung.shealth.calories_burned":
+            scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
         for manifest, field in CATEGORY_SCALES:
             if manifest == mid and "." not in field:
                 scalar_schema.setdefault(field, {})

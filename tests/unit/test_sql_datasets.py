@@ -972,7 +972,8 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
                     "rest_calorie": 100,
                     "tef_calorie": 10,
                 }
-            }
+            },
+            {"data": {"datauuid": "exercise", "day_time": day, "total_exercise_calories": 0}},
         ],
     )
     table = sql_datasets(cache, path)["com_samsung_shealth_calories_burned_scalars"]
@@ -986,10 +987,18 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
         deadline=time.monotonic() + 5,
         unreadable={},
     ) as rows:
-        row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
+        projected = [
+            dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
+        ]
+    row = next(row for row in projected if row["rest_calorie"] is not None)
     assert (row["day"], row["active_calorie"], row["rest_calorie"], row["tef_calorie"]) == (
         "2024-01-01",
         0,
         100,
         10,
+    )
+    assert row["total_exercise_calories"] is None
+    assert (
+        next(row for row in projected if row["rest_calorie"] is None)["total_exercise_calories"]
+        == 0
     )

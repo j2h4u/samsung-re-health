@@ -157,6 +157,16 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ("tef_calorie", "Samsung thermic effect of food"),
         )
     },
+    ("com.samsung.shealth.calories_burned", "total_exercise_calories"): {
+        "meaning": "Samsung reported exercise calories; not total daily calories",
+        "unit": "kcal",
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "CaloriesBurnedData.createHealthData writes exerciseCalorie to total_exercise_calories",
+            "apk_version": "7.1.4.003",
+            "caveat": "JADX output is reconstructed; the field is absent from the manifest XML.",
+        },
+    },
     **{
         ("com.samsung.health.respiratory_rate", field): _registry(meaning, unit="breaths/min")
         for field, meaning in (
