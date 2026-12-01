@@ -141,6 +141,24 @@ ENERGY_SCORE_COMPONENTS = {
 
 SEMANTICS: dict[tuple[str, str], dict] = {
     **{
+        ("com.samsung.shealth.activity.day_summary", field): _registry(meaning, unit=unit)
+        for field, meaning, unit in (
+            ("walk_time", "Samsung daily walking time", "ms"),
+            ("run_time", "Samsung daily running time", "ms"),
+            ("floor_count", "Samsung daily floor count", "count"),
+            ("move_hourly_count", "Samsung daily move hourly count", "count"),
+        )
+    },
+    ("com.samsung.shealth.activity.day_summary", "longest_active_time"): {
+        "meaning": "Samsung longest active period during the day",
+        "unit": "ms",
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "Samsung Health 7.1.4.003 ActivityDaySummary and activity aggregation",
+            "caveat": "APK bytecode shows this duration derived from activity session times.",
+        },
+    },
+    **{
         ("com.samsung.shealth.alerted_heart_rate", field): _registry(meaning, unit="bpm")
         for field, meaning in (
             ("threshold", "Samsung alert threshold"),

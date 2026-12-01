@@ -1002,3 +1002,64 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
         next(row for row in projected if row["rest_calorie"] is None)["total_exercise_calories"]
         == 0
     )
+
+
+def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
+    from samsung_health_cloud import SamsungHealthLocalClient
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.activity.day_summary"
+    units = {
+        "walk_time": "ms",
+        "run_time": "ms",
+        "longest_active_time": "ms",
+        "floor_count": "count",
+        "move_hourly_count": "count",
+    }
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][manifest] = {"fields": [{"path": [field], "type": "float"} for field in units]}
+    registry.write_text(json.dumps(data))
+    day = 1704067200000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "day",
+                    "day_time": day,
+                    **{field: index for index, field in enumerate(units)},
+                }
+            }
+        ],
+    )
+    config = HealthConfig(cache_path=path, timezone="UTC")
+    server = create_mcp_server(config, allow_records=True)
+    for field, unit in units.items():
+        detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+        assert detail["unit"] == unit
+        assert detail["grouped_analysis_supported"]
+    table = sql_datasets(cache, path)["com_samsung_shealth_activity_day_summary_scalars"]
+    assert {c.name: c.unit for c in table.columns if c.name in units} == units
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=day,
+        until_ms=day + 86399999,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
+    assert row["day"] == "2024-01-01"
+    assert [row[field] for field in units] == list(range(5))
+    with SamsungHealthLocalClient(config) as client:
+        for index, (field, unit) in enumerate(units.items()):
+            result = client.analyze(
+                manifest, field=field, since="2024-01-01", until="2024-01-01", group_by="day"
+            )
+            assert result["unit"] == unit
+            assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, index)]
