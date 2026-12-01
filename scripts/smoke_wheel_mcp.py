@@ -20,7 +20,7 @@ def _send_json(proc: subprocess.Popen, msg: dict) -> None:
     proc.stdin.flush()
 
 
-def _responses(proc: subprocess.Popen) -> queue.Queue:
+def _responses(proc: subprocess.Popen) -> tuple[queue.Queue, threading.Thread]:
     assert proc.stdout is not None
     responses: queue.Queue = queue.Queue()
 
@@ -29,8 +29,9 @@ def _responses(proc: subprocess.Popen) -> queue.Queue:
             responses.put(line)
         responses.put(None)
 
-    threading.Thread(target=read_responses, daemon=True).start()
-    return responses
+    reader = threading.Thread(target=read_responses, daemon=True)
+    reader.start()
+    return responses, reader
 
 
 def _recv_json(responses: queue.Queue, timeout: float = 5.0) -> dict:
@@ -57,7 +58,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         env=env,
     )
 
-    responses = _responses(proc)
+    responses, reader = _responses(proc)
     try:
         # 1. Initialize protocol handshake
         init_req = {
@@ -233,6 +234,12 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
+        reader.join()
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
 
 
 def main() -> int:

@@ -12,14 +12,17 @@ def test_receive_preserves_multiple_responses():
         stdout=subprocess.PIPE,
         text=True,
     )
+    responses, reader = _responses(proc)
     try:
-        responses = _responses(proc)
-        assert _recv_json(responses) == {"id": 1}
-        assert _recv_json(responses) == {"id": 2}
+        first = _recv_json(responses)
+        second = _recv_json(responses)
+        assert first == {"id": 1}
+        assert second == {"id": 2}
         with pytest.raises(EOFError):
             _recv_json(responses)
     finally:
         proc.wait()
+        reader.join()
         proc.stdout.close()
 
 
@@ -33,20 +36,24 @@ def test_receive_times_out_on_partial_response():
         stdout=subprocess.PIPE,
         text=True,
     )
+    responses, reader = _responses(proc)
     try:
         with pytest.raises(TimeoutError):
-            _recv_json(_responses(proc), timeout=0.1)
+            _recv_json(responses, timeout=0.1)
     finally:
         proc.terminate()
         proc.wait()
+        reader.join()
         proc.stdout.close()
 
 
 def test_receive_reports_closed_stdout():
     proc = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, text=True)
+    responses, reader = _responses(proc)
     try:
         with pytest.raises(EOFError):
-            _recv_json(_responses(proc))
+            _recv_json(responses)
     finally:
         proc.wait()
+        reader.join()
         proc.stdout.close()
