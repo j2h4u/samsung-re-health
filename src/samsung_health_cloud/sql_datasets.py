@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -29,23 +28,14 @@ from .scale_catalog import catalog_rows, category_values, scale_id, scales
 from .sql_projection import document_references, opaque_id, project_record
 from .sql_schema import SqlDataset, build_sql_datasets
 
-_DOCUMENT_TIME_FILTERS = {
-    "best_records": "json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?",
-    "cycle_predictions": "json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?",
-    "sleep_coaching_sessions": (
-        "json_extract(envelope_json, '$.data.end_date') >= ?"
-        " AND json_extract(envelope_json, '$.data.start_date') <= ?"
-    ),
-    "sleep_coaching_missions": f"""
-        EXISTS (
-            SELECT 1 FROM documents AS session
-            WHERE session.manifest_id = '{SLEEP_COACHING_SESSION}'
-              AND session.document_id = json_extract(documents.envelope_json, '$.data.session_id')
-              AND json_valid(session.envelope_json)
-              AND json_extract(session.envelope_json, '$.data.end_date') >= ?
-              AND json_extract(session.envelope_json, '$.data.start_date') <= ?
-        )
-    """,
+_DOCUMENT_SELECTIONS = {
+    "best_records": "best_record_date",
+    "cycle_predictions": "cycle_date",
+    "sleep_coaching_sessions": "coaching_session_dates",
+    "sleep_coaching_missions": "coaching_mission_dates",
+    "com_samsung_shealth_exercise_route_scalars": "create",
+    "exercise_photos": "start",
+    "mood_entries": "start",
 }
 
 
@@ -55,59 +45,33 @@ def sql_datasets(cache: HealthCache, cache_path: Path, *, manifest_id: str | Non
     return build_sql_datasets(schemas, names, manifest_id=manifest_id)
 
 
-def _candidate_documents(db, dataset, start, end):
-    if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms:
-        return db.execute(
-            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ?",
-            (dataset.manifest_id,),
-        )
-    elif condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
-        return db.execute(
-            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
-            + condition,
-            (dataset.manifest_id, start, end),
-        )
-    elif dataset.name == "com_samsung_shealth_exercise_route_scalars":
-        return db.execute(
-            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND create_time BETWEEN ? AND ?",
-            (dataset.manifest_id, start, end),
-        )
-    elif dataset.name in ("exercise_photos", "mood_entries"):
-        return db.execute(
-            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND start_time BETWEEN ? AND ?",
-            (dataset.manifest_id, start, end),
-        )
-    else:
-        return db.execute(
-            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
-            (dataset.manifest_id, start, end),
-        )
+def _candidate_documents(snapshot, dataset, start, end):
+    selection = (
+        "all"
+        if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms
+        else _DOCUMENT_SELECTIONS.get(dataset.name, "overlap")
+    )
+    return snapshot.document_candidates(
+        dataset.manifest_id, since_ms=start, until_ms=end, selection=selection
+    )
 
 
-def _document_links(db, dataset, record, start, end, timezone):
+def _document_links(snapshot, dataset, record, start, end, timezone):
     session_id, exercise_id = document_references(dataset, record, start, end, timezone)
-    session_bounds = None
-    exercise_linked = False
-    if session_id is not None:
-        session_bounds = db.execute(
-            "SELECT json_extract(envelope_json, '$.data.start_date'), "
-            "json_extract(envelope_json, '$.data.end_date') FROM documents "
-            "WHERE manifest_id = ? AND document_id = ? AND json_valid(envelope_json)",
-            (SLEEP_COACHING_SESSION, session_id),
-        ).fetchone()
-    if exercise_id is not None:
-        exercise_linked = bool(
-            db.execute(
-                "SELECT 1 FROM documents WHERE manifest_id = ? AND document_id = ?",
-                (EXERCISE, exercise_id),
-            ).fetchone()
-        )
+    session_bounds = (
+        snapshot.session_bounds(SLEEP_COACHING_SESSION, session_id)
+        if session_id is not None
+        else None
+    )
+    exercise_linked = (
+        snapshot.has_document(EXERCISE, exercise_id) if exercise_id is not None else False
+    )
     return session_bounds, exercise_linked
 
 
-def _myotest_rows(db, dataset, start, end, timezone, check_document, on_unreadable, classify):
+def _myotest_rows(snapshot, dataset, start, end, timezone, check_document, on_unreadable, classify):
     for document_id, start_time, points, ratings in iter_myotest_workouts(
-        db,
+        snapshot,
         since_ms=start,
         until_ms=end,
         check_document=check_document,
@@ -142,15 +106,9 @@ def dataset_rows(
     ages_dataset: SqlDataset | None = None,
 ):
     """Stream selected tables from one read-only snapshot, within shared input budgets."""
-    db = sqlite3.connect(
-        cache.path.resolve().as_uri() + "?mode=ro",
-        uri=True,
-        timeout=max(0, min(1, deadline - time.monotonic())),
-    )
-    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-    try:
-        db.execute("BEGIN")
-        db.execute("SELECT count(*) FROM manifests").fetchone()
+    with cache.projection_snapshot(
+        deadline=deadline, timeout=max(0, min(1, deadline - time.monotonic()))
+    ) as snapshot:
         count = size = 0
 
         def check_document(length):
@@ -191,24 +149,27 @@ def dataset_rows(
                     unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
 
                 yield from _myotest_rows(
-                    db, dataset, start, end, timezone, check_document, on_unreadable, classify
+                    snapshot,
+                    dataset,
+                    start,
+                    end,
+                    timezone,
+                    check_document,
+                    on_unreadable,
+                    classify,
                 )
                 return
-            cursor = _candidate_documents(db, dataset, start, end)
+            cursor = _candidate_documents(snapshot, dataset, start, end)
             for document_id, length in cursor:
                 check_document(length)
-                key = (dataset.manifest_id, document_id)
-                envelope = db.execute(
-                    "SELECT envelope_json FROM documents WHERE manifest_id = ? AND document_id = ?",
-                    key,
-                ).fetchone()[0]
+                envelope = snapshot.envelope_json(dataset.manifest_id, document_id)
                 try:
                     record = json.loads(envelope).get("data")
                     if not isinstance(record, dict):
                         raise ValueError("Invalid record")
                     record_id = opaque_id(dataset.manifest_id, document_id)
                     session_bounds, exercise_linked = _document_links(
-                        db, dataset, record, start, end, timezone
+                        snapshot, dataset, record, start, end, timezone
                     )
                     for row, variant in project_record(
                         dataset,
@@ -263,9 +224,3 @@ def dataset_rows(
             return raw_rows(dataset)
 
         yield {dataset.name: rows(dataset) for dataset in datasets}
-    except sqlite3.OperationalError as exc:
-        if time.monotonic() >= deadline:
-            raise SamsungHealthCloudError("SQL projection deadline exceeded") from exc
-        raise
-    finally:
-        db.close()

@@ -36,10 +36,10 @@ from .semantics import (
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
-_SLEEP = "com.samsung.health.sleep"
-_SLEEP_STAGE = "com.samsung.health.sleep_stage"
-_MOVEMENT = "com.samsung.health.movement"
-_ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
+SLEEP = "com.samsung.health.sleep"
+SLEEP_STAGE = "com.samsung.health.sleep_stage"
+MOVEMENT = "com.samsung.health.movement"
+ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
 _SQL_ONLY_FIELDS = {
     ("com.samsung.health.food_info", "metric_serving_amount"),
     ("com.samsung.health.food_intake", "amount"),
@@ -105,7 +105,7 @@ class SqlDataset:
         }
 
 
-_CYCLE_DATES = (
+CYCLE_DATES = (
     "menstruation_start_date",
     "menstruation_end_date",
     "fertile_window_start_date",
@@ -117,7 +117,7 @@ _CYCLE_DATES = (
     "next_menstruation_start_date",
     "next_menstruation_end_date",
 )
-_CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
+CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
 
 _DOCUMENT_TABLES = {
     "com.samsung.shealth.exercise.route": (
@@ -145,9 +145,9 @@ _DOCUMENT_TABLES = {
                 SqlColumn(
                     field.removesuffix("_date") + "_day", "TEXT", field, meaning="UTC calendar date"
                 )
-                for field in _CYCLE_DATES
+                for field in CYCLE_DATES
             ),
-            *(SqlColumn(field, "INTEGER", field, unit="day") for field in _CYCLE_LENGTHS),
+            *(SqlColumn(field, "INTEGER", field, unit="day") for field in CYCLE_LENGTHS),
             SqlColumn(
                 "ovulation_status",
                 "INTEGER",
@@ -349,7 +349,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                     SqlColumn(category_prefix + "_category_code", "TEXT"),
                 )
             result[name] = SqlDataset(mid, name, cols, "relative", "relative")
-        if mid in (_SLEEP, _SLEEP_STAGE, _ALERTED_STRESS, ALERTED_HEART_RATE):
+        if mid in (SLEEP, SLEEP_STAGE, ALERTED_STRESS, ALERTED_HEART_RATE):
             name = prefix + "_intervals"
             cols = (
                 SqlColumn("record_id", "TEXT"),
@@ -358,7 +358,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                 SqlColumn("duration_ms", "INTEGER", unit="ms"),
                 SqlColumn("day", "TEXT"),
             )
-            if mid not in (_ALERTED_STRESS, ALERTED_HEART_RATE):
+            if mid not in (ALERTED_STRESS, ALERTED_HEART_RATE):
                 cols += (SqlColumn("sleep_id", "TEXT"),)
             if mid == ALERTED_HEART_RATE:
                 cols += tuple(
@@ -371,7 +371,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                     ),
                     *_category_columns(mid, "tag_id", "alert_type"),
                 )
-            if mid == _SLEEP_STAGE:
+            if mid == SLEEP_STAGE:
                 cols += (
                     SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
                     *_category_columns(mid, "stage", "stage"),
@@ -413,7 +413,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                     SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung")
                 )
                 continue
-            if mid == _SLEEP_STAGE and field == "stage":
+            if mid == SLEEP_STAGE and field == "stage":
                 continue
             scale = scales().get((mid, field))
             categorical = isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get(
@@ -477,7 +477,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
             if name == mid:
                 key = (form.source, form.shape, form.collection_path, form.time_field)
                 groups.setdefault(key, []).append(form)
-        if mid == _MOVEMENT:
+        if mid == MOVEMENT:
             form = DESCRIBED_FORMS[(mid, "binning_data.activity_level")]
             groups[(form.source, form.shape, form.collection_path, form.time_field)] = [form]
         for (source, shape, collection, time_field), forms in groups.items():

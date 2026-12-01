@@ -29,12 +29,12 @@ from .semantics import (
     SEMANTICS,
 )
 from .sql_schema import (
-    _ALERTED_STRESS,
-    _CYCLE_DATES,
-    _CYCLE_LENGTHS,
-    _MOVEMENT,
-    _SLEEP,
-    _SLEEP_STAGE,
+    ALERTED_STRESS,
+    CYCLE_DATES,
+    CYCLE_LENGTHS,
+    MOVEMENT,
+    SLEEP,
+    SLEEP_STAGE,
 )
 
 
@@ -165,7 +165,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
         end = item.get("end_time")
         if not _instant(axis) or (
             (not _instant(end) or end < axis or end < since_ms or axis > until_ms)
-            if dataset.manifest_id == _MOVEMENT
+            if dataset.manifest_id == MOVEMENT
             else not since_ms <= axis <= until_ms
         ):
             continue
@@ -215,7 +215,7 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
         or start > until_ms
     ):
         return None
-    if dataset.manifest_id in (_ALERTED_STRESS, ALERTED_HEART_RATE):
+    if dataset.manifest_id in (ALERTED_STRESS, ALERTED_HEART_RATE):
         row = (
             record_id,
             start,
@@ -234,9 +234,9 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
             )
         return row
     sleep_id = record_id
-    if dataset.manifest_id == _SLEEP_STAGE:
+    if dataset.manifest_id == SLEEP_STAGE:
         parent = record.get("sleep_id")
-        sleep_id = opaque_id(_SLEEP, parent) if isinstance(parent, str) and parent else None
+        sleep_id = opaque_id(SLEEP, parent) if isinstance(parent, str) and parent else None
     row = (
         record_id,
         start,
@@ -245,7 +245,7 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
         datetime.fromtimestamp(start / 1000, timezone).date().isoformat(),
         sleep_id,
     )
-    if dataset.manifest_id == _SLEEP_STAGE:
+    if dataset.manifest_id == SLEEP_STAGE:
         stage = record.get("stage")
         row += (stage if type(stage) is int else None,) + classify(
             (dataset.manifest_id, "stage"), stage
@@ -329,13 +329,13 @@ def _document_row(
         )
     if dataset.name == "cycle_predictions":
         first = record.get("menstruation_start_date")
-        dates = tuple(_utc_day(record.get(field)) for field in _CYCLE_DATES)
+        dates = tuple(_utc_day(record.get(field)) for field in CYCLE_DATES)
         if dates[0] is None or not start <= first <= end:
             return None
         return (
             record_id,
             *dates,
-            *(integer(field) for field in _CYCLE_LENGTHS),
+            *(integer(field) for field in CYCLE_LENGTHS),
             integer("ovulation_status"),
             integer("is_menstrual_cycle_completed"),
         )
