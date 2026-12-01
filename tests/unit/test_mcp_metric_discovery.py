@@ -249,7 +249,7 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
         (
             "respiratory_rate",
             {"average": 15, "lower_limit": 0, "upper_limit": 0},
-            {"lower_limit", "upper_limit"},
+            set(),
             ("breaths/min",) * 3,
         ),
         (
@@ -338,9 +338,6 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     cache.upsert_documents(
         mid, [{"data": {"start_time": 1704067200000, "day_time": 1704067200000, **values}}]
     )
-    if stream == "respiratory_rate" and missing:
-        raw = next(cache.iter_records(mid, since_ms=0, until_ms=1800000000000))
-        assert raw["lower_limit"] == raw["upper_limit"] == 0
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2024-01-01", "until": "2024-01-01"}
 

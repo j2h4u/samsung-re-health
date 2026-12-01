@@ -124,10 +124,6 @@ VITALS_MEASUREMENTS = {
     "skin_temp": ("sleeping skin temperature", "°C"),
 }
 SCALAR_MISSING_VALUES = {
-    **{
-        ("com.samsung.health.respiratory_rate", field): 0
-        for field in ("lower_limit", "upper_limit")
-    },
     (BLOOD_PRESSURE, "mean"): 0,
     (VITALS, "skin_temp_baseline"): -1,
     **{
@@ -148,8 +144,18 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         ("com.samsung.health.respiratory_rate", field): _registry(meaning, unit="breaths/min")
         for field, meaning in (
             ("average", "Average respiratory rate"),
-            ("lower_limit", "Post-processed respiratory rate lower limit"),
-            ("upper_limit", "Post-processed respiratory rate upper limit"),
+            (
+                "lower_limit",
+                "Post-processed respiratory rate lower limit. Paired zero bounds were observed "
+                "as a source marker in 27 records with positive average and flag 0; "
+                "they do not establish a personal range.",
+            ),
+            (
+                "upper_limit",
+                "Post-processed respiratory rate upper limit. Paired zero bounds were observed "
+                "as a source marker in 27 records with positive average and flag 0; "
+                "they do not establish a personal range.",
+            ),
         )
     },
     ("com.samsung.health.respiratory_rate", "is_outlier"): _registry(
