@@ -1,9 +1,0 @@
-[Unit]
-Description=Discover and refresh Samsung Health metric descriptions
-
-[Service]
-Type=oneshot
-WorkingDirectory=%h/repos/j2h4u/samsung-re-health
-ExecStart=/bin/bash -o pipefail -c "/usr/bin/python3 deploy/metric_registry_sources.py --cache /srv/samsung-health/.local/share/samsung-health-cloud/health.sqlite3 --source-dir /srv/samsung-health/.manifest-catalog/sources | /usr/bin/docker compose --profile catalog run --pull never --no-deps -i -T --name samsung-health-metric-registry samsung-metric-registry"
-ExecStopPost=-/usr/bin/docker rm -f samsung-health-metric-registry
-TimeoutStartSec=5min

@@ -1,9 +1,0 @@
-[Unit]
-Description=Observe Samsung Health manifest metadata daily
-
-[Timer]
-OnCalendar=*-*-* 03:10:00 Asia/Almaty
-Persistent=true
-
-[Install]
-WantedBy=timers.target

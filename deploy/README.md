@@ -2,9 +2,16 @@
 
 From the repository root on the `deploy` branch:
 
+For an existing installation, disable the legacy timers and socket as described below before starting the workers.
+
 ```sh
-install -d -m 0700 /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal
+install -d -m 0700 /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal \
+  /srv/samsung-health/.sync-trigger \
+  /srv/samsung-health/.manifest-catalog/{sources,socket,state} \
+  /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
 docker compose up -d --build --wait samsung-health
+docker compose up -d samsung-sync-worker
+docker compose --profile metadata up -d --wait samsung-metadata-worker
 ```
 
 The Gateway catalog entry uses `http://samsung-health/mcp` on `mcp-private-noauth`; prefix its tool names once with `samsung-health__` (for example, `samsung-health__sync_status`). Persistent state lives in `/srv/samsung-health`, owned by UID/GID 1000 with mode 0700. The MCP container mounts its `.local` subdirectory. The account master file is available to the login and sync services.
@@ -19,51 +26,20 @@ Filters include `--since`, `--until`, `--component`, `--event`, `--tool`, `--out
 
 Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
-The persistent `samsung-sync-worker` handles scheduled and manual sync requests. It runs at :20 and :50 Asia/Almaty, uses a 512 MiB budget and a 20-minute hard timeout, and resumes interrupted work from saved checkpoints. The private socket and durable schedule state share `/srv/samsung-health/.sync-trigger` (owned by UID 1000, mode 0700).
+The sync worker runs every 30 minutes at `:20` and `:50` in Asia/Almaty and accepts on-demand refresh requests over the private Unix socket. Use `sync_status` to inspect mirror freshness and per-stream `last_successful_sync_ms` timestamps. Set `refresh: true` to request a run; `refresh_accepted` confirms admission, not completion. `sync_in_progress` reports whether synchronization is running. Inspect the worker with `docker compose logs samsung-sync-worker`. Deployed mode does not enable the standalone direct `sync` tool or its `--allow-sync` option. Each sync retains a 512 MiB transfer budget.
 
-To switch from the old host timer and socket, first disable both sources and drain the existing sync before starting the worker:
+The metadata worker runs two independent daily schedules in Asia/Almaty: the metric registry at 03:05 and the catalog observer at 03:10. The registry discovers names from the mirror catalog and optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`, revisits previously discovered entries, and follows parent names advertised by Samsung. It publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`. The observer reports metadata and status counts; these do not prove account authorization or data availability and do not activate catalog entries.
 
-```sh
-systemctl --user disable --now samsung-health-sync.timer samsung-health-refresh.socket
-systemctl --user stop 'samsung-health-refresh@*.service'
-systemctl --user is-active samsung-health-sync.service
-```
+Start the sync worker before the metadata services: it keeps SQLite WAL sidecars available to the broker. The offline broker mounts the mirror and approved source directory read-only and has no network access or credentials. It exposes only manifest names and the catalog fields `manifest_id`, `schema_revision`, and `manifest_version` over a private Unix socket. The metadata worker mounts that socket, the review-authorized catalog key, registry, state, and journal; it does not mount the mirror or archives. Compose waits for a successful broker HTTP readiness check before starting the metadata worker. The directories created above must be owned by UID/GID 1000 and have mode 0700. Inspect status with `docker compose --profile metadata ps` and results with `docker compose --profile metadata logs samsung-metadata-worker`. The `catalog` profile keeps the one-shot commands available for explicit maintenance.
 
-Wait until the last command reports inactive; do not stop an active sync. Then build the image, create the private directory if needed, and start the worker before recreating MCP:
+At cutover, disable the legacy sync, catalog, and metric registry user timers and the refresh socket before starting the workers:
 
 ```sh
-install -d -m 0700 /srv/samsung-health/.sync-trigger
-docker compose build samsung-health
-docker compose up -d samsung-sync-worker
-docker compose up -d --force-recreate samsung-health
+systemctl --user disable --now samsung-health-sync.timer samsung-health-catalog.timer \
+  samsung-health-metric-registry.timer samsung-health-refresh.socket
 ```
 
-`sync_status` reads the mirror even if the worker is unavailable; `refresh: true` asks the worker to accept a run. Acceptance does not mean completion. To inspect the worker's current run, last result, last successful run, and next scheduled time, run `docker compose --profile sync run --rm samsung-sync sync-status`. To request a full sync, run `docker compose --profile sync run --rm samsung-sync sync --all-types --max-download-mib 512`. Worker-managed requests reject incompatible options. Standalone CLI operations without the socket setting retain their existing behavior.
-
-The catalog observer runs independently at 03:10 Asia/Almaty. Install and enable it with:
-
-```sh
-install -Dm644 deploy/samsung-health-catalog.service ~/.config/systemd/user/samsung-health-catalog.service
-install -Dm644 deploy/samsung-health-catalog.timer ~/.config/systemd/user/samsung-health-catalog.timer
-systemctl --user daemon-reload
-systemctl --user enable --now samsung-health-catalog.timer
-```
-
-It reads only `manifest_id`, `schema_revision`, and `manifest_version` from the mirror through the host's Python standard library in read-only mode, then pipes that JSON into the catalog container. The container mounts `/srv/samsung-health/.manifest-catalog/.env` read-only and the shared journal directory read-write; it has no account-token mounts, mirror mount, or exposed port. It needs outbound network access to resolve manifest metadata and uses the already installed local image without pulling. The observer reports metadata and status counts; these do not prove authorization for the health account or confirm data availability. It does not inspect health records or automatically activate catalog entries. Check the timer with `systemctl --user status samsung-health-catalog.timer` and the latest result with `journalctl --user -u samsung-health-catalog.service`. A failed catalog run does not stop the sync timer, which runs every 30 minutes.
-
-The metric registry runs daily at 03:05 Asia/Almaty. It discovers names in the mirror catalog and in optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`. It also revisits previously discovered entries and follows parent names advertised by Samsung. Samsung export archives are checked on demand. The service downloads full XML for new or changed revisions and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`.
-
-```sh
-install -d -m 0700 /srv/samsung-health/.manifest-catalog/sources \
-  /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
-install -Dm644 deploy/samsung-health-metric-registry.service ~/.config/systemd/user/samsung-health-metric-registry.service
-install -Dm644 deploy/samsung-health-metric-registry.timer ~/.config/systemd/user/samsung-health-metric-registry.timer
-systemctl --user daemon-reload
-systemctl --user start samsung-health-metric-registry.service
-systemctl --user enable --now samsung-health-metric-registry.timer
-```
-
-Check the latest refresh with `journalctl --user -u samsung-health-metric-registry.service`. The registry records what Samsung advertises for discovered names. Account data coverage and stream activation have their own checks.
+No data migration script is needed. Remove the retired user unit files and reload the user manager as part of host cleanup after cutover.
 
 The first sync of each data type downloads a snapshot and records Samsung's checkpoint. An existing mirror goes through this step once because the previous sync did not store cloud checkpoints. Later runs fetch updates and deletions since the last saved checkpoint. Each run has a 512 MiB budget for transferred response bodies. If a run reaches the budget, a later run can continue from the last committed checkpoint.
 
