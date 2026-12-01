@@ -444,6 +444,7 @@ def sql_datasets(
                         SLEEP_COMBINED,
                         EXERCISE_MAX_HEART_RATE,
                         VITALS,
+                        "com.samsung.health.advanced_glycation_endproduct",
                         "com.samsung.shealth.activity.day_summary",
                         "com.samsung.shealth.calories_burned",
                         "com.samsung.shealth.exercise.hr_zone",

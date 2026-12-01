@@ -140,6 +140,15 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    ("com.samsung.health.advanced_glycation_endproduct", "percent"): {
+        "meaning": "Samsung AGEs score percentage used in its charts; definition is not established",
+        "unit": "percent",
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "Samsung Health Android 7.1.4.003, TrackerAgeScoreData.getScorePercent and gm40.a",
+            "caveat": "The denominator and whether this represents a population percentile are unconfirmed.",
+        },
+    },
     ("com.samsung.health.ecg", "sample_count"): _registry(
         "Number of samples in Samsung ECG recording", unit="count"
     ),

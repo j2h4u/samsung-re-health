@@ -1150,3 +1150,50 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
         next(c for c in distribution["categories"] if c["label"] == "INCONCLUSIVE_OTHER")["count"]
         == 3
     )
+
+
+def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
+    from samsung_health_cloud import SamsungHealthLocalClient
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.health.advanced_glycation_endproduct"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][manifest] = {
+        "fields": [{"path": ["score"], "type": "int"}, {"path": ["percent"], "type": "int"}]
+    }
+    registry.write_text(json.dumps(data))
+    day = 1704099600000
+    cache.upsert_documents(
+        manifest, [{"data": {"datauuid": "age", "day_time": day, "score": 250, "percent": 0}}]
+    )
+    config = HealthConfig(cache_path=path, timezone="UTC")
+    detail = invoke_tool(
+        create_mcp_server(config, allow_records=True),
+        "inventory",
+        {"manifest_id": manifest, "field": "percent"},
+    )["data"]
+    assert detail["unit"] == "percent" and detail["grouped_analysis_supported"]
+    assert "unconfirmed" in detail["documented_semantics"]["provenance"]["caveat"]
+    table = sql_datasets(cache, path)["com_samsung_health_advanced_glycation_endproduct_scalars"]
+    assert next(c for c in table.columns if c.name == "percent").unit == "percent"
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=day - 36000000,
+        until_ms=day + 36000000,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
+    assert (row["day"], row["score"], row["percent"]) == ("2024-01-01", 250, 0)
+    with SamsungHealthLocalClient(config) as client:
+        result = client.analyze(
+            manifest, field="percent", since="2024-01-01", until="2024-01-01", group_by="day"
+        )
+    assert result["unit"] == "percent"
+    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]
