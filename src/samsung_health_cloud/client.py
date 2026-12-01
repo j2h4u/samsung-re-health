@@ -8,7 +8,7 @@ import httpx
 
 from .account_operations import sdk_doctor, sdk_status
 from .analysis_engine import HealthAnalysisEngine
-from .analysis_request import analyze_grouped, analyze_health
+from .analysis_request import analyze_request, daily_analysis
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
@@ -109,7 +109,7 @@ class SamsungHealthLocalClient:
             target_day = date.fromisoformat(day)
         else:
             target_day = day
-        return self._analytics.summary(target_day)
+        return daily_analysis(self._analytics, "summary", target_day)
 
     @_publication_read
     def analyze(
@@ -126,27 +126,15 @@ class SamsungHealthLocalClient:
         field: str | None = None,
         _stats: dict[str, int] | None = None,
     ) -> dict[str, object]:
-        if group_by is not None or field is not None:
-            return analyze_grouped(
-                self._cache,
-                self._catalog_store,
-                self.config,
-                health_type,
-                period=period,
-                latest=latest,
-                since=since,
-                until=until,
-                all_history=all_history,
-                compare=compare,
-                group_by=group_by,
-                field=field,
-                _stats=_stats,
-            )
-        return analyze_health(
+        return analyze_request(
+            self._cache,
             self._analysis_engine,
             self._catalog_store,
             self.config,
             health_type,
+            group_by=group_by,
+            field=field,
+            _stats=_stats,
             period=period,
             latest=latest,
             since=since,

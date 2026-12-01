@@ -24,6 +24,46 @@ from .semantics import SCALAR_MISSING_VALUES
 from .universal import resolve_manifest
 
 
+def daily_analysis(analytics, command, day):
+    if command == "steps":
+        return analytics.steps(day)
+    if command == "sleep":
+        return analytics.sleep(day)
+    if command == "heart-rate":
+        return analytics.heart_rate(day)
+    if command == "weight":
+        return analytics.latest_weight(until=day)
+    if command == "summary":
+        return analytics.summary(day)
+    raise ValueError(f"unknown report command: {command}")
+
+
+def analyze_request(
+    cache,
+    engine,
+    catalog_store,
+    config,
+    health_type,
+    *,
+    group_by=None,
+    field=None,
+    _stats=None,
+    **options,
+):
+    if group_by is not None or field is not None:
+        return analyze_grouped(
+            cache,
+            catalog_store,
+            config,
+            health_type,
+            group_by=group_by,
+            field=field,
+            _stats=_stats,
+            **options,
+        )
+    return analyze_health(engine, catalog_store, config, health_type, **options)
+
+
 def analyze_grouped(
     cache,
     catalog_store,
@@ -231,6 +271,8 @@ def analyze_health(
     until,
     all_history,
     compare,
+    today=None,
+    specialized=True,
 ):
     if compare is not None and compare != "previous":
         raise UsageError(
@@ -255,16 +297,16 @@ def analyze_health(
     if since_ms is not None and until_ms is not None and since_ms > until_ms:
         raise UsageError("since timestamp must not be after until timestamp")
 
-    today = datetime.now(tz=config.timezone).date()
+    today = today or datetime.now(tz=config.timezone).date()
 
-    if norm_type in ("sleep", "com.samsung.health.sleep"):
+    if specialized and norm_type in ("sleep", "com.samsung.health.sleep"):
         if period or since or until or all_history or compare:
             raise UsageError(
                 "sleep analysis only supports --latest or default (no range selectors)"
             )
         return engine.sleep_latest()
 
-    if norm_type in ("activity", "steps", "com.samsung.shealth.step_daily_trend"):
+    if specialized and norm_type in ("activity", "steps", "com.samsung.shealth.step_daily_trend"):
         if latest:
             raise UsageError("activity analysis does not support --latest")
         if all_history:
@@ -275,14 +317,14 @@ def analyze_health(
             )
         if since or until:
             return engine.activity_interval(
-                since_ms or 0,
-                until_ms or 9_223_372_036_854_775_807,
+                since_ms if since_ms is not None else 0,
+                until_ms if until_ms is not None else MAX_MS,
                 compare_previous=(compare == "previous"),
             )
         sel_period = period or "week"
         s, u = period_bounds(sel_period, today, tz=config.timezone)
         return engine.activity_interval(s, u, compare_previous=(compare == "previous"))
-    if norm_type in ("exercise", "com.samsung.health.exercise"):
+    if specialized and norm_type in ("exercise", "com.samsung.health.exercise"):
         if latest:
             raise UsageError("exercise analysis does not support --latest")
         sel_period = None if all_history or since or until else period or "week"
@@ -312,8 +354,8 @@ def analyze_health(
     if since or until:
         return engine.generic(
             resolved.manifest_id,
-            since_ms or 0,
-            until_ms or 9_223_372_036_854_775_807,
+            since_ms if since_ms is not None else 0,
+            until_ms if until_ms is not None else MAX_MS,
         )
     sel_period = period or "week"
     s, u = period_bounds(sel_period, today, tz=config.timezone)

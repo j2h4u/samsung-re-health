@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
-from .analysis_request import analyze_exercise, exercise_previous_bounds
+from .analysis_request import analyze_request, daily_analysis, exercise_previous_bounds
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog import ManifestInfo
@@ -31,17 +32,7 @@ def daily_report(
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     analytics = HealthAnalytics(cache, timezone=tz)
     day = parse_day(day_value, timezone=tz)
-    if command == "steps":
-        return analytics.steps(day)
-    if command == "sleep":
-        return analytics.sleep(day)
-    if command == "heart-rate":
-        return analytics.heart_rate(day)
-    if command == "weight":
-        return analytics.latest_weight(until=day)
-    if command == "summary":
-        return analytics.summary(day)
-    raise ValueError(f"unknown report command: {command}")
+    return daily_analysis(analytics, command, day)
 
 
 def _validate_analysis_options(args: argparse.Namespace, query: str) -> None:
@@ -124,49 +115,37 @@ def analysis_report(
     engine = HealthAnalysisEngine(cache, timezone=tz)
     query = args.query.lower().replace("-", "_")
     _validate_analysis_options(args, query)
-    if query in {"sleep", "night", "sleep_analysis"}:
-        return engine.sleep_latest()
-    if query in {"activity", "distance", "steps", "step_daily_trend"}:
-        since_ms, until_ms = _analysis_bounds(args)
-        result = engine.activity_interval(
-            since_ms, until_ms, compare_previous=args.compare == "previous"
-        )
+    aliases = {
+        **dict.fromkeys(("sleep", "night", "sleep_analysis"), "sleep"),
+        **dict.fromkeys(("activity", "distance", "steps", "step_daily_trend"), "activity"),
+        **dict.fromkeys(("exercise", "workout"), "exercise"),
+    }
+    selected = aliases.get(query, args.query)
+    since_ms, until_ms = _analysis_bounds(args) if selected != "sleep" else (0, 0)
+    today = (
+        datetime.fromtimestamp(since_ms / 1000, tz).date()
+        if not (args.all_history or args.since or args.until) and selected != "sleep"
+        else None
+    )
+    result = analyze_request(
+        cache,
+        engine,
+        SimpleNamespace(load=lambda: manifests),
+        SimpleNamespace(timezone=tz),
+        selected,
+        period=args.period,
+        latest=args.latest,
+        since=args.since,
+        until=args.until,
+        all_history=args.all_history,
+        compare=args.compare,
+        today=today,
+        specialized=query in aliases,
+    )
+    if selected == "activity":
         result["period"] = args.period or "week"
-        return result
-    since_ms, until_ms = _analysis_bounds(args)
-    if query in {"exercise", "workout"}:
-        period = None if args.all_history or args.since or args.until else args.period or "week"
-        result = analyze_exercise(
-            engine,
-            since_ms,
-            until_ms,
-            compare=args.compare,
-            period=period,
-            today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
-            timezone=tz,
-            bounded=bool(args.since and args.until),
-        )
-        if "comparison" in result:
-            result["comparison_previous"] = result.pop("comparison")["previous_period"]
-        return result
-    return _generic_report(engine, args, manifests, since_ms, until_ms)
-
-
-def _generic_report(
-    engine: HealthAnalysisEngine,
-    args: argparse.Namespace,
-    manifests: list[ManifestInfo],
-    since_ms: int,
-    until_ms: int,
-) -> dict:
-    manifest = resolve_manifest(manifests, args.query)
-    if args.latest:
-        return engine.generic_latest(manifest.manifest_id)
-    result = engine.generic(manifest.manifest_id, since_ms, until_ms)
-    result.update({"since_ms": since_ms, "until_ms": until_ms})
-    if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
-        width = until_ms - since_ms + 1
-        result["comparison_previous"] = engine.generic(
-            manifest.manifest_id, since_ms - width, until_ms - width
-        )
+    elif selected == "exercise" and "comparison" in result:
+        result["comparison_previous"] = result.pop("comparison")["previous_period"]
+    elif query not in aliases and not args.latest:
+        result.update({"since_ms": since_ms, "until_ms": until_ms})
     return result
