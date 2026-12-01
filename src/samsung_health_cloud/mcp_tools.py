@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import socket
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,7 @@ from .exceptions import SamsungHealthError, UsageError
 from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
 from .state import StateStore
+from .sync_control import request as sync_request
 
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
 
@@ -146,7 +146,7 @@ class SamsungHealthMcpServer:
             try:
                 if not self.sync_trigger_socket:
                     raise UsageError("Background refresh is not configured.")
-                self._request_refresh()
+                refresh_run = self._request_refresh()
             except BaseException:
                 ops_journal.emit("mcp", "refresh_queued", run_id=run_id, outcome="rejected")
                 raise
@@ -156,32 +156,16 @@ class SamsungHealthMcpServer:
                 **client.cache_status(),
                 "sync_in_progress": client.cache.sync_in_progress(),
                 "refresh_accepted": refresh,
+                **({"refresh_run_id": refresh_run["run_id"]} if refresh else {}),
             }
 
-    def _request_refresh(self) -> None:
-        deadline = time.monotonic() + 2.0
+    def _request_refresh(self) -> dict:
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(2.0)
-                connection.connect(str(self.sync_trigger_socket))
-                response = b""
-                while len(response) <= len(b"accepted\n"):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError
-                    connection.settimeout(remaining)
-                    chunk = connection.recv(len(b"accepted\n") + 1 - len(response))
-                    if not chunk:
-                        break
-                    response += chunk
-        except OSError as exc:
+            return sync_request(self.sync_trigger_socket, "POST", "/sync")
+        except (OSError, ValueError) as exc:
             raise SamsungHealthError(
                 "Refresh request failed; check that the local refresh service is running and accessible."
             ) from exc
-        if response != b"accepted\n":
-            raise SamsungHealthError(
-                "Refresh service returned an unexpected response; check the local refresh service."
-            )
 
     def _tool_read_records(
         self,

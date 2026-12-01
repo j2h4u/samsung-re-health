@@ -32,7 +32,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
 
     def sync(_server, **_kwargs):
         sync_started.set()
-        return {"read_completed_during_sync": release_sync.wait(3)}
+        return {"read_completed_during_sync": release_sync.wait(3), "run_id": "test-run"}
 
     async def exercise(app):
         async with (

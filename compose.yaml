@@ -45,9 +45,28 @@ services:
     environment:
       <<: *journal-environment
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+      SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET: /run/samsung-health-sync/request.sock
     volumes:
       - *journal-volume
       - /srv/samsung-health:/data
+      - /srv/samsung-health/.sync-trigger:/run/samsung-health-sync:ro
+
+  samsung-sync-worker:
+    image: j2h4u/samsung-health:local
+    restart: unless-stopped
+    init: true
+    entrypoint: ["python", "-m", "samsung_health_cloud.sync_worker"]
+    environment:
+      <<: *journal-environment
+      SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
+    volumes:
+      - *journal-volume
+      - /srv/samsung-health:/data
+      - type: bind
+        source: /srv/samsung-health/.sync-trigger
+        target: /run/samsung-health-sync
+        bind:
+          create_host_path: false
 
   samsung-catalog:
     profiles: [catalog]

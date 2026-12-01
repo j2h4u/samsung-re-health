@@ -54,6 +54,7 @@ from .models import DeviceProfile
 from .serialization import envelope, error_envelope, format_output
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
+from .sync_control import request as sync_request
 from .universal import resolve_manifest
 
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
@@ -532,7 +533,20 @@ def main(argv: list[str] | None = None) -> int:
     out_fmt = getattr(args, "output", "json")
     try:
         _validate_cli_args_early(args)
-        data, exit_code = _dispatch(args)
+        worker_socket = os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET")
+        if args.command == "sync-status" or (args.command == "sync" and worker_socket):
+            if not worker_socket:
+                raise UsageError("Sync worker socket is not configured")
+            if args.command == "sync" and (args.force or not args.all_types or args.max_download_mib not in (None, 512)):
+                raise UsageError("Worker sync requires --all-types, a 512 MiB budget, and no --force")
+            try:
+                data = sync_request(worker_socket, "POST" if args.command == "sync" else "GET",
+                                    "/sync" if args.command == "sync" else "/sync/status")
+            except (OSError, ValueError) as exc:
+                raise StateError("Sync worker is unavailable") from exc
+            exit_code = 0
+        else:
+            data, exit_code = _dispatch(args)
         # Wrap in versioned JSON response envelope
         env = envelope(data)
         print(format_output(env, output_format=out_fmt))

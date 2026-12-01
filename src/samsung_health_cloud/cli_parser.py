@@ -217,6 +217,8 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--force", action="store_true", help="Ignorer la fraîcheur du cache")
     sync.add_argument("--max-download-mib", type=int, help="Limite des réponses HTTP (Mio)")
 
+    subparsers.add_parser("sync-status", help="État du service de synchronisation")
+
     subparsers.add_parser("cache-status", help="État synthétique du cache local")
 
     types_parser = subparsers.add_parser(

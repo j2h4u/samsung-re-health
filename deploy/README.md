@@ -19,27 +19,26 @@ Filters include `--since`, `--until`, `--component`, `--event`, `--tool`, `--out
 
 Both services use the account-verified manifest catalog stored in the cache SQLite database. This includes the measured stress series and its histogram under `com.samsung.shealth.stress` and `com.samsung.shealth.stress.histogram`.
 
-The user timer runs the sync container every 30 minutes at `:20` and `:50` past each hour in Asia/Almaty, offset from the catalog observer at 03:10. Install the supplied service and timer under `~/.config/systemd/user/` and reload the user manager. Start `samsung-health-sync.service` for the first run and inspect the outcome with `journalctl --user -u samsung-health-sync.service`. Check that a second run fetches only changes before enabling `samsung-health-sync.timer`.
+The persistent `samsung-sync-worker` handles scheduled and manual sync requests. It runs at :20 and :50 Asia/Almaty, uses a 512 MiB budget and a 20-minute hard timeout, and resumes interrupted work from saved checkpoints. The private socket and durable schedule state share `/srv/samsung-health/.sync-trigger` (owned by UID 1000, mode 0700).
 
-The MCP refresh socket is opt-in. It exposes no command or Docker socket to the container: an MCP request connects to the host Unix socket with no payload, and the fixed bridge asks the user systemd manager to queue `samsung-health-sync.service`. Concurrent requests are coalesced by systemd while that service is queued or running. For this path, MCP receives a read-only bind of only the trigger directory; UID 1000 can connect to the socket, whose mode is 0600. Install the sync job first, then the socket bridge, and only then recreate the MCP container so its bind mount exists:
+To switch from the old host timer and socket, first disable both sources and drain the existing sync before starting the worker:
 
 ```sh
-install -Dm644 deploy/samsung-health-sync.service ~/.config/systemd/user/samsung-health-sync.service
-install -Dm644 deploy/samsung-health-sync.timer ~/.config/systemd/user/samsung-health-sync.timer
-install -Dm644 'deploy/samsung-health-refresh@.service' ~/.config/systemd/user/samsung-health-refresh@.service
-install -Dm644 deploy/samsung-health-refresh.socket ~/.config/systemd/user/samsung-health-refresh.socket
-systemctl --user daemon-reload
-systemctl --user start samsung-health-sync.service
+systemctl --user disable --now samsung-health-sync.timer samsung-health-refresh.socket
+systemctl --user stop 'samsung-health-refresh@*.service'
+systemctl --user is-active samsung-health-sync.service
 ```
 
-After confirming the first sync completed, enable the periodic timer and on-demand socket and recreate the MCP service:
+Wait until the last command reports inactive; do not stop an active sync. Then build the image, create the private directory if needed, and start the worker before recreating MCP:
 
 ```sh
-systemctl --user enable --now samsung-health-sync.timer samsung-health-refresh.socket
+install -d -m 0700 /srv/samsung-health/.sync-trigger
+docker compose build samsung-health
+docker compose up -d samsung-sync-worker
 docker compose up -d --force-recreate samsung-health
 ```
 
-Use `sync_status` to inspect mirror freshness and per-stream `last_successful_sync_ms` timestamps. Set `refresh: true` to ask the configured socket to queue a run; `refresh_accepted` is true only after the socket acknowledges the request, and does not mean the run completed. `sync_in_progress` reports whether synchronization is running. Host operators can check completion or failure with `journalctl --user -u samsung-health-sync.service`. Check the timer's next run with `systemctl --user list-timers samsung-health-sync.timer`. Disable the socket with `systemctl --user disable --now samsung-health-refresh.socket` to remove the request path. Deployed mode does not enable the standalone direct `sync` tool or its `--allow-sync` option. The sync job retains its existing 512 MiB transfer budget.
+`sync_status` reads the mirror even if the worker is unavailable; `refresh: true` asks the worker to accept a run. Acceptance does not mean completion. To inspect the worker's current run, last result, last successful run, and next scheduled time, run `docker compose --profile sync run --rm samsung-sync sync-status`. To request a full sync, run `docker compose --profile sync run --rm samsung-sync sync --all-types --max-download-mib 512`. Worker-managed requests reject incompatible options. Standalone CLI operations without the socket setting retain their existing behavior.
 
 The catalog observer runs independently at 03:10 Asia/Almaty. Install and enable it with:
 
