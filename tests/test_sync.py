@@ -191,3 +191,42 @@ def test_cli_sync_journal_captures_failure_before_synchronizer(tmp_path, monkeyp
     assert rows[0][1] == rows[1][1]
     assert rows[1][2] == "error"
     assert "secret" not in repr(rows)
+
+
+def test_each_page_is_committed_before_the_next_request(tmp_path: Path):
+    cache = HealthCache(tmp_path / "health.sqlite3")
+
+    class CheckingClient:
+        def list_documents(self, **kwargs):
+            if kwargs["page_token"] is None:
+                return {
+                    "documents": [document("snapshot")],
+                    "pagingStartedAt": 100,
+                    "hasNext": True,
+                    "nextPageToken": "next",
+                }
+            assert cache.snapshot_progress(MANIFEST.manifest_id, MANIFEST.schema_revision) == (
+                "next",
+                100,
+            )
+            assert cache.total_records() == 1
+            return {"documents": [], "pagingStartedAt": 100, "hasNext": False}
+
+        def list_events(self, **kwargs):
+            if kwargs["checkpoint"] == 100:
+                assert cache.checkpoint(MANIFEST.manifest_id) == 100
+                return {
+                    "updated": [{"id": "event", "document": document("event")}],
+                    "deleted": [],
+                    "checkPoint": 101,
+                    "hasNext": True,
+                }
+            assert kwargs["checkpoint"] == 101
+            assert cache.checkpoint(MANIFEST.manifest_id) == 101
+            assert cache.total_records() == 2
+            return {"updated": [], "deleted": [], "checkPoint": 101, "hasNext": False}
+
+    result = CacheSynchronizer(cache, CheckingClient(), cloud_authorization="test").sync(
+        [MANIFEST], force=True
+    )
+    assert result["synced_manifests"] == 1
