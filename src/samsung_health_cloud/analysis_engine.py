@@ -397,6 +397,81 @@ def summarize_exercise(rows: list[dict]) -> dict:
     }
 
 
+def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
+    """Summarize valid stages clipped to the selected sleep session."""
+    stage_names = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
+    minutes = {name: 0.0 for name in stage_names.values()}
+    valid_stages: list[tuple[dict, int, float, float]] = []
+    invalid_stage_values = invalid_stage_intervals = 0
+    for row in stages:
+        stage_code = row.get("stage")
+        if (
+            not isinstance(stage_code, int)
+            or isinstance(stage_code, bool)
+            or stage_code not in stage_names
+        ):
+            invalid_stage_values += 1
+            continue
+        row_start, row_end = row.get("start_time"), row.get("end_time")
+        if (
+            not isinstance(row_start, (int, float))
+            or not isinstance(row_end, (int, float))
+            or row_end < row_start
+        ):
+            invalid_stage_intervals += 1
+            continue
+        clipped_start, clipped_end = (
+            max(float(start), float(row_start)),
+            min(float(end), float(row_end)),
+        )
+        if clipped_end < clipped_start:
+            invalid_stage_intervals += 1
+            continue
+        valid_stages.append((row, stage_code, clipped_start, clipped_end))
+        minutes[stage_names[stage_code]] += (clipped_end - clipped_start) / 60_000
+    minutes = {key: round(value, 1) for key, value in minutes.items()}
+    asleep = sum(minutes[key] for key in ("light", "deep", "rem"))
+    in_bed = max(0, end - start) / 60_000
+    ordered = sorted(valid_stages, key=lambda item: item[2])
+    awake_periods = sum(
+        1
+        for index, current in enumerate(ordered)
+        if current[1] == 40001
+        and (index == 0 or ordered[index - 1][1] != 40001 or current[2] > ordered[index - 1][3])
+    )
+    rem_periods = sum(
+        1
+        for index, current in enumerate(ordered)
+        if current[1] == 40004
+        and (index == 0 or ordered[index - 1][1] != 40004 or current[2] > ordered[index - 1][3])
+    )
+    merged_stage_intervals: list[list[float]] = []
+    stage_interval_overlap_count = 0
+    for _, _, interval_start, interval_end in ordered:
+        if not merged_stage_intervals or interval_start >= merged_stage_intervals[-1][1]:
+            merged_stage_intervals.append([interval_start, interval_end])
+        else:
+            stage_interval_overlap_count += 1
+            merged_stage_intervals[-1][1] = max(merged_stage_intervals[-1][1], interval_end)
+    covered_stage_minutes = (
+        sum(
+            interval_end - interval_start for interval_start, interval_end in merged_stage_intervals
+        )
+        / 60_000
+    )
+    return {
+        "minutes": minutes,
+        "asleep": asleep,
+        "in_bed": in_bed,
+        "awake_periods": awake_periods,
+        "rem_periods": rem_periods,
+        "covered_stage_minutes": covered_stage_minutes,
+        "invalid_stage_values": invalid_stage_values,
+        "invalid_stage_intervals": invalid_stage_intervals,
+        "stage_interval_overlap_count": stage_interval_overlap_count,
+    }
+
+
 class HealthAnalysisEngine:
     def __init__(self, cache: HealthCache, *, timezone: str | ZoneInfo = "UTC"):
         self.cache = cache
@@ -442,67 +517,9 @@ class HealthAnalysisEngine:
             )
             if not sleep_id or row.get("sleep_id") == sleep_id
         ]
-        stage_names = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
-        minutes = {name: 0.0 for name in stage_names.values()}
-        valid_stages: list[tuple[dict, int, float, float]] = []
-        invalid_stage_values = invalid_stage_intervals = 0
-        for row in stages:
-            stage_code = row.get("stage")
-            if (
-                not isinstance(stage_code, int)
-                or isinstance(stage_code, bool)
-                or stage_code not in stage_names
-            ):
-                invalid_stage_values += 1
-                continue
-            row_start, row_end = row.get("start_time"), row.get("end_time")
-            if (
-                not isinstance(row_start, (int, float))
-                or not isinstance(row_end, (int, float))
-                or row_end < row_start
-            ):
-                invalid_stage_intervals += 1
-                continue
-            clipped_start, clipped_end = (
-                max(float(start), float(row_start)),
-                min(float(end), float(row_end)),
-            )
-            if clipped_end < clipped_start:
-                invalid_stage_intervals += 1
-                continue
-            valid_stages.append((row, stage_code, clipped_start, clipped_end))
-            minutes[stage_names[stage_code]] += (clipped_end - clipped_start) / 60_000
-        minutes = {key: round(value, 1) for key, value in minutes.items()}
-        asleep = sum(minutes[key] for key in ("light", "deep", "rem"))
-        in_bed = max(0, end - start) / 60_000
-        ordered = sorted(valid_stages, key=lambda item: item[2])
-        awake_periods = sum(
-            1
-            for index, current in enumerate(ordered)
-            if current[1] == 40001
-            and (index == 0 or ordered[index - 1][1] != 40001 or current[2] > ordered[index - 1][3])
-        )
-        rem_periods = sum(
-            1
-            for index, current in enumerate(ordered)
-            if current[1] == 40004
-            and (index == 0 or ordered[index - 1][1] != 40004 or current[2] > ordered[index - 1][3])
-        )
-        merged_stage_intervals: list[list[float]] = []
-        stage_interval_overlap_count = 0
-        for _, _, interval_start, interval_end in ordered:
-            if not merged_stage_intervals or interval_start >= merged_stage_intervals[-1][1]:
-                merged_stage_intervals.append([interval_start, interval_end])
-            else:
-                stage_interval_overlap_count += 1
-                merged_stage_intervals[-1][1] = max(merged_stage_intervals[-1][1], interval_end)
-        covered_stage_minutes = (
-            sum(
-                interval_end - interval_start
-                for interval_start, interval_end in merged_stage_intervals
-            )
-            / 60_000
-        )
+        hypnogram = reconcile_sleep_stages(start, end, stages)
+        asleep = hypnogram["asleep"]
+        in_bed = hypnogram["in_bed"]
 
         heart = self.cache.records("com.samsung.health.heart_rate", since_ms=start, until_ms=end)
         heart_values = [
@@ -605,22 +622,24 @@ class HealthAnalysisEngine:
             "reported_efficiency_percent": source_record.get("efficiency")
             if isinstance(source_record.get("efficiency"), (int, float))
             else None,
-            "derived_stage_coverage_percent": round(100 * covered_stage_minutes / in_bed, 1)
+            "derived_stage_coverage_percent": round(
+                100 * hypnogram["covered_stage_minutes"] / in_bed, 1
+            )
             if in_bed
             else None,
-            "stages_minutes": minutes,
+            "stages_minutes": hypnogram["minutes"],
             "stage_interval_validation": {
-                "invalid_stage_values": invalid_stage_values,
-                "invalid_intervals": invalid_stage_intervals,
-                "overlap_count": stage_interval_overlap_count,
+                "invalid_stage_values": hypnogram["invalid_stage_values"],
+                "invalid_intervals": hypnogram["invalid_stage_intervals"],
+                "overlap_count": hypnogram["stage_interval_overlap_count"],
             },
             "stages_percent": {
                 key: round(100 * value / asleep, 1) if asleep else 0
-                for key, value in minutes.items()
+                for key, value in hypnogram["minutes"].items()
                 if key != "awake"
             },
-            "awake_periods_detected": awake_periods,
-            "rem_periods_detected": rem_periods,
+            "awake_periods_detected": hypnogram["awake_periods"],
+            "rem_periods_detected": hypnogram["rem_periods"],
             "heart_rate": (
                 {
                     "samples": len(heart_values),

@@ -492,3 +492,53 @@ def test_activity_comparison_with_no_previous_distance():
         "change_percent": None,
         "more_than_previous": True,
     }
+
+
+def test_sleep_stage_reconciliation_clips_and_unions_without_mutating_inputs():
+    from copy import deepcopy
+
+    from samsung_health_cloud.analysis_engine import reconcile_sleep_stages
+
+    stages = [
+        {"stage": 40002, "start_time": -60000, "end_time": 120000},
+        {"stage": 40003, "start_time": 60000, "end_time": 180000},
+        {"stage": 40004, "start_time": 180000, "end_time": 240000},
+        {"stage": 40001, "start_time": 300000, "end_time": 200000},
+        {"stage": True, "start_time": 0, "end_time": 60000},
+    ]
+    original = deepcopy(stages)
+    summary = reconcile_sleep_stages(0, 180000, stages)
+    assert summary["minutes"] == {"awake": 0, "light": 2, "deep": 2, "rem": 0}
+    assert summary["asleep"] == 4
+    assert summary["covered_stage_minutes"] == 3
+    assert summary["stage_interval_overlap_count"] == 1
+    assert summary["invalid_stage_values"] == 1
+    assert summary["invalid_stage_intervals"] == 1
+    assert stages == original
+
+
+def test_sleep_reads_current_inputs_before_previous_stages():
+    class Cache:
+        def __init__(self):
+            self.reads = []
+
+        def records(self, manifest_id, *, since_ms, until_ms):
+            self.reads.append((manifest_id, since_ms, until_ms))
+            if manifest_id == "com.samsung.health.sleep":
+                return [
+                    {"datauuid": "previous", "start_time": 0, "end_time": 60000},
+                    {"datauuid": "current", "start_time": 120000, "end_time": 180000},
+                ]
+            return []
+
+    cache = Cache()
+    report = HealthAnalysisEngine(cache).sleep_latest()
+    assert report["baseline_previous_source_records"]["source_records"] == 1
+    assert cache.reads == [
+        ("com.samsung.health.sleep", 0, 9_223_372_036_854_775_807),
+        ("com.samsung.health.sleep_stage", 120000, 180000),
+        ("com.samsung.health.heart_rate", 120000, 180000),
+        ("com.samsung.health.oxygen_saturation", 120000, 180000),
+        ("com.samsung.shealth.sleep_snoring", 120000, 180000),
+        ("com.samsung.health.sleep_stage", 0, 60000),
+    ]
