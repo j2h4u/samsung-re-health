@@ -19,7 +19,7 @@ from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import CategoryObservation, grouped_analysis, utc_date_bounds
-from .metric_discovery import field_selection_policy, load_registry, metric_unit
+from .metric_discovery import field_selection_policy, load_registry, metric_unit, metric_unit_status
 from .metric_forms import UnreadableMeasurementPayload, _number, iter_measurements, metric_form
 from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
 from .scsp import ScspIdentity
@@ -336,6 +336,7 @@ class SamsungHealthLocalClient:
                 "until": until,
                 "buckets": buckets,
             }
+            result["unit_status"] = metric_unit_status(manifest, field, result["unit"])
             if scale:
                 result["category_scales"] = {scope: scale.describe()}
             if unreadable_records:

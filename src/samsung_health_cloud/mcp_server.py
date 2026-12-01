@@ -385,7 +385,9 @@ class SamsungHealthMcpServer:
             result = client.inventory(manifest_id=manifest_id)
             if manifest_id:
                 result["measurement_forms"] = measurement_forms(
-                    result["manifest_id"], self.allow_records
+                    result["manifest_id"],
+                    self.allow_records,
+                    load_registry(self.config.cache_path)[0],
                 )
                 if self.allow_records:
                     from .sql_datasets import sql_datasets

@@ -88,6 +88,7 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
     assert result["ok"], result
     data = result["data"]
     assert data["unit"] == "%"
+    assert data["unit_status"] == "known"
     assert data["unreadable_records"] == 1
     full = invoke_tool(
         server,

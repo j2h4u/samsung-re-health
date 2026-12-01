@@ -92,6 +92,7 @@ def analyze_myotest(
     return {
         "field": field,
         "unit": None if workouts_only else unit,
+        "unit_status": "not_applicable" if workouts_only else "known",
         "buckets": buckets,
         "category_scales": {scope: scale.describe() for scope, scale in scales.items()},
         "unreadable_records": unreadable,

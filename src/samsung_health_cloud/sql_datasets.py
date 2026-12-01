@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,7 +16,13 @@ from zoneinfo import ZoneInfo
 from .cache import HealthCache
 from .exceptions import SamsungHealthCloudError
 from .grouped_analysis import utc_date_bounds
-from .metric_discovery import field_selection_policy, load_registry, metric_unit
+from .metric_discovery import (
+    field_selection_policy,
+    load_registry,
+    metric_unit,
+    metric_unit_status,
+    unit_status,
+)
 from .metric_forms import (
     DESCRIBED_FORMS,
     EXERCISE,
@@ -87,6 +93,7 @@ class SqlColumn:
     enum: dict[int, str] | None = None
     meaning: str | None = None
     category_part: str | None = None
+    unit_status: str | None = None
 
     def describe(self) -> dict:
         result = {
@@ -95,6 +102,10 @@ class SqlColumn:
             "source_path": self.source_path,
             "unit": self.unit,
         }
+        if self.sql_type in ("INTEGER", "REAL"):
+            result["unit_status"] = self.unit_status or unit_status(
+                self.unit, categorical=self.enum is not None
+            )
         if self.enum is not None:
             result["enum"] = self.enum
         if self.meaning is not None:
@@ -282,6 +293,30 @@ _DOCUMENT_TABLES = {
     ),
 }
 
+_NON_MEASUREMENT_COLUMNS = {
+    "best_records": {"record_type", "extra_type"},
+    "sleep_coaching_sessions": {"session_type", "goal_code", "motivation_code"},
+    "sleep_coaching_missions": {"day_index", "selected_option"},
+    "exercise_photos": {"has_image"},
+    "mood_entries": {"mood_type", "is_ai_generated"},
+    "running_dynamics_points": {
+        "service_index",
+        "series_index",
+        "point_index",
+        "source_version",
+        "score",
+    },
+    "running_dynamics_ratings": {
+        "service_index",
+        "series_index",
+        "source_version",
+        "overall_score",
+    },
+    "exercise_laps": {"service_index", "point_index"},
+    "ecg_samples": {"sample_index"},
+    "stress_calibration_bins": {"bin_index", "histogram_version"},
+}
+
 
 def _table_prefix(manifest_id: str) -> str:
     # Keep the full namespace to prevent collisions between unrelated Samsung manifests.
@@ -400,6 +435,7 @@ def sql_datasets(
                     )
                     or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
                     else None,
+                    unit_status=metric_unit_status(mid, field, unit),
                 )
             )
         if fields and mid != "com.samsung.shealth.exercise.route":
@@ -443,26 +479,47 @@ def sql_datasets(
             ]
             cols.append(SqlColumn("day", "TEXT"))
             if shape != "summary":
-                cols.append(SqlColumn("point_index", "INTEGER"))
+                cols.append(SqlColumn("point_index", "INTEGER", unit_status="not_applicable"))
             if shape == "intervals":
                 cols.append(SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"))
             if mid in (EXERCISE, RECOVERY_HEART_RATE):
                 cols.append(SqlColumn("workout_id", "TEXT"))
             for form in forms:
                 column_name = form.selector if shape == "summary" else form.value_key
+                declared = next(
+                    (
+                        item
+                        for item in schemas.get(mid, {}).get("fields", [])
+                        if item.get("path") == form.field.split(".")
+                    ),
+                    None,
+                )
+                unit = metric_unit(mid, form.field, declared)
                 cols.append(
                     SqlColumn(
                         column_name,
                         "REAL",
                         form.field,
-                        form.unit,
+                        unit,
                         meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
+                        unit_status=metric_unit_status(mid, form.field, unit),
                     )
                 )
             if shape != "summary":
                 for form in forms:
                     cols.extend(_category_columns(mid, form.field, form.value_key))
             result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+    for name, dataset in result.items():
+        non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
+        result[name] = replace(
+            dataset,
+            columns=tuple(
+                replace(column, unit_status="not_applicable")
+                if column.name in non_measurements
+                else column
+                for column in dataset.columns
+            ),
+        )
     return result
 
 

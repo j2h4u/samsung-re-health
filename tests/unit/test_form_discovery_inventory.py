@@ -55,7 +55,109 @@ def test_nested_units_agree_across_inventory_sql_and_analysis(tmp_path, manifest
     assert result["ok"]
     assert detail["unit"] == form.get("unit") == column.unit == result["data"]["unit"] == unit
     assert detail["unit_status"] == ("known" if unit else "unknown")
+    assert (
+        column.describe()["unit_status"] == result["data"]["unit_status"] == detail["unit_status"]
+    )
     assert FORMS[manifest, field].unit == unit
+
+
+def test_every_published_numeric_column_has_a_unit_status(tmp_path):
+    from samsung_health_cloud.relative_rows import RELATIVE_TABLES
+    from samsung_health_cloud.sql_datasets import _DOCUMENT_TABLES
+
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifests = (
+        {name for name, _ in FORMS} | {name for name, _ in RELATIVE_TABLES} | set(_DOCUMENT_TABLES)
+    )
+    with cache._connect() as db:
+        db.executemany(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')", ((name,) for name in manifests)
+        )
+    for table in sql_datasets(cache, path).values():
+        for column in table.columns:
+            if column.sql_type in {"INTEGER", "REAL"}:
+                description = column.describe()
+                assert description["unit_status"] in {"known", "unknown", "not_applicable"}
+                if description["unit_status"] == "known":
+                    assert description["unit"] is not None
+    tables = sql_datasets(cache, path)
+    for table, field in (
+        ("running_dynamics_points", "score"),
+        ("running_dynamics_ratings", "overall_score"),
+        ("ecg_samples", "sample_index"),
+        ("mood_entries", "mood_type"),
+    ):
+        column = next(column for column in tables[table].columns if column.name == field)
+        assert column.describe()["unit_status"] == "not_applicable"
+    for manifest, field in FORMS:
+        column = next(
+            column
+            for table in tables.values()
+            if table.manifest_id == manifest
+            for column in table.columns
+            if column.source_path == field
+        )
+        detail = field_detail({}, manifest, field, False, False, True, True, False)
+        assert (column.unit, column.describe()["unit_status"]) == (
+            detail["unit"],
+            detail["unit_status"],
+        )
+
+
+def test_nested_registry_unit_is_shared_by_sql_inventory_and_analysis(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    manifest = "com.samsung.health.exercise"
+    field = "location_data.altitude"
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {
+                                "path": field.split("."),
+                                "type": "float",
+                                "attributes": {"unit": "custom"},
+                            }
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    forms = invoke_tool(server, "inventory", {"manifest_id": manifest})["data"]["measurement_forms"]
+    form = next(item for item in forms if item["field"] == field)
+    result = invoke_tool(
+        server,
+        "analyze",
+        {
+            "health_type": manifest,
+            "field": field,
+            "since": "2024-01-01",
+            "until": "2024-01-01",
+            "group_by": "day",
+        },
+    )["data"]
+    column = next(
+        c
+        for table in sql_datasets(HealthCache(path), path).values()
+        for c in table.columns
+        if c.source_path == field
+    )
+    assert detail["unit"] == form["unit"] == result["unit"] == column.unit == "custom"
+    assert (
+        detail["unit_status"]
+        == result["unit_status"]
+        == column.describe()["unit_status"]
+        == "known"
+    )
 
 
 def test_forms_are_discoverable_without_registry_or_payload_decode(tmp_path):
@@ -72,6 +174,7 @@ def test_forms_are_discoverable_without_registry_or_payload_decode(tmp_path):
         "provenance": "observed_local_payload",
         "grouped_analysis_supported": True,
         "unit": "bpm",
+        "unit_status": "known",
     }
     detail = invoke_tool(
         server, "inventory", {"manifest_id": result["manifest_id"], "field": form["field"]}

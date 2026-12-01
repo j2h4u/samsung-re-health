@@ -292,12 +292,30 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
 
 def metric_unit(manifest_id: str, field: str, declared: dict | None = None) -> str | None:
     form = FORMS.get((manifest_id, field)) or DESCRIBED_FORMS.get((manifest_id, field))
+    if "enum" in SEMANTICS.get((manifest_id, field), {}) or isinstance(
+        CATEGORY_SCALES.get((manifest_id, field)), CategoryScale
+    ):
+        return None
     if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
         return "count"
     return (
         SEMANTICS.get((manifest_id, field), {}).get("unit")
         or (form.unit if form else None)
         or (declared or {}).get("attributes", {}).get("unit")
+    )
+
+
+def unit_status(unit: str | None, *, categorical: bool = False) -> str:
+    return "not_applicable" if categorical else "known" if unit is not None else "unknown"
+
+
+def metric_unit_status(manifest_id: str, field: str, unit: str | None) -> str:
+    form = FORMS.get((manifest_id, field))
+    return unit_status(
+        unit,
+        categorical="enum" in SEMANTICS.get((manifest_id, field), {})
+        or isinstance(CATEGORY_SCALES.get((manifest_id, field)), CategoryScale)
+        or (manifest_id == EXERCISE and form is not None and form.shape == "summary"),
     )
 
 
@@ -440,6 +458,7 @@ def myotest_form(field: str, definition) -> dict:
         "time_field": "duration",
         "grouping_time_basis": "workout start in the configured timezone",
         "unit": definition.unit,
+        "unit_status": "known",
         "category_scales": {
             "points": CATEGORY_SCALES[EXERCISE, MYOTEST_SCORE].describe(),
             "workouts": CATEGORY_SCALES[EXERCISE, MYOTEST_OVERALL].describe(),
@@ -447,7 +466,9 @@ def myotest_form(field: str, definition) -> dict:
     }
 
 
-def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
+def measurement_forms(
+    manifest_id: str, allow_records: bool, schemas: dict | None = None
+) -> list[dict]:
     forms = [
         {
             "field": path,
@@ -462,6 +483,20 @@ def measurement_forms(manifest_id: str, allow_records: bool) -> list[dict]:
         if name == manifest_id
     ]
     for form in forms:
+        path = form["field"]
+        declared = next(
+            (
+                item
+                for item in (schemas or {}).get(manifest_id, {}).get("fields", [])
+                if item.get("path") == path.split(".")
+            ),
+            None,
+        )
+        unit = metric_unit(manifest_id, path, declared)
+        if unit is not None:
+            form["unit"] = unit
+        if (manifest_id, path) in FORMS:
+            form["unit_status"] = metric_unit_status(manifest_id, path, unit)
         if scale := CATEGORY_SCALES.get((manifest_id, form["field"])):
             form["category_scales"] = {"points": scale.describe()}
     if manifest_id == EXERCISE:
@@ -589,6 +624,8 @@ def field_detail(
         result["unit"] = semantic.get("unit") or result["unit"]
     if nested_form:
         result["unit"] = result["unit"] or nested_form.unit
+        if result["unit"] is not None:
+            result["measurement_form"]["unit"] = result["unit"]
     if scale:
         scope = "workouts" if overall else "points" if nested_form else "records"
         result["category_scales"] = {scope: scale.describe()}
@@ -632,12 +669,8 @@ def field_detail(
             "source": ENERGY_SOURCE,
         }
     if definition or (manifest_id, field) in FORMS or selectable or "enum" in semantic or scale:
-        result["unit_status"] = (
-            "known"
-            if result["unit"] is not None
-            else "not_applicable"
-            if "enum" in semantic or isinstance(scale, CategoryScale)
-            else "unknown"
+        result["unit_status"] = unit_status(
+            result["unit"], categorical="enum" in semantic or isinstance(scale, CategoryScale)
         )
     return result
 
