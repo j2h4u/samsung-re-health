@@ -5,7 +5,6 @@ import os
 import socketserver
 from dataclasses import asdict
 from datetime import UTC, datetime
-from datetime import time as clock_time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -13,12 +12,12 @@ from .child_process import JobProcess
 from .cloud_operations import synchronize
 from .config import HealthConfig
 from .file_lock import SidecarLock, verify_directory_security
-from .schedule_policy import CalendarSchedule
+from .schedule_policy import SYNC_POLICY, CalendarSchedule
 from .schedule_store import ScheduleStore
 
 
 def _run_child(run_id):
-    result = synchronize(HealthConfig(), all_types=True, max_download_mib=512, run_id=run_id)
+    result = synchronize(HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id)
     if any(error["error"] == "download budget exhausted" for error in result["errors"]):
         return "budget_exhausted"
     if result["failed_manifests"]:
@@ -63,7 +62,7 @@ class _Server(socketserver.UnixStreamServer):
     timeout = 0.2
 
 
-def serve(directory: Path, *, timeout: float = 1200) -> None:
+def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> None:
     verify_directory_security(directory)
     socket_path = directory / "request.sock"
     with SidecarLock(directory / "owner.lock"):
@@ -71,7 +70,7 @@ def serve(directory: Path, *, timeout: float = 1200) -> None:
         store.recover()
         handled_slot = store.status().handled_slot
         socket_path.unlink(missing_ok=True)
-        schedule = CalendarSchedule("Asia/Almaty", tuple(clock_time(hour, minute) for hour in range(24) for minute in (20, 50)))
+        schedule = CalendarSchedule(SYNC_POLICY.zone, SYNC_POLICY.times)
         server = _Server(str(socket_path), _Handler)
         os.chmod(socket_path, 0o600)
         server.store = store

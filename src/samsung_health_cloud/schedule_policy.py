@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -29,3 +30,14 @@ class CalendarSchedule:
 
     def next_slot(self, now: datetime) -> datetime:
         return min(slot for slot in self._slots(now) if slot > now)
+
+
+@dataclass(frozen=True)
+class SyncSchedulePolicy:
+    zone: str = "Asia/Almaty"
+    times: tuple[time, ...] = tuple(time(hour, minute) for hour in range(24) for minute in (20, 50))
+    max_download_mib: int = 512
+    timeout_seconds: int = 1200
+
+
+SYNC_POLICY = SyncSchedulePolicy()

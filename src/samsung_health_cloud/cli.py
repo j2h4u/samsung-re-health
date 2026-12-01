@@ -51,6 +51,7 @@ from .exceptions import (
 from .exporter import JsonlExporter
 from .filters import parse_instant_ms, parse_until_ms
 from .models import DeviceProfile
+from .schedule_policy import SYNC_POLICY
 from .serialization import envelope, error_envelope, format_output
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -537,8 +538,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync-status" or (args.command == "sync" and worker_socket):
             if not worker_socket:
                 raise UsageError("Sync worker socket is not configured")
-            if args.command == "sync" and (args.force or not args.all_types or args.max_download_mib not in (None, 512)):
-                raise UsageError("Worker sync requires --all-types, a 512 MiB budget, and no --force")
+            if args.command == "sync" and (args.force or not args.all_types or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)):
+                raise UsageError(
+                    f"Worker sync requires --all-types, a {SYNC_POLICY.max_download_mib} MiB budget, and no --force"
+                )
             try:
                 data = sync_request(worker_socket, "POST" if args.command == "sync" else "GET",
                                     "/sync" if args.command == "sync" else "/sync/status")
