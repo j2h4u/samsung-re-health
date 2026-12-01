@@ -44,6 +44,51 @@ def _is_sensitive_field(key: str) -> bool:
     )
 
 
+def _validate_field(documented: dict, non_null: list) -> dict:
+    validation_rule: dict[str, object] | None = None
+    violation_count = 0
+    checked_count = 0
+    if "valid_range" in documented:
+        rule = documented["valid_range"]
+        checked = [
+            value
+            for value in non_null
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        ]
+        checked_count = len(checked)
+        violation_count = sum(
+            (rule["minimum"] is not None and float(value) < rule["minimum"])
+            or (rule["maximum"] is not None and float(value) > rule["maximum"])
+            for value in checked
+        )
+        validation_rule = dict(rule)
+    elif "max_length" in documented:
+        checked = [value for value in non_null if isinstance(value, str)]
+        checked_count = len(checked)
+        violation_count = sum(len(value) > documented["max_length"] for value in checked)
+        validation_rule = {"maximum_length": documented["max_length"]}
+    elif "enum" in documented and documented.get("enum_exhaustive", True):
+        checked = [value for value in non_null if isinstance(value, (str, int, float, bool))]
+        checked_count = len(checked)
+        violation_count = sum(value not in documented["enum"] for value in checked)
+        validation_rule = {"allowed_values": sorted(documented["enum"])}
+    if validation_rule is not None:
+        return {
+            "status": "violations_found" if violation_count else "valid",
+            "rule": validation_rule,
+            "checked_count": checked_count,
+            "unchecked_count": len(non_null) - checked_count,
+            "violation_count": violation_count,
+        }
+    else:
+        return {
+            "status": "no_encoded_rule",
+            "checked_count": 0,
+            "unchecked_count": len(non_null),
+            "violation_count": 0,
+        }
+
+
 def _field_summary(manifest_id: str, key: str, observed: list[object], record_count: int) -> dict:
     if (missing_value := SCALAR_MISSING_VALUES.get((manifest_id, key))) is not None:
         observed = [None if value == missing_value else value for value in observed]
@@ -109,48 +154,7 @@ def _field_summary(manifest_id: str, key: str, observed: list[object], record_co
     documented = field_semantics(manifest_id, key)
     if documented is not None:
         result.update(documented)
-        validation_rule: dict[str, object] | None = None
-        violation_count = 0
-        checked_count = 0
-        if "valid_range" in documented:
-            rule = documented["valid_range"]
-            checked = [
-                value
-                for value in non_null
-                if isinstance(value, (int, float)) and not isinstance(value, bool)
-            ]
-            checked_count = len(checked)
-            violation_count = sum(
-                (rule["minimum"] is not None and float(value) < rule["minimum"])
-                or (rule["maximum"] is not None and float(value) > rule["maximum"])
-                for value in checked
-            )
-            validation_rule = dict(rule)
-        elif "max_length" in documented:
-            checked = [value for value in non_null if isinstance(value, str)]
-            checked_count = len(checked)
-            violation_count = sum(len(value) > documented["max_length"] for value in checked)
-            validation_rule = {"maximum_length": documented["max_length"]}
-        elif "enum" in documented and documented.get("enum_exhaustive", True):
-            checked = [value for value in non_null if isinstance(value, (str, int, float, bool))]
-            checked_count = len(checked)
-            violation_count = sum(value not in documented["enum"] for value in checked)
-            validation_rule = {"allowed_values": sorted(documented["enum"])}
-        if validation_rule is not None:
-            result["validation"] = {
-                "status": "violations_found" if violation_count else "valid",
-                "rule": validation_rule,
-                "checked_count": checked_count,
-                "unchecked_count": len(non_null) - checked_count,
-                "violation_count": violation_count,
-            }
-        else:
-            result["validation"] = {
-                "status": "no_encoded_rule",
-                "checked_count": 0,
-                "unchecked_count": len(non_null),
-                "violation_count": 0,
-            }
+        result["validation"] = _validate_field(documented, non_null)
     return result
 
 
