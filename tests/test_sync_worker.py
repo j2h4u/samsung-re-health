@@ -49,9 +49,12 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path, monkeypatch):
         assert status["active"] is None
         assert status["next_slot"]
         with sqlite3.connect(journal) as db:
-            rows = db.execute("SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id").fetchall()
+            rows = db.execute(
+                "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
+            ).fetchall()
         assert [(row[0], row[1], row[2]) for row in rows] == [
-            ("started", first["run_id"], None), ("finished", first["run_id"], "error")
+            ("started", first["run_id"], None),
+            ("finished", first["run_id"], "error"),
         ]
         assert rows[-1][3] >= 0
         assert json.loads(rows[-1][4]) == {}
@@ -140,9 +143,16 @@ def test_sync_outcomes(monkeypatch):
 
 
 def _success_sync(*args, **kwargs):
-    return {"failed_manifests": 0, "synced_manifests": 3, "skipped_fresh": 0,
-            "fetched_records": 9, "written_records": 8, "downloaded_bytes": 42,
-            "errors": [], "private": "must-not-appear"}
+    return {
+        "failed_manifests": 0,
+        "synced_manifests": 3,
+        "skipped_fresh": 0,
+        "fetched_records": 9,
+        "written_records": 8,
+        "downloaded_bytes": 42,
+        "errors": [],
+        "private": "must-not-appear",
+    }
 
 
 def _serve_success(path):
@@ -155,7 +165,9 @@ def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
     journal = tmp_path / "journal.sqlite"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
     directory = tmp_path / "worker"
-    process = multiprocessing.get_context("fork").Process(target=_serve_success, args=(str(directory),))
+    process = multiprocessing.get_context("fork").Process(
+        target=_serve_success, args=(str(directory),)
+    )
     process.start()
     path = directory / "request.sock"
     try:
@@ -170,11 +182,21 @@ def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
         assert status["latest"]["outcome"] == "success"
         run_id = status["latest"]["id"]
         with sqlite3.connect(journal) as db:
-            rows = db.execute("SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id").fetchall()
-        assert [(r[0], r[1], r[2]) for r in rows] == [("started", run_id, None), ("finished", run_id, "ok")]
+            rows = db.execute(
+                "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
+            ).fetchall()
+        assert [(r[0], r[1], r[2]) for r in rows] == [
+            ("started", run_id, None),
+            ("finished", run_id, "ok"),
+        ]
         assert rows[-1][3] >= 0
-        assert json.loads(rows[-1][4]) == {"streams_ok": 3, "streams_failed": 0, "documents_received": 9,
-                                         "documents_written": 8, "bytes_downloaded": 42}
+        assert json.loads(rows[-1][4]) == {
+            "streams_ok": 3,
+            "streams_failed": 0,
+            "documents_received": 9,
+            "documents_written": 8,
+            "bytes_downloaded": 42,
+        }
         assert "must-not-appear" not in str(rows)
     finally:
         process.terminate()

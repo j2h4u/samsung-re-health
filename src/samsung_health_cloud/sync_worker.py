@@ -36,8 +36,11 @@ def _run_child(run_id):
         "documents_written": "written_records",
         "bytes_downloaded": "downloaded_bytes",
     }
-    counts = {name: result[key] for name, key in names.items()
-              if type(result.get(key)) is int and 0 <= result[key] <= 2**63 - 1}
+    counts = {
+        name: result[key]
+        for name, key in names.items()
+        if type(result.get(key)) is int and 0 <= result[key] <= 2**63 - 1
+    }
     return {"outcome": outcome, "counts": counts}
 
 
@@ -49,8 +52,14 @@ def _record_finish(run_id, started, result):
     journal_outcome = {"success": "ok", "partial": "partial", "budget_exhausted": "partial"}.get(
         outcome, "error"
     )
-    ops_journal.emit("sync", "finished", run_id=run_id, outcome=journal_outcome,
-                     duration_ms=int((time.monotonic() - started) * 1000), **counts)
+    ops_journal.emit(
+        "sync",
+        "finished",
+        run_id=run_id,
+        outcome=journal_outcome,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        **counts,
+    )
     return outcome
 
 
