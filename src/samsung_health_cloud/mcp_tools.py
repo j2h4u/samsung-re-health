@@ -185,7 +185,8 @@ class SamsungHealthMcpServer:
 
         with SamsungHealthLocalClient(config=self.config) as client:
             return read_records(
-                client,
+                client.cache,
+                self.config,
                 manifest_id,
                 since=since,
                 until=until,

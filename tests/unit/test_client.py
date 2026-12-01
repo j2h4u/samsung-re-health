@@ -107,7 +107,8 @@ def test_local_client_read_data(tmp_path: Path):
         from samsung_health_cloud.local_records import read_records
 
         projected = read_records(
-            client,
+            client.cache,
+            config,
             "weight",
             since=None,
             until=None,

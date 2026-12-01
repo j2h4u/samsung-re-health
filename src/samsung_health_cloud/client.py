@@ -14,12 +14,9 @@ from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
 from .cloud_operations import cloud_service, sdk_sync
 from .config import HealthConfig
-from .exceptions import UsageError
-from .filters import parse_instant_ms, parse_until_ms
 from .local_operations import sync_status
-from .local_records import cached_records
+from .local_records import select_data
 from .state import HealthState, StateStore
-from .universal import resolve_manifest
 
 __all__ = ["SamsungHealthClient", "SamsungHealthLocalClient"]
 
@@ -144,28 +141,12 @@ class SamsungHealthLocalClient:
         offset: int = 0,
         envelope: bool = False,
     ) -> list[dict[str, Any]]:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 10000:
-            raise UsageError("limit must be an integer between 1 and 10000")
-        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-            raise UsageError("offset must be a non-negative integer")
-
-        manifests = self._catalog_store.load()
-        resolved = resolve_manifest(manifests, manifest_id)
-
-        tz_str = str(self.config.timezone)
-        since_ms = parse_instant_ms(since, timezone=tz_str) if since else None
-        until_ms = parse_until_ms(until, timezone=tz_str) if until else None
-
-        if since_ms is not None and until_ms is not None and since_ms > until_ms:
-            raise UsageError("since timestamp must not be after until timestamp")
-
-        since_val = since_ms or 0
-        until_val = until_ms if until_ms is not None else 9_223_372_036_854_775_807
-        return cached_records(
+        return select_data(
             self._cache,
-            resolved.manifest_id,
-            since_ms=since_val,
-            until_ms=until_val,
+            self.config,
+            manifest_id,
+            since=since,
+            until=until,
             limit=limit,
             offset=offset,
             envelope=envelope,

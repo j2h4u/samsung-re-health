@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .cache import HealthCache
+from .catalog_application import catalog_types
+from .config import HealthConfig
 from .exceptions import UsageError
+from .filters import parse_instant_ms, parse_until_ms
 from .metric_definitions import field_selection_policy, load_registry
 from .record_output import project_numeric_fields, redact_raw_records
-
-if TYPE_CHECKING:
-    from .client import SamsungHealthLocalClient
+from .universal import resolve_manifest
 
 
 def cached_records(
@@ -25,8 +26,48 @@ def cached_records(
     return reader(manifest_id, since_ms=since_ms, until_ms=until_ms, limit=limit, offset=offset)
 
 
+def select_data(
+    cache: HealthCache,
+    config: HealthConfig,
+    manifest_id: str,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    envelope: bool = False,
+) -> list[dict[str, Any]]:
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 10000:
+        raise UsageError("limit must be an integer between 1 and 10000")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise UsageError("offset must be a non-negative integer")
+
+    manifests = cache.load()
+    resolved = resolve_manifest(manifests, manifest_id)
+
+    tz_str = str(config.timezone)
+    since_ms = parse_instant_ms(since, timezone=tz_str) if since else None
+    until_ms = parse_until_ms(until, timezone=tz_str) if until else None
+
+    if since_ms is not None and until_ms is not None and since_ms > until_ms:
+        raise UsageError("since timestamp must not be after until timestamp")
+
+    since_val = since_ms or 0
+    until_val = until_ms if until_ms is not None else 9_223_372_036_854_775_807
+    return cached_records(
+        cache,
+        resolved.manifest_id,
+        since_ms=since_val,
+        until_ms=until_val,
+        limit=limit,
+        offset=offset,
+        envelope=envelope,
+    )
+
+
 def read_records(
-    client,
+    cache: HealthCache,
+    config: HealthConfig,
     manifest_id: str,
     *,
     since: str | None,
@@ -36,10 +77,12 @@ def read_records(
     field: str | None,
     fields: list[str] | None,
 ) -> dict[str, Any]:
-    with client.cache.publication_lock():
-        types = client.types(manifest_id)
-        selected, resolved = _approved_record_fields(client, types, field, fields)
-        records = client.read_data(
+    with cache.publication_lock():
+        types = catalog_types(cache.load(), manifest_id, resolve=True)
+        selected, resolved = _approved_record_fields(cache, config, types, field, fields)
+        records = select_data(
+            cache,
+            config,
             manifest_id=manifest_id,
             since=since,
             until=until,
@@ -47,7 +90,7 @@ def read_records(
             offset=offset,
             envelope=False,
         )
-        is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
+        is_hrv = len(types) == 1 and types[0].manifest_id == "com.samsung.health.hrv"
         clean_records = (
             [project_numeric_fields(record, selected, manifest_id=resolved) for record in records]
             if selected is not None
@@ -64,8 +107,9 @@ def read_records(
 
 
 def _approved_record_fields(
-    client: SamsungHealthLocalClient,
-    types: list[dict[str, Any]],
+    cache: HealthCache,
+    config: HealthConfig,
+    types,
     field: str | None,
     fields: list[str] | None,
 ) -> tuple[list[str] | None, str | None]:
@@ -81,14 +125,14 @@ def _approved_record_fields(
             or len(set(selected)) != len(selected)
         ):
             raise UsageError("fields must contain 1 to 50 distinct field names")
-        schemas, _ = load_registry(client.config.cache_path)
+        schemas, _ = load_registry(config.cache_path)
         if len(types) != 1:
             raise UsageError("field selection is not approved for this manifest and field")
-        resolved = types[0]["manifest_id"]
+        resolved = types[0].manifest_id
         policies = {item: field_selection_policy(resolved, item, schemas) for item in selected}
         if "invalid" in policies.values():
             raise UsageError("field selection is not approved for this manifest and field")
-        observed = client.cache.numeric_fields(
+        observed = cache.numeric_fields(
             resolved, [item for item, policy in policies.items() if policy == "observed"]
         )
         if any(policy == "observed" and item not in observed for item, policy in policies.items()):
