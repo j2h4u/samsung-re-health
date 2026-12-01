@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING, Any
 
 from . import ops_journal
 from .exceptions import SamsungHealthError
-from .mcp_context import _call_run_id, _call_stats
+from .mcp_context import call_run_id, call_stats
 from .mcp_tools import create_mcp_server, invoke_tool, list_registered_tools
 
 if TYPE_CHECKING:
     from .mcp_tools import SamsungHealthMcpServer
 
 
-def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
+def build_sdk_server(mcp_server: SamsungHealthMcpServer):
     try:
         from anyio import CancelScope, CapacityLimiter, to_thread
         from mcp.server.lowlevel import Server
@@ -66,9 +66,9 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
         if not mcp_server.tools.has_tool(name) or not ops_journal.configured():
             return await sdk_handler(req)
         run_id = ops_journal.new_run_id()
-        token = _call_run_id.set(run_id)
+        token = call_run_id.set(run_id)
         stats: dict[str, int] = {}
-        stats_token = _call_stats.set(stats)
+        stats_token = call_stats.set(stats)
         start = time.monotonic()
         outcome = "cancelled"
         fields = {"tool": name}
@@ -103,8 +103,8 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
                         )
                     )
             finally:
-                _call_stats.reset(stats_token)
-                _call_run_id.reset(token)
+                call_stats.reset(stats_token)
+                call_run_id.reset(token)
 
     official.request_handlers[CallToolRequest] = logged_call
     return official
@@ -112,7 +112,7 @@ def _build_sdk_server(mcp_server: SamsungHealthMcpServer):
 
 def run_stdio_server(server: SamsungHealthMcpServer | None = None) -> int:
     """Run the pinned official MCP SDK server over stdio."""
-    official = _build_sdk_server(server or create_mcp_server())
+    official = build_sdk_server(server or create_mcp_server())
     import anyio
     from mcp.server.stdio import stdio_server
 
@@ -129,10 +129,10 @@ def run_stdio_server(server: SamsungHealthMcpServer | None = None) -> int:
     return 0
 
 
-def _run_http_server(
+def run_http_server(
     server: SamsungHealthMcpServer, host: str, port: int, allowed_hosts: list[str]
 ) -> int:
-    official = _build_sdk_server(server)
+    official = build_sdk_server(server)
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings

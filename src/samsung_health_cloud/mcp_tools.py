@@ -10,7 +10,7 @@ from . import ops_journal
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
-from .mcp_context import _call_run_id, _call_stats
+from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
 from .metric_definitions import field_selection_policy, load_registry
 from .metric_discovery import discover, measurement_forms
@@ -163,7 +163,7 @@ class SamsungHealthMcpServer:
                 compare=compare,
                 group_by=group_by,
                 field=field,
-                **({"_stats": _call_stats.get()} if _call_stats.get() is not None else {}),
+                **({"_stats": call_stats.get()} if call_stats.get() is not None else {}),
             )
 
     def _tool_summary(self, day: str | None = None, **_kwargs: Any) -> Any:
@@ -174,7 +174,7 @@ class SamsungHealthMcpServer:
 
     def _tool_sync_status(self, refresh: bool = False, **_kwargs: Any) -> Any:
         if refresh:
-            run_id = _call_run_id.get()
+            run_id = call_run_id.get()
             ops_journal.emit("mcp", "refresh_requested", run_id=run_id, outcome="accepted")
             try:
                 if not self.sync_trigger_socket:
@@ -344,15 +344,15 @@ def invoke_tool(
     server: SamsungHealthMcpServer, name: str, arguments: dict[str, Any]
 ) -> dict[str, Any]:
     if (
-        _call_run_id.get() is not None
+        call_run_id.get() is not None
         or not server.tools.has_tool(name)
         or not ops_journal.configured()
     ):
         return server.tools.call_tool(name, arguments)
     run_id = ops_journal.new_run_id()
-    token = _call_run_id.set(run_id)
+    token = call_run_id.set(run_id)
     stats: dict[str, int] = {}
-    stats_token = _call_stats.set(stats)
+    stats_token = call_stats.set(stats)
     start = time.monotonic()
     outcome = "cancelled"
     try:
@@ -369,5 +369,5 @@ def invoke_tool(
             tool=name,
             **stats,
         )
-        _call_stats.reset(stats_token)
-        _call_run_id.reset(token)
+        call_stats.reset(stats_token)
+        call_run_id.reset(token)

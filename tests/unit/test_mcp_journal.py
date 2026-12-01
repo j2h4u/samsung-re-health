@@ -4,7 +4,8 @@ import pytest
 from mcp.types import CallToolRequest, CallToolRequestParams
 
 from samsung_health_cloud import ops_journal
-from samsung_health_cloud.mcp_server import _build_sdk_server, create_mcp_server, invoke_tool
+from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.mcp_transport import build_sdk_server
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def test_tool_and_refresh_events_are_private_and_correlated(events, monkeypatch)
 
 def test_sdk_validation_and_cancellation_are_recorded(events):
     server = create_mcp_server()
-    official = _build_sdk_server(server)
+    official = build_sdk_server(server)
     handler = official.request_handlers[CallToolRequest]
 
     async def run():

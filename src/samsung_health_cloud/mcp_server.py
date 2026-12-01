@@ -8,8 +8,7 @@ from pathlib import Path
 from . import ops_journal
 from .config import HealthConfig
 from .mcp_tools import SamsungHealthMcpServer, create_mcp_server, invoke_tool, list_registered_tools
-from .mcp_transport import _build_sdk_server as _build_sdk_server
-from .mcp_transport import _run_http_server, run_stdio_server
+from .mcp_transport import run_http_server, run_stdio_server
 
 __all__ = [
     "SamsungHealthMcpServer",
@@ -111,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             port = args.port or 8000
             authority = f"[{host}]" if ":" in host else host
             bind_host_header = authority if port == 80 else f"{authority}:{port}"
-            result = _run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
+            result = run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
         outcome = "ok" if result == 0 else "error"
         return result
     except Exception:
