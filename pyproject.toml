@@ -68,6 +68,8 @@ include = [
     "tests",
     "docs",
     "scripts",
+    "deploy/login.py",
+    "deploy/metric_registry_sources.py",
     "README.md",
     "LICENSE",
     "SECURITY.md",

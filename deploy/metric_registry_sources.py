@@ -18,9 +18,7 @@ from pathlib import Path
 from xml.parsers import expat
 
 _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
-_ARCHIVE_NAME = re.compile(
-    r"(com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+)\.\d{8,20}\.csv\Z"
-)
+_ARCHIVE_NAME = re.compile(r"(com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+)\.\d{8,20}\.csv\Z")
 _ARCHIVE_FILE = re.compile(r"samsunghealth_.*\.(?:zip|7z)\Z", re.IGNORECASE)
 _MAX_NAMES = 1000
 _MAX_APKS = 1000
@@ -72,7 +70,9 @@ def _seven_zip_names(archive: Path):
         raise SourceError("archive")
     process = subprocess.Popen(
         [executable, "l", "-slt", "-ba", "-p-", "--", str(archive)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
     deadline = time.monotonic() + _MAX_LISTING_SECONDS
     total = 0
@@ -133,7 +133,13 @@ def _read_archives(directory: Path, names: set[str]) -> None:
                     match = _ARCHIVE_NAME.fullmatch(Path(member.filename).name)
                     if match:
                         _add_name(names, match.group(1))
-    except (OSError, UnicodeError, zipfile.BadZipFile, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (
+        OSError,
+        UnicodeError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
         raise SourceError("archive") from exc
 
 
@@ -180,8 +186,10 @@ def _read_source_dir(directory: Path, names: set[str], *, suffix: str | None = N
                     raise SourceError("source")
                 xml_size = 0
                 for member in members:
-                    if not (member.filename.startswith("assets/datamanifest/")
-                            and member.filename.endswith(".xml")):
+                    if not (
+                        member.filename.startswith("assets/datamanifest/")
+                        and member.filename.endswith(".xml")
+                    ):
                         continue
                     if member.file_size > _MAX_XML_BYTES:
                         raise SourceError("source")
@@ -211,7 +219,14 @@ def _read_source_dir(directory: Path, names: set[str], *, suffix: str | None = N
                 _add_name(names, line)
     except SourceError:
         raise
-    except (OSError, UnicodeError, zipfile.BadZipFile, RuntimeError, ValueError, expat.ExpatError) as exc:
+    except (
+        OSError,
+        UnicodeError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        ValueError,
+        expat.ExpatError,
+    ) as exc:
         raise SourceError("source") from exc
 
 
@@ -254,7 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.report_against:
             saved = _read_registry(args.report_against)
-            sources: dict[str, set[str]] = {key: set() for key in ("cache", "archive", "apk", "name_lists")}
+            sources: dict[str, set[str]] = {
+                key: set() for key in ("cache", "archive", "apk", "name_lists")
+            }
             _read_cache(args.cache, sources["cache"])
             _read_archives(args.archive_dir, sources["archive"])
             _read_source_dir(args.source_dir, sources["apk"], suffix="apk")

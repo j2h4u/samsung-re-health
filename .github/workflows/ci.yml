@@ -23,7 +23,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install .[mcp,dev]
       - name: Check module dependencies
-        run: tach check
+        run: tach check --exact
       - name: Code formatting & lint
         run: |
           ruff format --check .

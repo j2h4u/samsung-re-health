@@ -1,56 +1,64 @@
-source_roots = ["src"]
-exclude = [".venv", "tests", "scripts", "deploy", "docs", "build", "dist"]
+source_roots = ["src", "deploy", "scripts"]
+exclude = [".venv", "tests", "docs", "build", "dist"]
 root_module = "forbid"
 forbid_circular_dependencies = true
 
-# Declare the refactored boundaries explicitly. Other modules are tracked for cycles.
-[[modules]]
-path = "samsung_health_cloud"
+# Modules with identical import requirements share a block.
 
 [[modules]]
 paths = [
-    "samsung_health_cloud.account_auth",
-    "samsung_health_cloud.account_paths",
-    "samsung_health_cloud.account_storage",
-    "samsung_health_cloud.analytics",
-    "samsung_health_cloud.auth",
-    "samsung_health_cloud.cache",
-    "samsung_health_cloud.capture_redirect",
-    "samsung_health_cloud.catalog",
-    "samsung_health_cloud.catalog_observer",
-    "samsung_health_cloud.catalog_refresh",
-    "samsung_health_cloud.cli",
+    "login",
+    "metric_registry_sources",
+    "samsung_health_cloud.constants",
+    "samsung_health_cloud.crypto",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.filters",
+    "samsung_health_cloud.mcp_context",
+    "samsung_health_cloud.measurement_values",
+    "samsung_health_cloud.models",
+    "samsung_health_cloud.ops_journal",
+    "samsung_health_cloud.projection_limits",
+    "samsung_health_cloud.serialization",
+    "samsung_health_cloud.stored_payloads",
+    "smoke_wheel_mcp",
+    "verify_privacy",
+]
+depends_on = []
+
+[[modules]]
+path = "samsung_health_cloud"
+depends_on = [
     "samsung_health_cloud.client",
     "samsung_health_cloud.config",
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.models",
+]
+
+[[modules]]
+path = "samsung_health_cloud.account_auth"
+depends_on = [
+    "samsung_health_cloud.account_paths",
+    "samsung_health_cloud.account_storage",
+    "samsung_health_cloud.capture_redirect",
     "samsung_health_cloud.constants",
     "samsung_health_cloud.credentials",
     "samsung_health_cloud.crypto",
-    "samsung_health_cloud.data",
     "samsung_health_cloud.exceptions",
-    "samsung_health_cloud.exporter",
+]
+
+[[modules]]
+path = "samsung_health_cloud.account_paths"
+depends_on = [
+    "samsung_health_cloud.account_storage",
+    "samsung_health_cloud.credentials",
+]
+
+[[modules]]
+path = "samsung_health_cloud.account_storage"
+depends_on = [
+    "samsung_health_cloud.exceptions",
     "samsung_health_cloud.file_lock",
-    "samsung_health_cloud.filters",
-    "samsung_health_cloud.health_sql",
-    "samsung_health_cloud.manifest_resolver",
-    "samsung_health_cloud.metric_registry",
-    "samsung_health_cloud.myotest",
-    "samsung_health_cloud.myotest_analysis",
-    "samsung_health_cloud.myotest_source",
-    "samsung_health_cloud.ops_journal",
-    "samsung_health_cloud.projection_limits",
-    "samsung_health_cloud.relative_rows",
-    "samsung_health_cloud.samsung_field_dictionary",
-    "samsung_health_cloud.scale_catalog",
-    "samsung_health_cloud.scsp",
-    "samsung_health_cloud.semantics",
-    "samsung_health_cloud.serialization",
-    "samsung_health_cloud.service",
-    "samsung_health_cloud.sql_execution",
-    "samsung_health_cloud.sql_worker",
-    "samsung_health_cloud.state",
-    "samsung_health_cloud.stored_payloads",
-    "samsung_health_cloud.sync",
-    "samsung_health_cloud.universal",
 ]
 
 [[modules]]
@@ -64,6 +72,7 @@ depends_on = [
 path = "samsung_health_cloud.analysis_measurements"
 depends_on = [
     "samsung_health_cloud.grouped_analysis",
+    "samsung_health_cloud.measurement_values",
     "samsung_health_cloud.metric_forms",
     "samsung_health_cloud.metric_scales",
     "samsung_health_cloud.samsung_field_dictionary",
@@ -86,6 +95,103 @@ depends_on = [
 ]
 
 [[modules]]
+path = "samsung_health_cloud.analytics"
+depends_on = ["samsung_health_cloud.cache"]
+
+[[modules]]
+paths = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.catalog_credentials",
+    "samsung_health_cloud.file_lock",
+    "samsung_health_cloud.grouped_analysis",
+    "samsung_health_cloud.manifest_resolver",
+]
+depends_on = ["samsung_health_cloud.exceptions"]
+
+[[modules]]
+path = "samsung_health_cloud.cache"
+depends_on = [
+    "samsung_health_cloud.cache_snapshot",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.file_lock",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.models",
+    "samsung_health_cloud.projection_limits",
+]
+
+[[modules]]
+path = "samsung_health_cloud.cache_snapshot"
+depends_on = [
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.metric_forms",
+]
+
+[[modules]]
+path = "samsung_health_cloud.capture_redirect"
+depends_on = [
+    "samsung_health_cloud.account_paths",
+    "samsung_health_cloud.account_storage",
+    "samsung_health_cloud.constants",
+    "samsung_health_cloud.exceptions",
+]
+
+[[modules]]
+paths = [
+    "samsung_health_cloud.catalog",
+    "samsung_health_cloud.sync_pages",
+]
+depends_on = [
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.models",
+]
+
+[[modules]]
+paths = [
+    "samsung_health_cloud.catalog_observer",
+    "samsung_health_cloud.metric_registry",
+]
+depends_on = [
+    "samsung_health_cloud.catalog_credentials",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.manifest_resolver",
+    "samsung_health_cloud.ops_journal",
+]
+
+[[modules]]
+path = "samsung_health_cloud.catalog_refresh"
+depends_on = [
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.manifest_resolver",
+    "samsung_health_cloud.models",
+]
+
+[[modules]]
+path = "samsung_health_cloud.cli"
+depends_on = [
+    "samsung_health_cloud.account_auth",
+    "samsung_health_cloud.account_paths",
+    "samsung_health_cloud.analytics",
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.cache",
+    "samsung_health_cloud.catalog",
+    "samsung_health_cloud.cli_parser",
+    "samsung_health_cloud.cli_reports",
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.data",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.exporter",
+    "samsung_health_cloud.filters",
+    "samsung_health_cloud.models",
+    "samsung_health_cloud.ops_journal",
+    "samsung_health_cloud.scsp",
+    "samsung_health_cloud.serialization",
+    "samsung_health_cloud.service",
+    "samsung_health_cloud.state",
+    "samsung_health_cloud.sync",
+    "samsung_health_cloud.universal",
+]
+
+[[modules]]
 path = "samsung_health_cloud.cli_parser"
 depends_on = [
     "samsung_health_cloud.credentials",
@@ -93,14 +199,84 @@ depends_on = [
 ]
 
 [[modules]]
-path = "samsung_health_cloud.grouped_analysis"
+path = "samsung_health_cloud.cli_reports"
 depends_on = [
-    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.analysis_engine",
+    "samsung_health_cloud.analytics",
+    "samsung_health_cloud.cache",
+    "samsung_health_cloud.catalog",
+    "samsung_health_cloud.filters",
+    "samsung_health_cloud.semantics",
+    "samsung_health_cloud.universal",
 ]
 
 [[modules]]
-path = "samsung_health_cloud.mcp_context"
-depends_on = []
+path = "samsung_health_cloud.client"
+depends_on = [
+    "samsung_health_cloud.analysis_engine",
+    "samsung_health_cloud.analysis_request",
+    "samsung_health_cloud.analytics",
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.cache",
+    "samsung_health_cloud.config",
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.data",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.filters",
+    "samsung_health_cloud.scsp",
+    "samsung_health_cloud.service",
+    "samsung_health_cloud.state",
+    "samsung_health_cloud.sync",
+    "samsung_health_cloud.universal",
+]
+
+[[modules]]
+path = "samsung_health_cloud.config"
+depends_on = [
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.models",
+]
+
+[[modules]]
+paths = [
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.state",
+]
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.file_lock",
+]
+
+[[modules]]
+path = "samsung_health_cloud.data"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.models",
+    "samsung_health_cloud.scsp",
+]
+
+[[modules]]
+path = "samsung_health_cloud.exporter"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.catalog",
+    "samsung_health_cloud.file_lock",
+    "samsung_health_cloud.filters",
+]
+
+[[modules]]
+path = "samsung_health_cloud.health_sql"
+depends_on = [
+    "samsung_health_cloud.cache",
+    "samsung_health_cloud.config",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.filters",
+    "samsung_health_cloud.projection_limits",
+    "samsung_health_cloud.sql_datasets",
+    "samsung_health_cloud.sql_execution",
+]
 
 [[modules]]
 path = "samsung_health_cloud.mcp_contracts"
@@ -129,7 +305,7 @@ depends_on = [
     "samsung_health_cloud.metric_definitions",
     "samsung_health_cloud.metric_discovery",
     "samsung_health_cloud.ops_journal",
-    "samsung_health_cloud.serialization",
+    "samsung_health_cloud.record_output",
     "samsung_health_cloud.sql_datasets",
     "samsung_health_cloud.sql_worker",
     "samsung_health_cloud.state",
@@ -158,29 +334,110 @@ depends_on = [
     "samsung_health_cloud.exceptions",
     "samsung_health_cloud.metric_definitions",
     "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.record_output",
     "samsung_health_cloud.samsung_field_dictionary",
     "samsung_health_cloud.scale_catalog",
     "samsung_health_cloud.semantics",
-    "samsung_health_cloud.serialization",
     "samsung_health_cloud.sql_datasets",
 ]
 
 [[modules]]
 path = "samsung_health_cloud.metric_forms"
 depends_on = [
+    "samsung_health_cloud.measurement_values",
     "samsung_health_cloud.stored_payloads",
 ]
 
 [[modules]]
 path = "samsung_health_cloud.metric_scales"
 depends_on = [
+    "samsung_health_cloud.measurement_values",
     "samsung_health_cloud.metric_forms",
     "samsung_health_cloud.stored_payloads",
 ]
 
 [[modules]]
-path = "samsung_health_cloud.models"
-depends_on = []
+path = "samsung_health_cloud.myotest"
+depends_on = [
+    "samsung_health_cloud.measurement_values",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.samsung_field_dictionary",
+    "samsung_health_cloud.stored_payloads",
+]
+
+[[modules]]
+path = "samsung_health_cloud.myotest_analysis"
+depends_on = [
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.grouped_analysis",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.myotest_source",
+    "samsung_health_cloud.projection_limits",
+    "samsung_health_cloud.samsung_field_dictionary",
+]
+
+[[modules]]
+path = "samsung_health_cloud.myotest_source"
+depends_on = [
+    "samsung_health_cloud.measurement_values",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.myotest",
+]
+
+[[modules]]
+path = "samsung_health_cloud.record_output"
+depends_on = [
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.semantics",
+]
+
+[[modules]]
+path = "samsung_health_cloud.relative_rows"
+depends_on = [
+    "samsung_health_cloud.measurement_values",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.myotest",
+    "samsung_health_cloud.stored_payloads",
+]
+
+[[modules]]
+path = "samsung_health_cloud.samsung_field_dictionary"
+depends_on = [
+    "samsung_health_cloud.measurement_values",
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.metric_scales",
+]
+
+[[modules]]
+path = "samsung_health_cloud.scale_catalog"
+depends_on = [
+    "samsung_health_cloud.metric_scales",
+    "samsung_health_cloud.samsung_field_dictionary",
+    "samsung_health_cloud.semantics",
+]
+
+[[modules]]
+path = "samsung_health_cloud.scsp"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.models",
+]
+
+[[modules]]
+path = "samsung_health_cloud.semantics"
+depends_on = [
+    "samsung_health_cloud.metric_forms",
+    "samsung_health_cloud.samsung_field_dictionary",
+]
+
+[[modules]]
+path = "samsung_health_cloud.service"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.credentials",
+    "samsung_health_cloud.scsp",
+    "samsung_health_cloud.state",
+]
 
 [[modules]]
 path = "samsung_health_cloud.sql_datasets"
@@ -200,8 +457,16 @@ depends_on = [
 ]
 
 [[modules]]
+path = "samsung_health_cloud.sql_execution"
+depends_on = [
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.projection_limits",
+]
+
+[[modules]]
 path = "samsung_health_cloud.sql_projection"
 depends_on = [
+    "samsung_health_cloud.measurement_values",
     "samsung_health_cloud.metric_forms",
     "samsung_health_cloud.metric_scales",
     "samsung_health_cloud.relative_rows",
@@ -222,8 +487,28 @@ depends_on = [
 ]
 
 [[modules]]
-path = "samsung_health_cloud.sync_pages"
+path = "samsung_health_cloud.sql_worker"
 depends_on = [
+    "samsung_health_cloud.config",
     "samsung_health_cloud.exceptions",
-    "samsung_health_cloud.models",
+    "samsung_health_cloud.health_sql",
+]
+
+[[modules]]
+path = "samsung_health_cloud.sync"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.cache",
+    "samsung_health_cloud.catalog",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.file_lock",
+    "samsung_health_cloud.ops_journal",
+    "samsung_health_cloud.sync_pages",
+]
+
+[[modules]]
+path = "samsung_health_cloud.universal"
+depends_on = [
+    "samsung_health_cloud.auth",
+    "samsung_health_cloud.catalog",
 ]
