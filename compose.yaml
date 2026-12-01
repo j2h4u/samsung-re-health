@@ -103,6 +103,66 @@ services:
         bind:
           create_host_path: false
 
+  samsung-metadata-source:
+    profiles: [metadata]
+    image: j2h4u/samsung-health:local
+    restart: unless-stopped
+    network_mode: none
+    entrypoint: ["python", "/app/deploy/metadata_source_broker.py"]
+    command: ["--socket", "/run/samsung-health-metadata/source.sock", "--cache", "/mirror/health.sqlite3", "--source-dir", "/sources"]
+    volumes:
+      - type: bind
+        source: /srv/samsung-health/.local/share/samsung-health-cloud
+        target: /mirror
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/sources
+        target: /sources
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/socket
+        target: /run/samsung-health-metadata
+        bind:
+          create_host_path: false
+
+  samsung-metadata-worker:
+    profiles: [metadata]
+    image: j2h4u/samsung-health:local
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "samsung_health_cloud.metadata_worker"]
+    command: ["--source-socket", "/run/samsung-health-metadata/source.sock", "--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json", "--schedule-db", "/state/schedule.sqlite3"]
+    depends_on:
+      - samsung-metadata-source
+    environment: *journal-environment
+    volumes:
+      - *journal-volume
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/socket
+        target: /run/samsung-health-metadata
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/.env
+        target: /run/samsung-manifest.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
+        target: /registry
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/samsung-health/.manifest-catalog/state
+        target: /state
+        bind:
+          create_host_path: false
+
   samsung-login:
     profiles: [login]
     build:

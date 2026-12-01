@@ -7,6 +7,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
+COPY deploy/manifest_metadata.py deploy/metric_registry_sources.py deploy/metadata_source_broker.py ./deploy/
 RUN --mount=from=ghcr.io/astral-sh/uv:0.13.4,source=/uv,target=/usr/local/bin/uv \
     UV_LINK_MODE=copy uv sync --locked --no-dev --extra mcp --no-editable --no-cache \
     && install -d -m 0700 -o 1000 -g 1000 /data
