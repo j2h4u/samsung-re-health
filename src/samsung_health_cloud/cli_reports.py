@@ -112,11 +112,27 @@ def _analysis_report(
         return result
     since_ms, until_ms = _analysis_bounds(args)
     if query in {"exercise", "workout"}:
-        result = engine.exercise(since_ms, until_ms)
-        if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
-            width = until_ms - since_ms + 1
-            result["comparison_previous"] = engine.exercise(since_ms - width, until_ms - width)
-        return result
+        return _exercise_report(engine, args, since_ms, until_ms)
+    return _generic_report(engine, args, manifests, since_ms, until_ms)
+
+
+def _exercise_report(
+    engine: HealthAnalysisEngine, args: argparse.Namespace, since_ms: int, until_ms: int
+) -> dict:
+    result = engine.exercise(since_ms, until_ms)
+    if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
+        width = until_ms - since_ms + 1
+        result["comparison_previous"] = engine.exercise(since_ms - width, until_ms - width)
+    return result
+
+
+def _generic_report(
+    engine: HealthAnalysisEngine,
+    args: argparse.Namespace,
+    manifests: list[ManifestInfo],
+    since_ms: int,
+    until_ms: int,
+) -> dict:
     manifest = resolve_manifest(manifests, args.query)
     if args.latest:
         return engine.generic_latest(manifest.manifest_id)
@@ -146,35 +162,13 @@ def _schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str
         if not fields:
             continue
         manifests_with_records += 1
-        statuses = [
-            (
-                field_semantics(manifest.manifest_id, field)
-                or {"provenance": {"status": "raw_observed"}}
-            )["provenance"]["status"]
-            for field in fields
-        ]
-        official = statuses.count("official_documentation")
-        convention = statuses.count("official_schema_convention")
-        apk = statuses.count("apk_decompiled")
-        open_source = statuses.count("open_source")
-        raw = statuses.count("raw_observed")
-        observed += len(fields)
-        official_count += official
-        convention_count += convention
-        apk_count += apk
-        open_source_count += open_source
-        per_manifest.append(
-            {
-                "manifest_id": manifest.manifest_id,
-                "observed_fields": len(fields),
-                "officially_documented_fields": official,
-                "official_schema_convention_fields": convention,
-                "apk_documented_fields": apk,
-                "open_source_documented_fields": open_source,
-                "raw_fallback_fields": raw,
-                "ignored_fields": 0,
-            }
-        )
+        coverage = _manifest_field_coverage(manifest.manifest_id, fields)
+        observed += coverage["observed_fields"]
+        official_count += coverage["officially_documented_fields"]
+        convention_count += coverage["official_schema_convention_fields"]
+        apk_count += coverage["apk_documented_fields"]
+        open_source_count += coverage["open_source_documented_fields"]
+        per_manifest.append(coverage)
     raw_count = observed - official_count - convention_count - apk_count - open_source_count
     return {
         "catalog_manifests": len(manifests),
@@ -189,4 +183,23 @@ def _schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str
         "coverage_percent": 100.0,
         "fallback_guarantee": "Every undocumented field is retained under its raw name and receives type-aware neutral statistics.",
         "manifests": per_manifest,
+    }
+
+
+def _manifest_field_coverage(manifest_id: str, fields: list[str]) -> dict:
+    statuses = [
+        (field_semantics(manifest_id, field) or {"provenance": {"status": "raw_observed"}})[
+            "provenance"
+        ]["status"]
+        for field in fields
+    ]
+    return {
+        "manifest_id": manifest_id,
+        "observed_fields": len(fields),
+        "officially_documented_fields": statuses.count("official_documentation"),
+        "official_schema_convention_fields": statuses.count("official_schema_convention"),
+        "apk_documented_fields": statuses.count("apk_decompiled"),
+        "open_source_documented_fields": statuses.count("open_source"),
+        "raw_fallback_fields": statuses.count("raw_observed"),
+        "ignored_fields": 0,
     }

@@ -416,3 +416,37 @@ def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
     assert status == 0
     assert result["records"] == [{"value": 70}]
     assert result["next_offset"] == 1
+
+
+def test_exercise_analysis_compares_equivalent_previous_interval(monkeypatch):
+    from samsung_health_cloud import cli_reports
+
+    calls = []
+
+    class Engine:
+        def __init__(self, cache, *, timezone):
+            pass
+
+        def exercise(self, since, until):
+            calls.append((since, until))
+            return {"interval": [since, until]}
+
+    monkeypatch.setattr(cli_reports, "HealthAnalysisEngine", Engine)
+    args = build_parser().parse_args(
+        [
+            "analyze",
+            "exercise",
+            "--since",
+            "2026-01-02",
+            "--until",
+            "2026-01-02",
+            "--compare",
+            "previous",
+        ]
+    )
+    result = cli_reports._analysis_report(args, object(), [])
+
+    assert len(calls) == 2
+    width = calls[0][1] - calls[0][0] + 1
+    assert calls[1] == (calls[0][0] - width, calls[0][1] - width)
+    assert result["comparison_previous"]["interval"] == list(calls[1])
