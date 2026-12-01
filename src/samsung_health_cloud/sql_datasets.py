@@ -398,6 +398,7 @@ def sql_datasets(
                         VITALS,
                         "com.samsung.shealth.exercise.hr_zone",
                     )
+                    or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
                     else None,
                 )
             )
@@ -449,7 +450,15 @@ def sql_datasets(
                 cols.append(SqlColumn("workout_id", "TEXT"))
             for form in forms:
                 column_name = form.selector if shape == "summary" else form.value_key
-                cols.append(SqlColumn(column_name, "REAL", form.field, form.unit))
+                cols.append(
+                    SqlColumn(
+                        column_name,
+                        "REAL",
+                        form.field,
+                        form.unit,
+                        meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
+                    )
+                )
             if shape != "summary":
                 for form in forms:
                     cols.extend(_category_columns(mid, form.field, form.value_key))

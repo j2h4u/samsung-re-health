@@ -599,10 +599,19 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         "Downhill distance during activity", EXERCISE, unit="m"
     ),
     ("com.samsung.health.exercise", "mean_cadence"): _official(
-        "Mean cadence", EXERCISE, unit="count/min"
+        "Mean cadence rate per minute. For running, each footfall counts as one step.",
+        EXERCISE,
+        unit="count/min",
     ),
     ("com.samsung.health.exercise", "max_cadence"): _official(
-        "Maximum cadence", EXERCISE, unit="count/min"
+        "Maximum cadence rate per minute. For running, each footfall counts as one step.",
+        EXERCISE,
+        unit="count/min",
+    ),
+    ("com.samsung.health.exercise", "live_data.cadence"): _official(
+        "Cadence rate per minute at the segment. For running, each footfall counts as one step.",
+        EXERCISE,
+        unit="count/min",
     ),
     ("com.samsung.health.exercise", "exercise_type"): _official(
         "Predefined exercise type", EXERCISE
