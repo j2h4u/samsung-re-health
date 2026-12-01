@@ -140,6 +140,9 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    ("com.samsung.health.ecg", "sample_count"): _registry(
+        "Number of samples in Samsung ECG recording", unit="count"
+    ),
     **{
         ("com.samsung.shealth.activity.day_summary", field): _registry(meaning, unit=unit)
         for field, meaning, unit in (

@@ -1063,3 +1063,90 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
             )
             assert result["unit"] == unit
             assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, index)]
+
+
+def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
+    from samsung_health_cloud import SamsungHealthLocalClient
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.health.ecg"
+    labels = {
+        0: "POOR_RECORDING",
+        1: "SINUS_RHYTHM",
+        11: "SINUS_RHYTHM_WITH_HIGH_HEART_RATE",
+        2: "ATRIAL_FIBRILLATION",
+        12: "ATRIAL_FIBRILLATION_WITH_HIGH_HEART_RATE",
+        3: "INCONCLUSIVE_OTHER",
+        4: "INCONCLUSIVE_OTHER",
+        6: "INCONCLUSIVE_OTHER",
+        5: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+        7: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+        8: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+        99: None,
+    }
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][manifest] = {
+        "fields": [{"path": [f], "type": "int"} for f in ("classification", "sample_count")]
+    }
+    registry.write_text(json.dumps(data))
+    day = 1704067200000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": str(i),
+                    "start_time": day + i,
+                    "classification": code,
+                    "sample_count": i,
+                }
+            }
+            for i, code in enumerate(labels)
+        ],
+    )
+    config = HealthConfig(cache_path=path, timezone="UTC")
+    server = create_mcp_server(config, allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": "classification"})[
+        "data"
+    ]
+    assert "EcgDataTypeHandler" in detail["category_scales"]["records"]["evidence"]
+    count_detail = invoke_tool(
+        server, "inventory", {"manifest_id": manifest, "field": "sample_count"}
+    )["data"]
+    assert count_detail["unit"] == "count"
+    table = sql_datasets(cache, path)["com_samsung_health_ecg_scalars"]
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=day,
+        until_ms=day + 86400000,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        projected = [
+            dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
+        ]
+    assert {row["classification"]: row["classification_category"] for row in projected} == labels
+    assert all(row["record_id"] and row["time_ms"] >= day for row in projected)
+    assert sorted(row["sample_count"] for row in projected) == list(range(len(labels)))
+    assert (
+        next(row for row in projected if row["classification"] == 99)["classification_status"]
+        == "unknown"
+    )
+    with SamsungHealthLocalClient(config) as client:
+        result = client.analyze(
+            manifest, field="classification", since="2024-01-01", until="2024-01-01", group_by="day"
+        )
+    bucket = result["buckets"][0]
+    assert "mean" not in bucket
+    distribution = bucket["category_distributions"]["records"]
+    assert distribution["unknown_count"] == 1
+    assert (
+        next(c for c in distribution["categories"] if c["label"] == "INCONCLUSIVE_OTHER")["count"]
+        == 3
+    )

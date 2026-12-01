@@ -114,6 +114,24 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    ("com.samsung.health.ecg", "classification"): CategoryScale(
+        "samsung_ecg_classification",
+        1,
+        {
+            0: "POOR_RECORDING",
+            1: "SINUS_RHYTHM",
+            11: "SINUS_RHYTHM_WITH_HIGH_HEART_RATE",
+            2: "ATRIAL_FIBRILLATION",
+            12: "ATRIAL_FIBRILLATION_WITH_HIGH_HEART_RATE",
+            3: "INCONCLUSIVE_OTHER",
+            4: "INCONCLUSIVE_OTHER",
+            6: "INCONCLUSIVE_OTHER",
+            5: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+            7: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+            8: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
+        },
+        "Samsung Health Android 7.1.4.003, EcgDataTypeHandler.getResultClassification and static mapping",
+    ),
     ("com.samsung.health.respiratory_rate", "is_outlier"): CategoryScale(
         "samsung_respiratory_rate_outlier",
         1,
