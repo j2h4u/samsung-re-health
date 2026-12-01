@@ -114,6 +114,19 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    ("com.samsung.health.food_intake", "meal_type"): CategoryScale(
+        "samsung_meal_type",
+        1,
+        {
+            100001: "Breakfast",
+            100002: "Lunch",
+            100003: "Dinner",
+            100004: "Morning snack",
+            100005: "Afternoon snack",
+            100006: "Evening snack",
+        },
+        "https://developer.samsung.com/health/android/data/api-reference/constant-values.html#com.samsung.android.sdk.healthdata.HealthConstants.FoodIntake",
+    ),
     ("com.samsung.health.ecg", "classification"): CategoryScale(
         "samsung_ecg_classification",
         1,

@@ -91,6 +91,11 @@ def load_registry(cache_path: Path) -> tuple[dict, str]:
 
 
 def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
+    if (manifest_id, field) in {
+        ("com.samsung.health.food_info", "metric_serving_amount"),
+        ("com.samsung.health.food_intake", "amount"),
+    }:
+        return "invalid"
     if manifest_id == "com.samsung.health.user_profile" or not re.fullmatch(
         r"[a-z][a-z0-9_]{0,99}", field
     ):
@@ -305,6 +310,11 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
 
 
 def metric_unit(manifest_id: str, field: str, declared: dict | None = None) -> str | None:
+    if (manifest_id, field) in {
+        ("com.samsung.health.food_info", "metric_serving_amount"),
+        ("com.samsung.health.food_intake", "amount"),
+    }:
+        return None
     form = FORMS.get((manifest_id, field)) or DESCRIBED_FORMS.get((manifest_id, field))
     if "enum" in SEMANTICS.get((manifest_id, field), {}) or isinstance(
         CATEGORY_SCALES.get((manifest_id, field)), CategoryScale

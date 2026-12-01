@@ -77,6 +77,8 @@ _DOCUMENT_TIME_FILTERS = {
     """,
 }
 _SQL_ONLY_FIELDS = {
+    ("com.samsung.health.food_info", "metric_serving_amount"),
+    ("com.samsung.health.food_intake", "amount"),
     ("com.samsung.health.antioxidant", "level"),
     *(
         ("com.samsung.shealth.exercise.hr_zone", field)
@@ -404,6 +406,12 @@ def sql_datasets(
             if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
                 continue
             scalar_schema[path[0]] = item
+        if mid == "com.samsung.health.food_info":
+            scalar_schema.setdefault("metric_serving_amount", {"type": "float"})
+            scalar_schema.setdefault("metric_serving_unit", {"type": "text"})
+        elif mid == "com.samsung.health.food_intake":
+            scalar_schema.setdefault("amount", {"type": "float"})
+            scalar_schema.setdefault("unit", {"type": "text"})
         if mid == "com.samsung.shealth.calories_burned":
             scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
         for manifest, field in CATEGORY_SCALES:
@@ -411,6 +419,16 @@ def sql_datasets(
                 scalar_schema.setdefault(field, {})
         for field, item in scalar_schema.items():
             kind = str(item.get("type", "")).lower()
+            if (mid, field) in {
+                ("com.samsung.health.food_info", "metric_serving_unit"),
+                ("com.samsung.health.food_intake", "unit"),
+            }:
+                fields.append(
+                    SqlColumn(
+                        field, "TEXT", field, meaning="Source unit for the associated quantity"
+                    )
+                )
+                continue
             if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
                 fields.append(
                     SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung")
@@ -448,6 +466,8 @@ def sql_datasets(
                         "com.samsung.shealth.activity.day_summary",
                         "com.samsung.shealth.calories_burned",
                         "com.samsung.shealth.exercise.hr_zone",
+                        "com.samsung.health.food_info",
+                        "com.samsung.health.food_intake",
                     )
                     or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
                     else None,
@@ -579,6 +599,12 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
             value = None
         if col.category_part:
             values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
+        elif key == ("com.samsung.health.food_info", "metric_serving_unit"):
+            values.append(value if value in ("g", "ml") else None)
+        elif key == ("com.samsung.health.food_intake", "unit"):
+            values.append(
+                value if isinstance(value, str) and re.fullmatch(r"-1|[0-9]{1,6}", value) else None
+            )
         elif key == (FITNESS_MISSION, "week"):
             values.append(
                 value

@@ -115,6 +115,10 @@ SLEEP_COMBINED = "com.samsung.shealth.sleep_combined"
 BLOOD_PRESSURE = "com.samsung.health.blood_pressure"
 SKIN_TEMPERATURE = "com.samsung.health.skin_temperature"
 NUTRITION = "com.samsung.health.nutrition"
+FOOD_INFO = "com.samsung.health.food_info"
+FOOD_INTAKE = "com.samsung.health.food_intake"
+FOOD_INFO_SOURCE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.FoodInfo.html"
+FOOD_INTAKE_SOURCE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.FoodIntake.html"
 EXERCISE_MAX_HEART_RATE = "com.samsung.shealth.exercise.max_heart_rate"
 VITALS_MEASUREMENTS = {
     "shr": ("sleeping heart rate", "bpm"),
@@ -149,6 +153,67 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             "caveat": "The denominator and whether this represents a population percentile are unconfirmed.",
         },
     },
+    **{
+        (FOOD_INFO, field): _official(
+            f"Food information: {label}; see serving fields", FOOD_INFO_SOURCE, unit=unit
+        )
+        for field, label, unit in (
+            *(
+                (field, field.replace("_", " "), "g")
+                for field in (
+                    "total_fat",
+                    "saturated_fat",
+                    "polysaturated_fat",
+                    "monosaturated_fat",
+                    "trans_fat",
+                    "carbohydrate",
+                    "dietary_fiber",
+                    "sugar",
+                    "added_sugar",
+                    "protein",
+                )
+            ),
+            *((field, field, "mg") for field in ("cholesterol", "sodium", "potassium")),
+            *(
+                (
+                    field,
+                    field.replace("_", " ") + " as percentage of recommended daily intake",
+                    "percent",
+                )
+                for field in ("calcium", "iron", "vitamin_a", "vitamin_c", "vitamin_d")
+            ),
+        )
+    },
+    (FOOD_INFO, "calorie"): {
+        "meaning": "Food energy in kilocalories per recorded serving",
+        "unit": "kcal",
+        "provenance": {
+            "status": "observed_local_payload",
+            "source": "Linked default-serving and gram food-intake records agree with the food-info calories and recorded serving size",
+        },
+    },
+    (FOOD_INFO, "default_number_of_serving_unit"): _registry(
+        "Default number of serving units", unit="count"
+    ),
+    (FOOD_INFO, "added_sugar"): _registry(
+        "Food information: added sugar; see serving fields", unit="g"
+    ),
+    (FOOD_INFO, "metric_serving_amount"): _official(
+        "Serving quantity; its unit is supplied in metric_serving_unit", FOOD_INFO_SOURCE
+    ),
+    (FOOD_INFO, "metric_serving_unit"): _official(
+        "Unit for metric_serving_amount: g or ml", FOOD_INFO_SOURCE
+    ),
+    (FOOD_INTAKE, "amount"): _official(
+        "Entered food quantity; its unit is supplied in unit", FOOD_INTAKE_SOURCE
+    ),
+    (FOOD_INTAKE, "unit"): _official(
+        "Quantity unit code: 120001 default serving, 120002 gram, 120003 ounce, 120004 kilocalorie, -1 undefined; other codes are unknown",
+        FOOD_INTAKE_SOURCE,
+    ),
+    (FOOD_INTAKE, "calorie"): _official(
+        "Total calories of the meal", FOOD_INTAKE_SOURCE, unit="kcal"
+    ),
     ("com.samsung.health.ecg", "sample_count"): _registry(
         "Number of samples in Samsung ECG recording", unit="count"
     ),

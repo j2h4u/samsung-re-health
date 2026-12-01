@@ -37,6 +37,7 @@ HEART_HEALTH_SCORE = "com.samsung.shealth.heart_health_score"
 VITALS = "com.samsung.shealth.vitals.daily"
 ALERTED_HEART_RATE = "com.samsung.shealth.alerted_heart_rate"
 SCALAR_TIME_FIELDS = {
+    "com.samsung.health.food_info": "create_time",
     CARDIO_DAILY: "time",
     FITNESS_INDEX: "create_time",
     FITNESS_MISSION: "day_time",
