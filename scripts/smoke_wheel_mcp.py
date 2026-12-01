@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -21,13 +22,20 @@ def _send_json(proc: subprocess.Popen, msg: dict) -> None:
 
 def _recv_json(proc: subprocess.Popen, timeout: float = 5.0) -> dict:
     assert proc.stdout is not None
-    start = time.time()
-    while time.time() - start < timeout:
-        line = proc.stdout.readline()
-        if line:
-            return json.loads(line.strip())
-        time.sleep(0.05)
-    raise TimeoutError("timed out waiting for MCP server JSON-RPC response")
+    deadline = time.monotonic() + timeout
+    line = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError("timed out waiting for MCP server JSON-RPC response")
+            char = os.read(proc.stdout.fileno(), 1)
+            if not char:
+                raise EOFError("MCP server closed stdout before responding")
+            if char == b"\n":
+                return json.loads(line)
+            line.extend(char)
 
 
 def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: bool = False) -> None:

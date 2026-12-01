@@ -8,6 +8,22 @@ from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list
 from samsung_health_cloud.serialization import redact_secrets
 
 
+def test_redact_secrets_hides_sensitive_containers_but_preserves_presence():
+    assert redact_secrets(
+        {
+            "credential_details": {"value": "secret"},
+            "password_history": ["secret"],
+            "token_present": True,
+            "password_hint": "",
+        }
+    ) == {
+        "credential_details": "<redacted>",
+        "password_history": "<redacted>",
+        "token_present": True,
+        "password_hint": "",
+    }
+
+
 def packed(value):
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
