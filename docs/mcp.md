@@ -63,6 +63,10 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   For `binning_data.score`, `inventory` describes Samsung's score ranges and labels. `analyze` adds the point distribution for Relaxed, Low, Moderate and High to the numeric statistics. SQL exposes the same labels as `stress_points.score_category` and the classification status as `score_status`. Categories are calculated from each point's score using the phone app's display scale.
 
+  For AGEs, Samsung uses the three inner limits in the day's five-value boundary list to classify `score`. When Samsung supplies no such list, the app can classify the chart percentage instead. Inventory describes the applicable inputs and category names. Grouped analysis classifies each day before counting its category.
+
+  `metric_scale_categories` is available in the SQL inventory for AGEs and Stress. It includes labels, units, the input used for classification, bounds and their inclusivity, and the available Samsung colors. Use both `score_scale_id = scale_id` and `score_category_code = category_code` to join a measurement to its category. AGEs definitions use the boundaries observed in the selected date window. The fixed Stress definition is available even when that window has zero observations.
+
   Search `Energy Score` in `inventory` to find the total and the four component scores. For calendar analysis, use the `com.samsung.shealth.vitality_score` manifest with `sleep_score`, `activity_score`, `shr_score` (sleeping heart rate score), or `shrv_score` (sleeping heart rate variability score). The same fields are in `com_samsung_shealth_vitality_score_scalars` and use Samsung's calendar date. The component values are scores.
 
   The same daily table includes the duration of moderate to vigorous activity (`mvpa_time`, milliseconds), the activity intensity shown by Samsung in bpm (`mvpa_impulse`), and the ratio of short-term to long-term activity (`activity_balance`). Each has the bounds provided by Samsung. The original values keep their source units and precision.
