@@ -3,9 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
-import shutil
-import subprocess  # nosec B404
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -18,14 +15,16 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from . import ops_journal
-from .account_auth import AccountBootstrap
-from .account_paths import resolve_redirect_path
+from .account_operations import account_status, complete_login, install_account_handler, start_login
+from .account_operations import cli_doctor as _doctor
+from .account_operations import health_status as _status
+from .account_operations import master_state_for_consumption as _master_state_for_consumption
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
 from .auth import HealthAuth, SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .catalog_application import catalog_types, inventory
-from .cli_parser import DEFAULT_EXPORT_ROOT, DEFAULT_MASTER_STATE, build_parser
+from .cli_parser import DEFAULT_EXPORT_ROOT, build_parser
 from .cli_reports import (
     analysis_report,
     daily_report,
@@ -33,7 +32,6 @@ from .cli_reports import (
     schema_report,
     validate_analysis_args,
 )
-from .credentials import resolve_master_state_path
 from .data import CloudDataClient
 from .exceptions import (
     AuthenticationError,
@@ -52,58 +50,6 @@ from .sync import CacheSynchronizer
 from .universal import resolve_manifest
 
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
-
-
-def _status(store: StateStore) -> dict[str, object]:
-    state = store.load()
-    return {
-        "health_access_token_present": bool(state.health_access_token),
-        "health_access_expires_at": state.health_access_expires_at,
-        "health_refresh_token_present": bool(state.health_refresh_token),
-        "health_refresh_expires_at": state.health_refresh_expires_at,
-        "cloud_token_present": bool(state.cloud_token),
-        "cloud_expires_at": state.cloud_expires_at,
-        "registration_present": bool(state.registration_id),
-        "user_id_present": bool(state.user_id),
-        "cdid_present": bool(state.cdid),
-    }
-
-
-def _master_state_for_consumption(path: Path) -> Path:
-    """Keep legacy reads without redirecting bootstrap writes away from samsung-account."""
-    if (
-        path == DEFAULT_MASTER_STATE
-        and not path.exists()
-        and "SAMSUNG_ACCOUNT_MASTER_STATE" not in os.environ
-    ):
-        return resolve_master_state_path()
-    return path
-
-
-def _doctor(args: argparse.Namespace) -> dict[str, object]:
-    master_state = _master_state_for_consumption(args.master_state)
-    cache = HealthCache(args.cache) if args.cache.exists() else None
-    catalog = cache.load() if cache and cache.catalog_exists() else []
-    usage = shutil.disk_usage(args.state.parent if args.state.parent.exists() else Path.home())
-    return {
-        "ok": all(
-            (
-                master_state.exists(),
-                args.state.exists(),
-                bool(catalog),
-                args.cache.exists(),
-            )
-        ),
-        "master_state_present": master_state.exists(),
-        "health_state_present": args.state.exists(),
-        "health_state_mode": oct(args.state.stat().st_mode & 0o777)
-        if args.state.exists()
-        else None,
-        "catalog_present": bool(catalog),
-        "catalog_count": len(catalog),
-        "cache_present": args.cache.exists(),
-        "free_bytes": usage.free,
-    }
 
 
 def _device_profile_from_args(args: argparse.Namespace) -> DeviceProfile:
@@ -289,44 +235,6 @@ def _partial_result_exit(error_count: int) -> int:
     return 0 if error_count == 0 else 6
 
 
-def install_account_handler(master_path: str | Path | None = None) -> dict[str, object]:
-    if not sys.platform.startswith("linux"):
-        raise UsageError("install-handler is currently supported on Linux only")
-    redirect_path = resolve_redirect_path(master_path)
-    applications = Path("~/.local/share/applications").expanduser()
-    applications.mkdir(parents=True, exist_ok=True)
-    desktop = applications / "samsung-health-account-callback.desktop"
-    exec_line = (
-        f"env SAMSUNG_ACCOUNT_REDIRECT_PATH={shlex.quote(str(redirect_path))} "
-        f"{shlex.quote(sys.executable)} -m samsung_health_cloud.capture_redirect %u"
-    )
-    desktop.write_text(
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=Samsung Account private callback\n"
-        f"Exec={exec_line}\n"
-        "Terminal=false\n"
-        "NoDisplay=true\n"
-        "MimeType=x-scheme-handler/ms-app;\n",
-        encoding="utf-8",
-    )
-    desktop.chmod(0o700)
-    xdg_mime = shutil.which("xdg-mime")
-    if not xdg_mime:
-        raise StateError("xdg-mime is required to install the callback handler")
-    subprocess.run(  # nosec B603
-        [xdg_mime, "default", desktop.name, "x-scheme-handler/ms-app"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return {
-        "installed": True,
-        "handler": str(desktop),
-        "redirect_file": str(redirect_path),
-    }
-
-
 def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command != "sync":
         return _dispatch_inner(args)
@@ -391,7 +299,7 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command == "status":
         return _status(store), 0
     if args.command == "doctor":
-        doc = _doctor(args)
+        doc = _doctor(args.master_state, args.state, args.cache)
         return doc, 0 if doc["ok"] else 2
     if args.command == "cache-status":
         return _cache_status(args)
@@ -406,14 +314,11 @@ def _account_command(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command == "install-handler":
         return install_account_handler(args.master_state), 0
     if args.command == "account-status":
-        with AccountBootstrap(master_path=args.master_state) as account:
-            return account.public_status(), 0
-    if args.command in ("auth-start", "auth-complete"):
-        with httpx.Client(timeout=30.0, follow_redirects=False) as client:
-            account = AccountBootstrap(master_path=args.master_state, client=client)
-            if args.command == "auth-start":
-                return {"login_url": account.start(args.country, args.locale)}, 0
-            return account.complete_from_file(resolve_redirect_path(args.master_state)), 0
+        return account_status(args.master_state), 0
+    if args.command == "auth-start":
+        return {"login_url": start_login(args.master_state, args.country, args.locale)}, 0
+    if args.command == "auth-complete":
+        return complete_login(args.master_state), 0
 
 
 def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:

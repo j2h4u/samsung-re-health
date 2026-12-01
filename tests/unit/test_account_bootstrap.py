@@ -344,13 +344,15 @@ def test_cli_auth_complete_keeps_redirect_when_local_validation_fails(
 )
 def test_install_handler_targets_health_capture_module(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/xdg-mime")
+    monkeypatch.setattr(
+        "samsung_health_cloud.account_operations.shutil.which", lambda name: "/usr/bin/xdg-mime"
+    )
     calls: list[list[str]] = []
 
     def fake_run(command: list[str], **kwargs: object) -> None:
         calls.append(command)
 
-    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr("samsung_health_cloud.account_operations.subprocess.run", fake_run)
     master = tmp_path / ".config" / "samsung-account" / "master.json"
 
     result = cli.install_account_handler(master)
@@ -368,3 +370,22 @@ def test_install_handler_targets_health_capture_module(tmp_path: Path, monkeypat
             "x-scheme-handler/ms-app",
         ]
     ]
+
+
+def test_cli_account_commands_delegate_to_operations(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "account_status", lambda path: calls.append(("status", path)) or {})
+    monkeypatch.setattr(
+        cli,
+        "start_login",
+        lambda path, country, locale: calls.append(("start", path, country, locale)) or "url",
+    )
+    monkeypatch.setattr(cli, "complete_login", lambda path: calls.append(("complete", path)) or {})
+    master = tmp_path / "master.json"
+    parser = cli.build_parser()
+    for command in (["account-status"], ["auth-start", "--country", "fr"], ["auth-complete"]):
+        result, code = cli._account_command(
+            parser.parse_args(["--master-state", str(master), *command])
+        )
+        assert code == 0
+    assert calls == [("status", master), ("start", master, "fr", "en-US"), ("complete", master)]

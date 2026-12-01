@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import shutil
-import time
 from datetime import date, datetime
 from functools import wraps
-from pathlib import Path
 from typing import Any, Self
 
 import httpx
 
+from .account_operations import sdk_doctor, sdk_status
 from .analysis_engine import HealthAnalysisEngine
 from .analysis_request import analyze_grouped, analyze_health
 from .analytics import HealthAnalytics
@@ -16,7 +14,6 @@ from .auth import HealthAuth
 from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
 from .config import HealthConfig
-from .credentials import load_master_credentials
 from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
@@ -74,39 +71,7 @@ class SamsungHealthLocalClient:
 
     @_publication_read
     def doctor(self) -> dict[str, object]:
-        manifests = self._catalog_store.load() if self._cache.catalog_exists() else []
-        state_dir = self.config.state_path.parent
-        usage_dir = state_dir if state_dir.exists() else Path.home()
-        usage = shutil.disk_usage(usage_dir)
-
-        master_exists = self.config.master_state_path.exists()
-        master_valid = False
-        if master_exists:
-            try:
-                load_master_credentials(self.config.master_state_path)
-                master_valid = True
-            except Exception:  # noqa: BLE001
-                master_valid = False
-
-        state_exists = self.config.state_path.exists()
-        cache_exists = self.config.cache_path.exists()
-        catalog_exists = self._cache.catalog_exists()
-
-        return {
-            "ok": bool(cache_exists or catalog_exists),
-            "master_state_path": str(self.config.master_state_path),
-            "master_state_present": master_exists,
-            "master_state_valid": master_valid,
-            "health_state_path": str(self.config.state_path),
-            "health_state_present": state_exists,
-            "catalog_path": str(self.config.cache_path),
-            "catalog_present": catalog_exists,
-            "catalog_count": len(manifests),
-            "cache_db": str(self.config.cache_path),
-            "cache_present": cache_exists,
-            "free_bytes": usage.free,
-            "timezone": str(self.config.timezone),
-        }
+        return sdk_doctor(self.config, self._cache)
 
     def types(self, query: str | None = None) -> list[dict[str, object]]:
         return [
@@ -267,26 +232,7 @@ class SamsungHealthClient(SamsungHealthLocalClient):
         return self._service.initialize()
 
     def status(self) -> dict[str, object]:
-        state = self._store.load()
-        now = int(time.time())
-        return {
-            "health_access_token_present": bool(state.health_access_token),
-            "health_access_expires_at": state.health_access_expires_at,
-            "health_access_expired": bool(
-                state.health_access_expires_at and state.health_access_expires_at <= now
-            ),
-            "health_refresh_token_present": bool(state.health_refresh_token),
-            "health_refresh_expires_at": state.health_refresh_expires_at,
-            "health_refresh_expired": bool(
-                state.health_refresh_expires_at and state.health_refresh_expires_at <= now
-            ),
-            "cloud_token_present": bool(state.cloud_token),
-            "cloud_expires_at": state.cloud_expires_at,
-            "cloud_token_expired": bool(state.cloud_expires_at and state.cloud_expires_at <= now),
-            "user_id_present": bool(state.user_id),
-            "cdid_present": bool(state.cdid),
-            "registration_id_present": bool(state.registration_id),
-        }
+        return sdk_status(self._store)
 
     @_sync_locked
     def sync(

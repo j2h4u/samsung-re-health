@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import ops_journal
+from .account_operations import health_status
 from .catalog_application import discovery_inventory
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
@@ -51,18 +52,8 @@ class SamsungHealthMcpServer:
         )
 
     def _tool_status(self, **_kwargs: Any) -> Any:
-        store = StateStore(self.config.state_path)
-        state = store.load()
         return {
-            "health_access_token_present": bool(state.health_access_token),
-            "health_access_expires_at": state.health_access_expires_at,
-            "health_refresh_token_present": bool(state.health_refresh_token),
-            "health_refresh_expires_at": state.health_refresh_expires_at,
-            "cloud_token_present": bool(state.cloud_token),
-            "cloud_expires_at": state.cloud_expires_at,
-            "registration_present": bool(state.registration_id),
-            "user_id_present": bool(state.user_id),
-            "cdid_present": bool(state.cdid),
+            **health_status(StateStore(self.config.state_path)),
             "master_state_present": self.config.master_state_path.exists(),
         }
 
