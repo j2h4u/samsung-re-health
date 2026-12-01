@@ -107,10 +107,11 @@ class ScheduleStore:
 
     def claim(self, now: datetime) -> Run | None:
         with self._connect() as db:
+            query = "SELECT * FROM runs WHERE job=? AND state='pending'"
+            if db.execute(query, (self.job,)).fetchone() is None:
+                return None
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT * FROM runs WHERE job=? AND state='pending'", (self.job,)
-            ).fetchone()
+            row = db.execute(query, (self.job,)).fetchone()
             if row is None:
                 return None
             db.execute(
