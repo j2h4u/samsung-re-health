@@ -17,10 +17,23 @@ _API = "https://api.samsungcloud.com"
 _MANIFESTS = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only="
 _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
 _DEVICE_HEADERS = frozenset({"x-sc-device-model", "x-sc-os-type", "x-sc-os-version", "x-sc-network-mcc", "x-sc-network-mnc", "x-sc-device-csc", "x-sc-device-cc"})
-_MAX_NAMES = 1000
+DEFAULT_DEVICE_HEADERS = {
+    "x-sc-device-model": "SM-S921B",
+    "x-sc-os-type": "android",
+    "x-sc-os-version": "35",
+    "x-sc-network-mcc": "401",
+    "x-sc-network-mnc": "20",
+    "x-sc-device-csc": "SKZ",
+    "x-sc-device-cc": "KAZ",
+}
+MAX_MANIFEST_NAMES = 1000
 _BATCH = 100
 _MAX_RESPONSE = 1024 * 1024
 _TIMEOUT = {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0}
+
+
+def valid_manifest_name(name: object) -> bool:
+    return isinstance(name, str) and len(name) <= 255 and _NAME.fullmatch(name) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,8 +128,8 @@ class ManifestResolver:
         return payload.get("list")
 
     def resolve(self, names: list[str] | tuple[str, ...] | set[str]) -> Resolution:
-        if not names or len(names) > _MAX_NAMES or any(
-            not isinstance(name, str) or len(name) > 255 or _NAME.fullmatch(name) is None
+        if not names or len(names) > MAX_MANIFEST_NAMES or any(
+            not valid_manifest_name(name)
             for name in names
         ):
             raise ValueError("invalid manifest names")

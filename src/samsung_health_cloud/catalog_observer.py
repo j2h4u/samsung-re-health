@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import stat
 import sys
 import time
 from datetime import UTC, datetime
@@ -14,29 +12,16 @@ from pathlib import Path
 import httpx
 
 from . import ops_journal
-from .catalog_refresh import _DEVICE_HEADERS
+from .catalog_credentials import read_manifest_authorization
 from .exceptions import SamsungHealthCloudError
-from .manifest_resolver import _NAME, ManifestResolver, Resolution
+from .manifest_resolver import (
+    DEFAULT_DEVICE_HEADERS,
+    ManifestResolver,
+    Resolution,
+    valid_manifest_name,
+)
 
 _STATUSES = ("unchanged", "higher", "lower", "same_revision_version_changed", "missing", "conflicting")
-
-
-def _authorization(path: Path) -> str:
-    try:
-        with path.open(encoding="utf-8") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
-                raise ValueError
-            text = source.read(65537)
-        prefix = "SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION="
-        if len(text) > 65536 or not text.startswith(prefix):
-            raise ValueError
-        value = json.loads(text[len(prefix):])
-        if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
-            raise ValueError
-        return value
-    except (OSError, ValueError, UnicodeError):
-        raise SamsungHealthCloudError("cannot read private manifest authorization file") from None
 
 
 def _catalog() -> dict[str, tuple[int, int]]:
@@ -52,7 +37,7 @@ def _catalog() -> dict[str, tuple[int, int]]:
             if not isinstance(row, dict) or set(row) != {"manifest_id", "schema_revision", "manifest_version"}:
                 raise ValueError
             name, revision, version = row["manifest_id"], row["schema_revision"], row["manifest_version"]
-            if (not isinstance(name, str) or len(name) > 255 or not _NAME.fullmatch(name)
+            if (not valid_manifest_name(name)
                     or name in catalog or type(revision) is not int or revision < 0
                     or type(version) is not int or version < 0):
                 raise ValueError
@@ -105,10 +90,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         catalog = _catalog()
         phase = "authorization"
-        authorization = _authorization(args.authorization_file)
+        authorization = read_manifest_authorization(args.authorization_file)
         phase = "resolver"
         with httpx.Client(trust_env=False) as client:
-            resolution = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS).resolve(list(catalog))
+            resolution = ManifestResolver(client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS).resolve(list(catalog))
         report["counts"], report["actionable"] = _classify(catalog, resolution)
         fields = {"schemas_checked": sum(report["counts"].values()),
                   "changed": any(count for status, count in report["counts"].items() if status != "unchanged")}

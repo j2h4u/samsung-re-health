@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from samsung_health_cloud import catalog_observer
+from samsung_health_cloud.catalog_credentials import read_manifest_authorization
 
 SECRET = "synthetic-secret"
 PUSH = "synthetic-push"
@@ -99,8 +100,8 @@ def test_authorization_requires_private_single_assignment(tmp_path):
     path.write_text(f'SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION={json.dumps(SECRET)}\n')
     path.chmod(0o644)
     with pytest.raises(catalog_observer.SamsungHealthCloudError):
-        catalog_observer._authorization(path)
+        read_manifest_authorization(path)
     path.chmod(0o600)
     path.write_text(f'SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION={json.dumps(SECRET)}\nOTHER="x"\n')
     with pytest.raises(catalog_observer.SamsungHealthCloudError):
-        catalog_observer._authorization(path)
+        read_manifest_authorization(path)

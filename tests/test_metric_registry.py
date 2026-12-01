@@ -86,7 +86,7 @@ def test_main_journals_lifecycle(tmp_path, monkeypatch, capsys, outcome):
     events = []
     monkeypatch.setattr(metric_registry.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs)))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([A])))
-    monkeypatch.setattr(metric_registry, "_authorization", lambda path: "secret")
+    monkeypatch.setattr(metric_registry, "read_manifest_authorization", lambda path: "secret")
     def run_refresh(*args):
         if outcome == "error":
             raise ValueError("secret")

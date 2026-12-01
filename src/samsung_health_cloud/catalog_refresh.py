@@ -16,18 +16,8 @@ from xml.etree import ElementTree
 import httpx
 
 from .exceptions import SamsungHealthCloudError
-from .manifest_resolver import ManifestResolver, Resolution
+from .manifest_resolver import DEFAULT_DEVICE_HEADERS, ManifestResolver, Resolution
 from .models import ManifestInfo
-
-_DEVICE_HEADERS = {
-    "x-sc-device-model": "SM-S921B",
-    "x-sc-os-type": "android",
-    "x-sc-os-version": "35",
-    "x-sc-network-mcc": "401",
-    "x-sc-network-mnc": "20",
-    "x-sc-device-csc": "SKZ",
-    "x-sc-device-cc": "KAZ",
-}
 
 
 def _active_catalog(path: Path) -> list[ManifestInfo]:
@@ -119,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SamsungHealthCloudError("set SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION in the environment")
         raw = _active_catalog(args.active)
         with httpx.Client(trust_env=False) as client:
-            resolver = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS)
+            resolver = ManifestResolver(client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS)
             active = resolver.resolve([item.manifest_id for item in raw])
             report["active"], candidate = _compare(raw, active)
             if args.apk:

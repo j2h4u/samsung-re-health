@@ -15,10 +15,14 @@ from pathlib import Path
 import httpx
 
 from . import ops_journal
-from .catalog_observer import _authorization
-from .catalog_refresh import _DEVICE_HEADERS
+from .catalog_credentials import read_manifest_authorization
 from .exceptions import SamsungHealthCloudError
-from .manifest_resolver import _MAX_NAMES, _NAME, ManifestResolver
+from .manifest_resolver import (
+    DEFAULT_DEVICE_HEADERS,
+    MAX_MANIFEST_NAMES,
+    ManifestResolver,
+    valid_manifest_name,
+)
 
 _BATCH = 10
 _MAX_XML = 512 * 1024
@@ -26,9 +30,9 @@ _NAMESPACE = "http://schemas.samsung.com/2014/10/iot"
 
 
 def _names(value: object) -> set[str]:
-    if not isinstance(value, list) or not value or len(value) > _MAX_NAMES:
+    if not isinstance(value, list) or not value or len(value) > MAX_MANIFEST_NAMES:
         raise ValueError("invalid names")
-    if any(not isinstance(n, str) or len(n) > 255 or not _NAME.fullmatch(n) for n in value):
+    if any(not valid_manifest_name(n) for n in value):
         raise ValueError("invalid names")
     return set(value)
 
@@ -78,7 +82,7 @@ def _parse(xml: object, name: str, version: int) -> dict:
 def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict:
     schemas = dict(previous.get("schemas", {}))
     names = seeds | _names(previous["names"]) if previous.get("names") else seeds.copy()
-    if len(names) > _MAX_NAMES:
+    if len(names) > MAX_MANIFEST_NAMES:
         raise ValueError("too many names")
     statuses = {}
     pending = set(names)
@@ -94,7 +98,7 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
                 if parent and parent not in names:
                     names.add(parent)
                     pending.add(parent)
-        if len(names) > _MAX_NAMES:
+        if len(names) > MAX_MANIFEST_NAMES:
             raise ValueError("too many names")
     changed = []
     for name, manifest in resolved.items():
@@ -150,9 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         previous = json.loads(args.output.read_text()) if args.output.exists() else {}
         if previous and (not isinstance(previous, dict) or previous.get("version") != 1 or not isinstance(previous.get("schemas"), dict)):
             raise ValueError("invalid registry")
-        authorization = _authorization(args.authorization_file)
+        authorization = read_manifest_authorization(args.authorization_file)
         with httpx.Client(trust_env=False) as client:
-            resolver = ManifestResolver(client, authorization=authorization, device_headers=_DEVICE_HEADERS)
+            resolver = ManifestResolver(client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS)
             result = refresh(resolver, names, previous)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as output:
             tmp = output.name

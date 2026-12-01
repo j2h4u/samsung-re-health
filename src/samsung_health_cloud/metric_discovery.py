@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from .exceptions import SamsungHealthCloudError, UsageError
 from .metric_definitions import (
@@ -320,16 +321,17 @@ def measurement_forms(
     return forms
 
 
-def field_detail(
-    schemas: dict,
-    manifest_id: str,
-    field: str,
-    present: bool,
-    local_stream: bool,
-    allow_records: bool,
-    active: bool,
-    selectable: bool,
-) -> dict:
+class _FieldDetails(NamedTuple):
+    schema: dict
+    match: dict
+    form: object
+    nested_form: object
+    definition: object
+    scale: object
+    overall: bool
+
+
+def _resolve_field(schemas: dict, manifest_id: str, field: str, selectable: bool) -> _FieldDetails:
     schema = schemas.get(manifest_id, {})
     match = next(
         (f for f in schema.get("fields", []) if ".".join(f.get("path", [])) == field), None
@@ -347,6 +349,21 @@ def field_detail(
         if not selectable and nested_form is None and definition is None and scale is None:
             raise UsageError("field not found in registry")
         match = {"path": [field]}
+    return _FieldDetails(schema, match, form, nested_form, definition, scale, overall)
+
+
+def field_detail(
+    schemas: dict,
+    manifest_id: str,
+    field: str,
+    present: bool,
+    local_stream: bool,
+    allow_records: bool,
+    active: bool,
+    selectable: bool,
+) -> dict:
+    details = _resolve_field(schemas, manifest_id, field, selectable)
+    schema, match, form, nested_form, definition, scale, overall = details
     pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
     readable = selectable or ("." not in field and is_visible_record_field(field))
     reason = (
