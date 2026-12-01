@@ -18,6 +18,11 @@ from contextlib import closing
 from pathlib import Path
 from xml.parsers import expat
 
+if __package__:
+    from .manifest_metadata import read_manifest_names
+else:
+    from manifest_metadata import read_manifest_names
+
 _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
 _ARCHIVE_NAME = re.compile(r"(com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+)\.\d{8,20}\.csv\Z")
 _ARCHIVE_FILE = re.compile(r"samsunghealth_.*\.(?:zip|7z)\Z", re.IGNORECASE)
@@ -57,10 +62,8 @@ def _read_cache(path: Path, names: set[str]) -> None:
     if not path.exists():
         return
     try:
-        uri = path.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            for (name,) in db.execute("SELECT manifest_id FROM manifests"):
-                _add_name(names, name)
+        for name in read_manifest_names(path):
+            _add_name(names, name)
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise SourceError("cache") from exc
 

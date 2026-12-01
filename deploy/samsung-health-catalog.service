@@ -4,6 +4,6 @@ Description=Observe authorized Samsung Health manifest metadata
 [Service]
 Type=oneshot
 WorkingDirectory=%h/repos/j2h4u/samsung-re-health
-ExecStart=/bin/bash -o pipefail -c "/usr/bin/sqlite3 -init /dev/null -batch -bail -readonly -json /srv/samsung-health/.local/share/samsung-health-cloud/health.sqlite3 'SELECT manifest_id, schema_revision, manifest_version FROM manifests ORDER BY manifest_id' | /usr/bin/docker compose --profile catalog run --pull never --no-deps -i -T --name samsung-health-catalog samsung-catalog"
+ExecStart=/bin/bash -o pipefail -c "/usr/bin/python3 deploy/manifest_metadata.py /srv/samsung-health/.local/share/samsung-health-cloud/health.sqlite3 | /usr/bin/docker compose --profile catalog run --pull never --no-deps -i -T --name samsung-health-catalog samsung-catalog"
 ExecStopPost=-/usr/bin/docker rm -f samsung-health-catalog
 TimeoutStartSec=90s
