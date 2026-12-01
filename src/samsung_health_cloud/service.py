@@ -49,11 +49,7 @@ class SamsungHealthService:
         with self.store.locked():
             return self._initialize_locked()
 
-    def _initialize_locked(self) -> HealthState:
-        state = self.store.load()
-        now = int(self.now())
-        credentials = load_master_credentials(self.master_state_path)
-
+    def _adopt_master_generation(self, state: HealthState, credentials: MasterCredentials) -> None:
         generation_changed = state.master_generation != credentials.generation
         derived_identity_exists = any(
             (
@@ -85,6 +81,13 @@ class SamsungHealthService:
         state.master_generation = credentials.generation
         if generation_changed:
             self.store.save(state)
+
+    def _initialize_locked(self) -> HealthState:
+        state = self.store.load()
+        now = int(self.now())
+        credentials = load_master_credentials(self.master_state_path)
+
+        self._adopt_master_generation(state, credentials)
 
         if not state.cdid:
             state.cdid = secrets.token_hex(32)

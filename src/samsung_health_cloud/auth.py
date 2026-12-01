@@ -69,6 +69,28 @@ def _validate_response_url(
         raise SamsungHealthCloudError(f"{operation} response path mismatch: '{path}'")
 
 
+def _trusted_auth_authority(auth_server_url: str) -> tuple[str, str]:
+    parsed = urlparse(auth_server_url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (
+        host == "account.samsung.com"
+        or host == "samsungosp.com"
+        or host.endswith(".samsungosp.com")
+    ):
+        raise SamsungHealthCloudError("untrusted Samsung authentication domain")
+    if (
+        parsed.username
+        or parsed.password
+        or (parsed.port is not None and parsed.port != 443)
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SamsungHealthCloudError("invalid Samsung authentication authority")
+    auth_server_url = f"https://{host}"
+    return auth_server_url, host
+
+
 @dataclass(slots=True, repr=False)
 class HealthToken:
     access_token: str
@@ -119,24 +141,7 @@ class HealthAuth:
             "physical_address_text": physical_address,
             "login_id": login_id,
         }
-        parsed = urlparse(auth_server_url)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or not (
-            host == "account.samsung.com"
-            or host == "samsungosp.com"
-            or host.endswith(".samsungosp.com")
-        ):
-            raise SamsungHealthCloudError("untrusted Samsung authentication domain")
-        if (
-            parsed.username
-            or parsed.password
-            or (parsed.port is not None and parsed.port != 443)
-            or parsed.path not in ("", "/")
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise SamsungHealthCloudError("invalid Samsung authentication authority")
-        auth_server_url = f"https://{host}"
+        auth_server_url, host = _trusted_auth_authority(auth_server_url)
         response = safe_http_call(
             "authorize",
             lambda: self.client.get(

@@ -106,6 +106,30 @@ def _trusted_auth_server_url(value: str) -> str:
     return f"https://{host}"
 
 
+def _decrypt_redirect(redirect_uri: str, state: str) -> tuple[str, str, str]:
+    parsed = urllib.parse.urlsplit(redirect_uri)
+    params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    if parsed.fragment:
+        params.update(urllib.parse.parse_qs(parsed.fragment, keep_blank_values=True))
+
+    def one(name: str) -> str:
+        values = params.get(name, [])
+        if len(values) != 1 or not values[0]:
+            raise AuthenticationError(f"Samsung redirect is missing or duplicates {name}")
+        return values[0]
+
+    try:
+        response_key = decrypt_auth_value(one("state"), state)
+        auth_server = decrypt_auth_value(one("auth_server_url"), response_key)
+        code = decrypt_auth_value(one("code"), response_key)
+        login_id = decrypt_auth_value(one("retValue"), response_key)
+    except AuthenticationError:
+        raise
+    except Exception as exc:
+        raise AuthenticationError("Unable to decrypt Samsung redirect") from exc
+    return auth_server, code, login_id
+
+
 class AccountBootstrap:
     """Independent Samsung Account master-state-v1 bootstrap for samsung-re-health."""
 
@@ -239,26 +263,7 @@ class AccountBootstrap:
                 "Samsung redirect does not match the configured callback target"
             )
 
-        parsed = urllib.parse.urlsplit(redirect_uri)
-        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-        if parsed.fragment:
-            params.update(urllib.parse.parse_qs(parsed.fragment, keep_blank_values=True))
-
-        def one(name: str) -> str:
-            values = params.get(name, [])
-            if len(values) != 1 or not values[0]:
-                raise AuthenticationError(f"Samsung redirect is missing or duplicates {name}")
-            return values[0]
-
-        try:
-            response_key = decrypt_auth_value(one("state"), state)
-            auth_server = decrypt_auth_value(one("auth_server_url"), response_key)
-            code = decrypt_auth_value(one("code"), response_key)
-            login_id = decrypt_auth_value(one("retValue"), response_key)
-        except AuthenticationError:
-            raise
-        except Exception as exc:
-            raise AuthenticationError("Unable to decrypt Samsung redirect") from exc
+        auth_server, code, login_id = _decrypt_redirect(redirect_uri, state)
         auth_server = _trusted_auth_server_url(auth_server)
         authenticate_url = f"{auth_server}/auth/oauth2/authenticate"
         created = None
