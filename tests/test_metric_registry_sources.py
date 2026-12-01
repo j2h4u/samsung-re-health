@@ -130,10 +130,12 @@ def test_existing_invalid_cache_is_a_sanitized_error(tmp_path: Path) -> None:
     assert "private.sqlite" not in str(error.value)
 
 
-def test_cli_emits_only_sorted_json_names(tmp_path: Path) -> None:
+def test_cli_emits_json_names_without_opening_exports(tmp_path: Path) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     (source_dir / "names.txt").write_text("com.samsung.health.steps\n")
+    for extension in ("zip", "7z"):
+        (tmp_path / f"samsunghealth_export.{extension}").write_text("invalid archive")
     script = Path(__file__).parents[1] / "deploy" / "metric_registry_sources.py"
     result = subprocess.run(
         [
@@ -141,14 +143,13 @@ def test_cli_emits_only_sorted_json_names(tmp_path: Path) -> None:
             str(script),
             "--cache",
             str(tmp_path / "missing.sqlite"),
-            "--archive-dir",
-            str(tmp_path / "missing-archives"),
             "--source-dir",
             str(source_dir),
         ],
         check=True,
         capture_output=True,
         text=True,
+        cwd=tmp_path,
     )
     assert json.loads(result.stdout) == ["com.samsung.health.steps"]
     assert result.stderr == ""
@@ -185,7 +186,7 @@ def test_7z_failure_is_sanitized(tmp_path: Path) -> None:
     assert "private" not in str(error.value)
 
 
-def test_report_compares_sources_and_marks_account_unverified(tmp_path: Path) -> None:
+def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_path: Path) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     _write_apk(
@@ -195,14 +196,18 @@ def test_report_compares_sources_and_marks_account_unverified(tmp_path: Path) ->
     (source_dir / "names.txt").write_text("com.samsung.health.b\n")
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"names": ["com.samsung.health.b"]}))
+    selected = tmp_path / "selected.zip"
+    with zipfile.ZipFile(selected, "w") as archive:
+        archive.writestr("com.samsung.health.steps.20260508123456.csv", "placeholder")
+    (tmp_path / "samsunghealth_other.7z").write_text("invalid archive")
     result = subprocess.run(
         [
             sys.executable,
             str(Path(registry_sources.__file__)),
             "--cache",
             str(tmp_path / "none"),
-            "--archive-dir",
-            str(tmp_path / "none"),
+            "--archive",
+            str(selected),
             "--source-dir",
             str(source_dir),
             "--report-against",
@@ -214,5 +219,6 @@ def test_report_compares_sources_and_marks_account_unverified(tmp_path: Path) ->
     )
     report = json.loads(result.stdout)
     assert report["missing_from_registry"]["apk"] == ["com.samsung.health.a"]
+    assert report["missing_from_registry"]["archive"] == ["com.samsung.health.steps"]
     assert report["missing_from_registry"]["name_lists"] == []
     assert report["account_presence"] == "unverified"

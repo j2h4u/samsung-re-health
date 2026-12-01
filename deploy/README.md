@@ -52,7 +52,7 @@ systemctl --user enable --now samsung-health-catalog.timer
 
 It reads only `manifest_id`, `schema_revision`, and `manifest_version` from the mirror through host `sqlite3` in read-only mode, then pipes that JSON into the catalog container. The container mounts `/srv/samsung-health/.manifest-catalog/.env` read-only and the shared journal directory read-write; it has no account-token mounts, mirror mount, or exposed port. It needs outbound network access to resolve manifest metadata and uses the already installed local image without pulling. The observer reports metadata and status counts; these do not prove authorization for the health account or confirm data availability. It does not inspect health records or automatically activate catalog entries. Check the timer with `systemctl --user status samsung-health-catalog.timer` and the latest result with `journalctl --user -u samsung-health-catalog.service`. A failed catalog run does not stop the sync timer, which runs every 30 minutes.
 
-The metric registry runs daily at 03:05 Asia/Almaty. It discovers names in the mirror catalog, the member names of Samsung export ZIP and 7z archives in `/srv/health-connect/inbox`, and optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`. It also revisits previously discovered entries and follows parent names advertised by Samsung. Export contents and APK code stay outside the catalog container. The service downloads full XML for new or changed revisions and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`.
+The metric registry runs daily at 03:05 Asia/Almaty. It discovers names in the mirror catalog and in optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`. It also revisits previously discovered entries and follows parent names advertised by Samsung. Samsung export archives are checked on demand. The service downloads full XML for new or changed revisions and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`.
 
 ```sh
 install -d -m 0700 /srv/samsung-health/.manifest-catalog/sources \
@@ -83,4 +83,11 @@ docker compose --profile login rm -s -f samsung-login
 docker compose --profile sync run --rm samsung-sync init
 ```
 
-The host needs Debian `7zip` (`7za` on PATH) to discover 7z archives; discovery reads the archive listing only and never extracts export records. To compare each local source with a saved registry, run `python3 deploy/metric_registry_sources.py --cache CACHE --archive-dir ARCHIVES --source-dir SOURCES --report-against REGISTRY`. The report lists names missing from the saved registry by source and marks account presence unverified. It does not contact the account or enable synchronization.
+To check one mobile export against a saved registry, run:
+
+```sh
+python3 deploy/metric_registry_sources.py --cache CACHE --source-dir SOURCES \
+    --archive EXPORT.7z --report-against REGISTRY
+```
+
+The command reads the member names from the selected ZIP or 7z. Reading 7z listings requires `7zz` or `7za` on PATH. The report lists names missing from the saved registry by source and marks account presence unverified. To include confirmed names in future registry refreshes, place them in a `.txt` file in the registry source directory, one manifest name per line.

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from xml.parsers import expat
@@ -107,30 +108,34 @@ def _seven_zip_names(archive: Path):
         process.stdout.close()
 
 
-def _read_archives(directory: Path, names: set[str]) -> None:
-    if not directory.exists():
-        return
+def _archive_members(archive: Path) -> Iterator[str]:
+    if archive.suffix.lower() == ".7z":
+        yield from _seven_zip_names(archive)
+    else:
+        with zipfile.ZipFile(archive) as zipped:
+            yield from (member.filename for member in zipped.infolist())
+
+
+def _read_archives(directory: Path | None, names: set[str], *, archive: Path | None = None) -> None:
     try:
-        if not directory.is_dir():
-            raise SourceError("archive")
-        archives = [p for p in directory.iterdir() if _ARCHIVE_FILE.fullmatch(p.name)]
-        if len(archives) > _MAX_APKS:
-            raise SourceError("archive")
-        for archive in archives:
-            if archive.suffix.lower() == ".7z":
-                for count, filename in enumerate(_seven_zip_names(archive), 1):
+        if archive is not None:
+            if not archive.is_file() or archive.suffix.lower() not in {".zip", ".7z"}:
+                raise SourceError("archive")
+            archives = [archive]
+        elif directory is not None and directory.exists():
+            if not directory.is_dir():
+                raise SourceError("archive")
+            archives = [p for p in directory.iterdir() if _ARCHIVE_FILE.fullmatch(p.name)]
+            if len(archives) > _MAX_APKS:
+                raise SourceError("archive")
+        else:
+            return
+        for path in archives:
+            with closing(_archive_members(path)) as members:
+                for count, filename in enumerate(members, 1):
                     if count > _MAX_ARCHIVE_MEMBERS:
                         raise SourceError("archive")
                     match = _ARCHIVE_NAME.fullmatch(Path(filename).name)
-                    if match:
-                        _add_name(names, match.group(1))
-                continue
-            with zipfile.ZipFile(archive) as zipped:
-                members = zipped.infolist()
-                if len(members) > _MAX_ARCHIVE_MEMBERS:
-                    raise SourceError("archive")
-                for member in members:
-                    match = _ARCHIVE_NAME.fullmatch(Path(member.filename).name)
                     if match:
                         _add_name(names, match.group(1))
     except (
@@ -230,10 +235,12 @@ def _read_source_dir(directory: Path, names: set[str], *, suffix: str | None = N
         raise SourceError("source") from exc
 
 
-def discover(cache: Path, archive_dir: Path, source_dir: Path) -> list[str]:
+def discover(
+    cache: Path, archive_dir: Path | None, source_dir: Path, *, archive: Path | None = None
+) -> list[str]:
     names: set[str] = set()
     _read_cache(cache, names)
-    _read_archives(archive_dir, names)
+    _read_archives(archive_dir, names, archive=archive)
     _read_source_dir(source_dir, names)
     return sorted(names)
 
@@ -262,7 +269,9 @@ def _source_report(saved: set[str], sources: dict[str, set[str]]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", required=True, type=Path)
-    parser.add_argument("--archive-dir", required=True, type=Path)
+    archives = parser.add_mutually_exclusive_group()
+    archives.add_argument("--archive", type=Path, help="check one mobile export (.zip or .7z)")
+    archives.add_argument("--archive-dir", type=Path, help="check exports in an explicit directory")
     parser.add_argument("--source-dir", required=True, type=Path)
     parser.add_argument("--report-against", type=Path, metavar="REGISTRY")
     args = parser.parse_args(argv)
@@ -273,12 +282,16 @@ def main(argv: list[str] | None = None) -> int:
                 key: set() for key in ("cache", "archive", "apk", "name_lists")
             }
             _read_cache(args.cache, sources["cache"])
-            _read_archives(args.archive_dir, sources["archive"])
+            _read_archives(args.archive_dir, sources["archive"], archive=args.archive)
             _read_source_dir(args.source_dir, sources["apk"], suffix="apk")
             _read_source_dir(args.source_dir, sources["name_lists"], suffix="txt")
             print(json.dumps(_source_report(saved, sources)))
         else:
-            print(json.dumps(discover(args.cache, args.archive_dir, args.source_dir)))
+            print(
+                json.dumps(
+                    discover(args.cache, args.archive_dir, args.source_dir, archive=args.archive)
+                )
+            )
     except SourceError as exc:
         print(str(exc), file=sys.stderr)
         return 2
