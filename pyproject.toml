@@ -32,6 +32,7 @@ dev = [
     "mcp==1.30.0",
     "pytest>=8.0",
     "ruff>=0.8.0",
+    "tach==0.35.3",
     "twine",
 ]
 
@@ -73,6 +74,7 @@ include = [
     "CONTRIBUTING.md",
     "CHANGELOG.md",
     "pyproject.toml",
+    "tach.toml",
 ]
 exclude = [
     ".agy",

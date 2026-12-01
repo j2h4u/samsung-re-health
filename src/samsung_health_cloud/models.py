@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -8,6 +10,16 @@ _COUNTRY_PATTERN = re.compile(r"^[A-Z]{3}$")
 _SDK_PATTERN = re.compile(r"^[0-9]{1,3}$")
 _VALID_DEVICE_TYPES = {"phone", "tablet", "wearable", "watch", "generic", "desktop"}
 _VALID_CLIENT_TAGS = {"ANDROID", "IOS", "TIZEN", "GENERIC"}
+
+
+def document_id(envelope: dict) -> str:
+    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+    for key in ("datauuid", "uuid", "id"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(data_json.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

@@ -64,7 +64,7 @@ def test_nested_units_agree_across_inventory_sql_and_analysis(tmp_path, manifest
 
 def test_every_published_numeric_column_has_a_unit_status(tmp_path):
     from samsung_health_cloud.relative_rows import RELATIVE_TABLES
-    from samsung_health_cloud.sql_datasets import _DOCUMENT_TABLES
+    from samsung_health_cloud.sql_schema import _DOCUMENT_TABLES
 
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

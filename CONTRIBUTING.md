@@ -30,6 +30,7 @@ pytest
 # Check code formatting and linting
 ruff check .
 ruff format --check .
+tach check
 
 # Build distribution packages and verify
 python -m build
@@ -38,7 +39,7 @@ twine check --strict dist/*
 
 ## Pull Request Guidelines
 
-- Ensure `ruff check .` and `ruff format --check .` pass cleanly.
+- Ensure `ruff check .`, `ruff format --check .`, and `tach check` pass cleanly.
 - Ensure all existing tests pass and new tests cover the added behavior.
 - Document any schema or CLI contract changes in `CHANGELOG.md` and relevant `docs/` files.
 - Double-check that no personal identifiers, tokens, or paths are included in commits.

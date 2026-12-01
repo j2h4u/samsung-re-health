@@ -84,14 +84,8 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         tools_resp = _recv_json(proc)
         assert tools_resp.get("id") == 2, f"invalid tools response id: {tools_resp}"
         tools = tools_resp.get("result", {}).get("tools", [])
-        expected_count = 8 if opt_ins else 6
-        assert len(tools) == expected_count, (
-            f"expected {expected_count} tools, found {len(tools)}: {[t['name'] for t in tools]}"
-        )
-
         # Verify closed schemas and annotations
-        tool_names = {t["name"] for t in tools}
-        assert tool_names >= {
+        expected_tools = {
             "status",
             "types",
             "inventory",
@@ -99,11 +93,10 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "summary",
             "sync_status",
         }
-        assert not any(name.startswith("samsung" + "_health_") for name in tool_names)
-
         if opt_ins:
-            assert "read_records" in tool_names
-            assert "sync" in tool_names
+            expected_tools.update({"query", "read_records", "sync"})
+        tool_names = {t["name"] for t in tools}
+        assert tool_names == expected_tools and len(tools) == len(expected_tools), tool_names
 
         for tool in tools:
             schema = tool.get("inputSchema", {})
@@ -381,7 +374,7 @@ with cache._connect() as db:
         print("4. Running canonical stdio MCP smoke (default 6 tools)...")
         smoke_mcp_server([str(canonical_mcp)], smoke_env, opt_ins=False)
 
-        print("5. Running canonical stdio MCP smoke (opt-in 8 tools)...")
+        print("5. Running canonical stdio MCP smoke (9 tools with opt-ins)...")
         smoke_mcp_server([str(canonical_mcp)], smoke_env, opt_ins=True)
 
         print("6. Running legacy stdio MCP smoke alias...")

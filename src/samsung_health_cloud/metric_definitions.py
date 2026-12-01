@@ -230,5 +230,3 @@ def metric_unit_status(manifest_id: str, field: str, unit: str | None) -> str:
         or isinstance(CATEGORY_SCALES.get((manifest_id, field)), CategoryScale)
         or (manifest_id == EXERCISE and form is not None and form.shape == "summary"),
     )
-
-

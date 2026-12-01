@@ -137,7 +137,9 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
     assert rows == [[0, 0, 100, "g"], [3, None, 20, None]]
     table = "com_samsung_health_food_intake_scalars"
     intake_inventory = call("inventory", {"manifest_id": intake})
-    intake_columns = next(t["columns"] for t in intake_inventory["sql_tables"] if t["name"] == table)
+    intake_columns = next(
+        t["columns"] for t in intake_inventory["sql_tables"] if t["name"] == table
+    )
     unit_column = next(c for c in intake_columns if c["name"] == "unit")
     assert "120005 millilitre" in unit_column["meaning"]
     rows = call(

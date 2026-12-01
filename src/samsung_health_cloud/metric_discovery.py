@@ -8,10 +8,8 @@ from .metric_definitions import (
     field_selection_policy,
     load_registry,
     metric_unit,
+    metric_unit_status,
     unit_status,
-)
-from .metric_definitions import (
-    metric_unit_status as metric_unit_status,
 )
 from .metric_forms import (
     CARDIO_DAILY,

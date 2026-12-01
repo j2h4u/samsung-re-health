@@ -3,9 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .auth import SamsungHealthCloudError
-from .cache import HealthCache
-from .catalog import ManifestInfo
+from .exceptions import SamsungHealthCloudError
+from .models import ManifestInfo, document_id
 
 
 class InvalidSyncPage(SamsungHealthCloudError):
@@ -75,7 +74,7 @@ class EventPage:
             if (
                 not isinstance(document, dict)
                 or not isinstance(document.get("data"), dict)
-                or HealthCache.document_id(document) != event["id"]
+                or document_id(document) != event["id"]
             ):
                 raise InvalidSyncPage("invalid updated document")
             documents.append(document)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from .metric_discovery import (
+from .metric_definitions import (
     field_selection_policy,
     metric_unit,
     metric_unit_status,

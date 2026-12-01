@@ -13,9 +13,7 @@ from zoneinfo import ZoneInfo
 from .cache import HealthCache
 from .exceptions import SamsungHealthCloudError
 from .grouped_analysis import utc_date_bounds
-from .metric_discovery import (
-    load_registry,
-)
+from .metric_definitions import load_registry
 from .metric_forms import (
     AGES,
     ALERTED_HEART_RATE,

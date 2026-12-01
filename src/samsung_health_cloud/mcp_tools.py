@@ -12,7 +12,8 @@ from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
 from .mcp_context import _call_run_id, _call_stats
 from .mcp_contracts import ToolContracts
-from .metric_discovery import discover, field_selection_policy, load_registry, measurement_forms
+from .metric_definitions import field_selection_policy, load_registry
+from .metric_discovery import discover, measurement_forms
 from .serialization import project_numeric_fields, redact_raw_records
 from .state import StateStore
 

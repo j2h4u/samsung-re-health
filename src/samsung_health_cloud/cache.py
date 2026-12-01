@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -13,7 +12,7 @@ from typing import Literal
 from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock, lock_is_held
 from .metric_forms import SCALAR_TIME_FIELDS
-from .models import ManifestInfo
+from .models import ManifestInfo, document_id
 from .projection_limits import DEADLINE_SECONDS, MAX_BYTES, MAX_DOCUMENTS
 
 
@@ -224,20 +223,7 @@ class HealthCache:
                 db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
                 return "published"
 
-    @staticmethod
-    def _document_id(envelope: dict, data_json: str) -> str:
-        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
-        for key in ("datauuid", "uuid", "id"):
-            value = data.get(key)
-            if isinstance(value, str) and value:
-                return value
-        return hashlib.sha256(data_json.encode("utf-8")).hexdigest()
-
-    @classmethod
-    def document_id(cls, envelope: dict) -> str:
-        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
-        data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        return cls._document_id(envelope, data_json)
+    document_id = staticmethod(document_id)
 
     def upsert_documents(self, manifest_id: str, envelopes: Iterable[dict]) -> int:
         with self._connect() as db:
@@ -250,7 +236,6 @@ class HealthCache:
         time_field = SCALAR_TIME_FIELDS.get(manifest_id)
         for envelope in envelopes:
             data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
-            data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
             start_time = (
                 data.get(time_field)
                 if time_field
@@ -259,7 +244,7 @@ class HealthCache:
             rows.append(
                 (
                     manifest_id,
-                    self._document_id(envelope, data_json),
+                    self.document_id(envelope),
                     start_time,
                     data.get("end_time", start_time),
                     data.get("create_time"),

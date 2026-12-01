@@ -8,7 +8,12 @@ from .analysis_measurements import observations
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import grouped_analysis, utc_date_bounds
-from .metric_discovery import field_selection_policy, load_registry, metric_unit, metric_unit_status
+from .metric_definitions import (
+    field_selection_policy,
+    load_registry,
+    metric_unit,
+    metric_unit_status,
+)
 from .metric_forms import (
     ALERTED_HEART_RATE,
     UnreadableMeasurementPayload,
