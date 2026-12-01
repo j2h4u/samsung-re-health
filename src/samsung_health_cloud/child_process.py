@@ -31,8 +31,15 @@ class JobProcess:
         context = multiprocessing.get_context("spawn")
         self.receiver, sender = context.Pipe(duplex=False)
         self.process = context.Process(target=_child, args=(self.target, self.args, sender, os.getpid()))
-        self.process.start()
-        sender.close()
+        try:
+            self.process.start()
+        except BaseException:
+            self.receiver.close()
+            self.process = None
+            self.receiver = None
+            raise
+        finally:
+            sender.close()
         self.started = time.monotonic()
 
     def poll(self):
@@ -53,6 +60,8 @@ class JobProcess:
             self.receiver.close()
 
     def close(self):
+        if self.process is None:
+            return
         if self.process.is_alive():
             self.process.kill()
         self.process.join()
