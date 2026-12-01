@@ -1078,6 +1078,90 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
             assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, index)]
 
 
+def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import SamsungHealthLocalClient
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    path = tmp_path / "cache.sqlite"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.activity.day_summary"
+    field = "extra_data.hourlyDataList.moveHourly"
+    with cache._connect() as db:
+        db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    instant = 1704132000000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "day",
+                    "day_time": instant - 86400000,
+                    "extra_data": {
+                        "hourlyDataList": [
+                            {"startTime": instant - 3600000, "moveHourly": False},
+                            {"startTime": instant, "moveHourly": True},
+                            {"startTime": instant + 1000},
+                            {"startTime": instant + 1500, "moveHourly": None},
+                            {"startTime": instant + 2000, "moveHourly": 1},
+                            {"startTime": instant + 3000, "moveHourly": "true"},
+                        ]
+                    },
+                }
+            }
+        ],
+    )
+    config = HealthConfig(cache_path=path, timezone="Asia/Almaty")
+    server = create_mcp_server(config, allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    assert detail["unit"] == "boolean" and detail["grouped_analysis_supported"]
+    table = next(
+        t
+        for t in sql_datasets(cache, path, manifest_id=manifest).values()
+        if any(c.source_path == field for c in t.columns)
+    )
+    assert next(c for c in table.columns if c.source_path == field).sql_type == "INTEGER"
+    assert detail["local"]["available"] is None
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=instant - 3600000,
+        until_ms=instant + 3000,
+        timezone=ZoneInfo("Asia/Almaty"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        projected = [
+            dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
+        ]
+    assert [(r["time_ms"], r["moveHourly"], r["day"]) for r in projected] == [
+        (instant - 3600000, 0, "2024-01-01"),
+        (instant, 1, "2024-01-02"),
+        (instant + 1000, None, "2024-01-02"),
+        (instant + 1500, None, "2024-01-02"),
+    ]
+    with SamsungHealthLocalClient(config) as client:
+        result = client.analyze(
+            manifest,
+            field=field,
+            group_by="day",
+            since="2024-01-01T17:00:00Z",
+            until="2024-01-01T18:00:03Z",
+        )
+        empty = client.analyze(
+            manifest,
+            field=field,
+            group_by="day",
+            since="2024-01-01T18:00:01Z",
+            until="2024-01-01T18:00:03Z",
+        )
+    assert result["unit"] == "boolean" and result["unit_status"] == "known"
+    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0), (1, 1)]
+    assert [(b["count"], b["mean"]) for b in empty["buckets"]] == [(0, None)]
+
+
 def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
     from samsung_health_cloud import SamsungHealthLocalClient
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool

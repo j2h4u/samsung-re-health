@@ -516,7 +516,7 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                 cols.append(
                     SqlColumn(
                         column_name,
-                        "REAL",
+                        "INTEGER" if form.unit == "boolean" else "REAL",
                         form.field,
                         unit,
                         meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),

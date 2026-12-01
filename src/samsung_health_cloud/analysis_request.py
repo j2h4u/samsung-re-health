@@ -15,7 +15,6 @@ from .metric_definitions import (
     metric_unit_status,
 )
 from .metric_forms import (
-    ALERTED_HEART_RATE,
     UnreadableMeasurementPayload,
     metric_form,
 )
@@ -159,7 +158,7 @@ def analyze_measurement_field(
         manifest,
         since_ms=cache_start,
         until_ms=cache_end,
-        scan_all=manifest == ALERTED_HEART_RATE and form.shape != "scalar",
+        scan_all=form.scan_all,
     )
     unreadable_records = 0
     read_ns = 0

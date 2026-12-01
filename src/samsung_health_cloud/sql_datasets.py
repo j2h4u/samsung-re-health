@@ -15,7 +15,6 @@ from .grouped_analysis import utc_date_bounds
 from .metric_definitions import load_registry
 from .metric_forms import (
     AGES,
-    ALERTED_HEART_RATE,
     EXERCISE,
     SLEEP_COACHING_SESSION,
     STRESS,
@@ -48,7 +47,7 @@ def sql_datasets(cache: HealthCache, cache_path: Path, *, manifest_id: str | Non
 def _candidate_documents(snapshot, dataset, start, end):
     selection = (
         "all"
-        if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms
+        if dataset.forms and dataset.forms[0].scan_all
         else _DOCUMENT_SELECTIONS.get(dataset.name, "overlap")
     )
     return snapshot.document_candidates(

@@ -288,6 +288,14 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             "caveat": "APK bytecode shows this duration derived from activity session times.",
         },
     },
+    ("com.samsung.shealth.activity.day_summary", "extra_data.hourlyDataList.moveHourly"): {
+        "meaning": "Samsung hourly movement flag: 0 means false, 1 means true, NULL means absent",
+        "unit": "boolean",
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "Samsung Health DaHourlyData and DaTrackChartView",
+        },
+    },
     **{
         ("com.samsung.shealth.alerted_heart_rate", field): _registry(meaning, unit="bpm")
         for field, meaning in (

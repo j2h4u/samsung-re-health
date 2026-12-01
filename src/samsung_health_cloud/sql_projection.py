@@ -14,11 +14,13 @@ from .metric_forms import (
     EXERCISE,
     FITNESS_MISSION,
     HEART_HEALTH_SCORE,
+    HOURLY_MOVEMENT,
     RECOVERY_HEART_RATE,
     SCALAR_TIME_FIELDS,
     SLEEP_COACHING_SESSION,
     STRESS,
     measurement_payload,
+    measurement_value,
 )
 from .metric_scales import STRESS_VARIANT, resolve_ages
 from .relative_rows import RELATIVE_TABLES, relative_rows
@@ -170,9 +172,15 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
         ):
             continue
         projected = tuple(
-            v if is_measurement_number(v := item.get(form.value_key)) else None for form in forms
+            v
+            if is_measurement_number(v := measurement_value(form, item.get(form.value_key)))
+            else None
+            for form in forms
         )
-        if category_fields or any(v is not None for v in projected):
+        missing_hourly = (
+            forms[0].field == HOURLY_MOVEMENT and item.get(forms[0].value_key) is None
+        )
+        if category_fields or missing_hourly or any(v is not None for v in projected):
             prefix = (
                 record_id,
                 axis,

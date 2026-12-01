@@ -23,6 +23,7 @@ class MetricForm:
     collection_path: str | None = None
     time_field: str | None = None
     unit: str | None = None
+    scan_all: bool = False
 
 
 STRESS = "com.samsung.shealth.stress"
@@ -53,6 +54,8 @@ DAILY = {
     "com.samsung.shealth.vitality_score",
 }
 AGES = "com.samsung.health.advanced_glycation_endproduct"
+ACTIVITY_DAY = "com.samsung.shealth.activity.day_summary"
+HOURLY_MOVEMENT = "extra_data.hourlyDataList.moveHourly"
 
 # Paths are supported by observed payload shapes; units follow documented measurements.
 _SERIES_UNITS = {
@@ -99,6 +102,16 @@ FORMS = {
     for key in keys
 }
 DESCRIBED_FORMS: dict[tuple[str, str], MetricForm] = {}
+FORMS[(ACTIVITY_DAY, HOURLY_MOVEMENT)] = MetricForm(
+    HOURLY_MOVEMENT,
+    "points",
+    "extra_data",
+    "moveHourly",
+    collection_path="hourlyDataList",
+    time_field="startTime",
+    unit="boolean",
+    scan_all=True,
+)
 RECOVERY_HEART_RATE = "com.samsung.shealth.exercise.recovery_heart_rate"
 _field = "heart_rate.chart_data.heart_rate"
 FORMS[(RECOVERY_HEART_RATE, _field)] = MetricForm(
@@ -182,7 +195,13 @@ DESCRIBED_FORMS[("com.samsung.health.movement", _field)] = MetricForm(
 for _value in ("heart_rate", "heart_rate_min", "heart_rate_max"):
     _field = f"binning_data.{_value}"
     FORMS[(ALERTED_HEART_RATE, _field)] = MetricForm(
-        _field, "intervals", "binning_data", _value, time_field="start_time", unit="bpm"
+        _field,
+        "intervals",
+        "binning_data",
+        _value,
+        time_field="start_time",
+        unit="bpm",
+        scan_all=True,
     )
 
 
@@ -277,5 +296,12 @@ def iter_measurements(record: dict, form: MetricForm, *, include_unrated=False):
     for item in payload:
         if isinstance(item, dict):
             time, value = item.get(form.time_field or "start_time"), item.get(form.value_key)
+            value = measurement_value(form, value)
             if is_epoch_millis(time) and (include_unrated or is_measurement_number(value)):
                 yield time, value
+
+
+def measurement_value(form: MetricForm, value):
+    if form.field == HOURLY_MOVEMENT:
+        return int(value) if type(value) is bool else None
+    return value
