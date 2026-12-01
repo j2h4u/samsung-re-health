@@ -23,7 +23,7 @@ from .metric_discovery import field_selection_policy, load_registry
 from .metric_forms import UnreadableMeasurementPayload, _number, iter_measurements, metric_form
 from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
 from .scsp import ScspIdentity
-from .semantics import SCALAR_ZERO_AS_MISSING
+from .semantics import SCALAR_MISSING_VALUES
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
 from .sync import CacheSynchronizer
@@ -253,7 +253,7 @@ class SamsungHealthLocalClient:
             scale = CATEGORY_SCALES.get((manifest, field))
             scope = "records" if form.shape == "scalar" else "points"
             include_numeric = scale is None or isinstance(scale, ScoreCategoryScale)
-            nonzero = (manifest, field) in SCALAR_ZERO_AS_MISSING
+            missing_value = SCALAR_MISSING_VALUES.get((manifest, field))
 
             if form.shape == "scalar" and scale is None:
                 schemas, _ = load_registry(self.config.cache_path)
@@ -291,7 +291,7 @@ class SamsungHealthLocalClient:
                         ):
                             if scale is not None:
                                 yield instant, CategoryObservation(scope, *scale.decode(value))
-                            if include_numeric and _number(value) and (value != 0 or not nonzero):
+                            if include_numeric and _number(value) and value != missing_value:
                                 yield instant, value
                     except UnreadableMeasurementPayload:
                         unreadable_records += 1

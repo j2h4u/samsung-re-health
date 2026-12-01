@@ -266,6 +266,31 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
             set(),
             ("°C",) * 5,
         ),
+        (
+            "com.samsung.shealth.vitals.daily",
+            {
+                "shr_average": 63,
+                "shrv_baseline_min": 24,
+                "spo2_baseline_max": 99,
+                "respiratory_rate_average": 16,
+                "skin_temp_baseline": 32,
+                "skin_temp_baseline_min": -1,
+            },
+            {"skin_temp_baseline_min"},
+            ("bpm", "ms", "percent", "breaths/min", "°C", "°C"),
+        ),
+        (
+            "com.samsung.shealth.vitality_score",
+            {"shr_value": 63, "prev_shrv_avg": 33, "shrv_baseline_max": 50},
+            set(),
+            ("bpm", "ms", "ms"),
+        ),
+        (
+            "com.samsung.shealth.exercise.max_heart_rate",
+            {"at_heart_rate": 134, "ant_heart_rate": 164},
+            set(),
+            ("bpm", "bpm"),
+        ),
     ],
 )
 def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, values, missing, units):
@@ -287,7 +312,9 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
             }
         )
     )
-    cache.upsert_documents(mid, [{"data": {"start_time": 1704067200000, **values}}])
+    cache.upsert_documents(
+        mid, [{"data": {"start_time": 1704067200000, "day_time": 1704067200000, **values}}]
+    )
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2024-01-01", "until": "2024-01-01"}
 
@@ -317,6 +344,49 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
         "records"
     ]
     assert {field: record[field] for field in values} == expected
+
+
+def test_vitals_counts_graph_positions_by_label(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.vitals.daily"
+    table = "com_samsung_shealth_vitals_daily_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    cache.upsert_documents(
+        manifest,
+        [
+            {"data": {"day_time": 1704067200000 + i * 86400000, "shr_level_pos": code}}
+            for i, code in enumerate((0, 5, 6, 14, 15, 20, -1, 21))
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2024-01-01", "until": "2024-01-08"}
+    observed = invoke_tool(
+        server,
+        "analyze",
+        {"health_type": manifest, "field": "shr_level_pos", "group_by": "month", **window},
+    )
+    assert observed["ok"], observed
+    distribution = observed["data"]["buckets"][0]["category_distributions"]["records"]
+    assert distribution["rated_count"] == 6
+    assert distribution["missing_count"] == distribution["unknown_count"] == 1
+    assert [(item["label"], item["count"]) for item in distribution["categories"]] == [
+        ("Below personal range", 2),
+        ("Within personal range", 2),
+        ("Above personal range", 2),
+    ]
+    sql = invoke_tool(
+        server,
+        "query",
+        {
+            "sql": f"SELECT shr_level_pos, shr_level_pos_category FROM {table} ORDER BY day",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert sql["ok"], sql
+    assert sql["data"]["rows"][-2:] == [[-1, None], [21, None]]
 
 
 def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):

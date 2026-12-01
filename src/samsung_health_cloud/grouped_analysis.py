@@ -16,7 +16,8 @@ class CategoryObservation(NamedTuple):
 
 
 def _distribution(scale, counts):
-    rated = sum(counts["rated", label] for label in scale.labels.values())
+    labels = tuple(dict.fromkeys(scale.labels.values()))
+    rated = sum(counts["rated", label] for label in labels)
     return {
         "rated_count": rated,
         "total_count": sum(counts.values()),
@@ -29,7 +30,7 @@ def _distribution(scale, counts):
                 "count": counts["rated", label],
                 "share": counts["rated", label] / rated if rated else None,
             }
-            for label in scale.labels.values()
+            for label in labels
         ],
     }
 

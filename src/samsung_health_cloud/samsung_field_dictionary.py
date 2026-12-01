@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
-from .metric_forms import EXERCISE, STRESS, _number
+from .metric_forms import EXERCISE, STRESS, VITALS, _number
 
 
 class Category(NamedTuple):
@@ -20,9 +20,10 @@ class CategoryScale:
     source_version: int | None = None
     colors: dict[int, str] | None = None
     invalid_codes: tuple[int, ...] = ()
+    missing_codes: tuple[int, ...] = ()
 
     def decode(self, code, version=None) -> Category:
-        if code is None:
+        if code is None or code in self.missing_codes:
             return Category(None, "missing")
         if self.source_version is not None and (
             type(version) is not int or version != self.source_version
@@ -36,7 +37,7 @@ class CategoryScale:
         return Category(label, "rated" if label is not None else "unknown")
 
     def describe(self) -> dict:
-        return {
+        description = {
             "name": self.name,
             "revision": self.revision,
             "source_version": self.source_version,
@@ -51,6 +52,9 @@ class CategoryScale:
             ],
             "invalid_codes": list(self.invalid_codes),
         }
+        if self.missing_codes:
+            description["missing_codes"] = list(self.missing_codes)
+        return description
 
 
 @dataclass(frozen=True)
@@ -110,6 +114,20 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    **{
+        (VITALS, f"{field}_level_pos"): CategoryScale(
+            "samsung_vitals_personal_range",
+            1,
+            {
+                **dict.fromkeys(range(6), "Below personal range"),
+                **dict.fromkeys(range(6, 15), "Within personal range"),
+                **dict.fromkeys(range(15, 21), "Above personal range"),
+            },
+            "Samsung Health Android 7.1.4.003, VitalsDayData factor status methods",
+            missing_codes=(-1,),
+        )
+        for field in ("shr", "shrv", "spo2", "respiratory_rate", "skin_temp")
+    },
     ("com.samsung.health.antioxidant", "antioxidant"): ScoreCategoryScale(
         "samsung_antioxidant_index",
         1,

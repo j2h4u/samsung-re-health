@@ -34,6 +34,7 @@ FITNESS_MISSION = FITNESS_INDEX + ".mission_workout"
 SLEEP_COACHING_SESSION = "com.samsung.shealth.program.sleep_coaching.session"
 SLEEP_COACHING_MISSION = "com.samsung.shealth.program.sleep_coaching.mission"
 HEART_HEALTH_SCORE = "com.samsung.shealth.heart_health_score"
+VITALS = "com.samsung.shealth.vitals.daily"
 SCALAR_TIME_FIELDS = {
     CARDIO_DAILY: "time",
     FITNESS_INDEX: "create_time",
@@ -41,6 +42,7 @@ SCALAR_TIME_FIELDS = {
 }
 DAILY = {
     HEART_HEALTH_SCORE,
+    VITALS,
     "com.samsung.shealth.activity.day_summary",
     "com.samsung.shealth.calories_burned",
     "com.samsung.shealth.step_daily_trend",

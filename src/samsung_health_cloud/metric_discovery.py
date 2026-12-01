@@ -15,6 +15,7 @@ from .metric_forms import (
     HEART_HEALTH_SCORE,
     SLEEP_COACHING_MISSION,
     SLEEP_COACHING_SESSION,
+    VITALS,
     metric_form,
 )
 from .samsung_field_dictionary import (
@@ -25,7 +26,7 @@ from .samsung_field_dictionary import (
     myotest_field_path,
     myotest_value_fields,
 )
-from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_ZERO_AS_MISSING, SEMANTICS
+from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VALUES, SEMANTICS
 from .serialization import is_visible_record_field
 
 GROUPS = {
@@ -49,6 +50,7 @@ GROUPS = {
         "com.samsung.shealth.sleep_goal",
         SLEEP_COACHING_SESSION,
         SLEEP_COACHING_MISSION,
+        VITALS,
     ],
     "Healthcare": [
         "com.samsung.health.weight",
@@ -300,6 +302,9 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
             descriptions = item.get("descriptions", [])
             titles = item.get("titles", [])
             texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
+            semantic = SEMANTICS.get((name, path), {})
+            if semantic and name in (VITALS, ENERGY_SCORE):
+                texts.append(semantic.get("meaning", ""))
             component = ENERGY_SCORE_COMPONENTS.get(path) if name == ENERGY_SCORE else None
             if name == ENERGY_SCORE and path == "total_score":
                 texts.append("Energy Score")
@@ -335,7 +340,6 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                 )
             normalized = [normalize(t) for t in texts]
             if any(needle in t for t in normalized):
-                semantic = SEMANTICS.get((name, path), {})
                 matches.append(
                     (
                         0 if needle in normalized else 1,
@@ -668,9 +672,9 @@ def discover(
         }
     if field:
         policy = field_selection_policy(manifest_id, field, schemas)
-        nonzero = (manifest_id, field) in SCALAR_ZERO_AS_MISSING
+        missing_value = SCALAR_MISSING_VALUES.get((manifest_id, field))
         numeric_present = policy != "invalid" and cache.has_field_value(
-            manifest_id, field, numeric=True, nonzero=nonzero
+            manifest_id, field, numeric=True, missing_value=missing_value
         )
         selectable = policy == "declared" or (policy == "observed" and numeric_present)
         present = (

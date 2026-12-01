@@ -8,7 +8,7 @@ instead of inferred medical meaning.
 
 from __future__ import annotations
 
-from .metric_forms import CARDIO_DAILY, FITNESS_INDEX, FITNESS_MISSION, HEART_HEALTH_SCORE
+from .metric_forms import CARDIO_DAILY, FITNESS_INDEX, FITNESS_MISSION, HEART_HEALTH_SCORE, VITALS
 from .samsung_field_dictionary import CATEGORY_SCALES
 
 COMMON = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Common.html"
@@ -114,7 +114,23 @@ SLEEP_COMBINED = "com.samsung.shealth.sleep_combined"
 BLOOD_PRESSURE = "com.samsung.health.blood_pressure"
 SKIN_TEMPERATURE = "com.samsung.health.skin_temperature"
 NUTRITION = "com.samsung.health.nutrition"
-SCALAR_ZERO_AS_MISSING = frozenset({(BLOOD_PRESSURE, "mean")})
+EXERCISE_MAX_HEART_RATE = "com.samsung.shealth.exercise.max_heart_rate"
+VITALS_MEASUREMENTS = {
+    "shr": ("sleeping heart rate", "bpm"),
+    "shrv": ("sleeping heart rate variability", "ms"),
+    "spo2": ("sleeping blood oxygen saturation", "percent"),
+    "respiratory_rate": ("sleeping respiratory rate", "breaths/min"),
+    "skin_temp": ("sleeping skin temperature", "°C"),
+}
+SCALAR_MISSING_VALUES = {
+    (BLOOD_PRESSURE, "mean"): 0,
+    (VITALS, "skin_temp_baseline"): -1,
+    **{
+        (VITALS, f"{field}_{suffix}"): -1
+        for field in VITALS_MEASUREMENTS
+        for suffix in ("average", "baseline_min", "baseline_max")
+    },
+}
 ENERGY_SCORE_COMPONENTS = {
     "sleep_score": "Sleep",
     "activity_score": "Activity",
@@ -123,6 +139,53 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    **{
+        (VITALS, f"{field}_{suffix}"): _registry(f"Vitals {label} ({meaning})", unit=unit)
+        for field, (label, unit) in VITALS_MEASUREMENTS.items()
+        for suffix, meaning in (
+            ("average", "nightly average"),
+            ("baseline_min", "lower bound of the personal range"),
+            ("baseline_max", "upper bound of the personal range"),
+        )
+    },
+    **{
+        (VITALS, f"{field}_level_pos"): _registry(f"Samsung Vitals graph position for {label}")
+        for field, (label, _) in VITALS_MEASUREMENTS.items()
+    },
+    (VITALS, "skin_temp_baseline"): _registry(
+        "Vitals personal skin temperature baseline", unit="°C"
+    ),
+    **{
+        (ENERGY_SCORE, field): _registry(f"Energy Score {label}", unit=unit)
+        for field, label, unit in (
+            ("shr_value", "sleeping heart rate measurement", "bpm"),
+            ("prev_shr_avg", "previous sleeping heart rate average supplied by Samsung", "bpm"),
+            ("shr_baseline_min", "sleeping heart rate personal range lower bound", "bpm"),
+            ("shr_baseline_max", "sleeping heart rate personal range upper bound", "bpm"),
+            ("shrv_value", "sleeping heart rate variability measurement", "ms"),
+            (
+                "prev_shrv_avg",
+                "previous sleeping heart rate variability average supplied by Samsung",
+                "ms",
+            ),
+            (
+                "shrv_baseline_min",
+                "sleeping heart rate variability personal range lower bound",
+                "ms",
+            ),
+            (
+                "shrv_baseline_max",
+                "sleeping heart rate variability personal range upper bound",
+                "ms",
+            ),
+        )
+    },
+    (EXERCISE_MAX_HEART_RATE, "at_heart_rate"): _registry(
+        "Exercise aerobic threshold heart rate", unit="bpm"
+    ),
+    (EXERCISE_MAX_HEART_RATE, "ant_heart_rate"): _registry(
+        "Exercise anaerobic threshold heart rate", unit="bpm"
+    ),
     **{
         (FITNESS_MISSION, f"{component}_time_{measure}"): _registry(
             f"Fitness Index weekly mission {component} time {measure}", unit="min"

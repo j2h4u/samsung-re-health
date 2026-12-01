@@ -27,6 +27,7 @@ from .metric_forms import (
     SCALAR_TIME_FIELDS,
     SLEEP_COACHING_MISSION,
     SLEEP_COACHING_SESSION,
+    VITALS,
     _instant,
     _number,
     measurement_payload,
@@ -36,7 +37,13 @@ from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
 from .samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
-from .semantics import ENERGY_SCORE, SCALAR_ZERO_AS_MISSING, SEMANTICS, SLEEP_COMBINED
+from .semantics import (
+    ENERGY_SCORE,
+    EXERCISE_MAX_HEART_RATE,
+    SCALAR_MISSING_VALUES,
+    SEMANTICS,
+    SLEEP_COMBINED,
+)
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
@@ -385,7 +392,14 @@ def sql_datasets(
                     unit,
                     SEMANTICS.get((mid, field), {}).get("enum"),
                     SEMANTICS.get((mid, field), {}).get("meaning")
-                    if mid in (ENERGY_SCORE, SLEEP_COMBINED, "com.samsung.shealth.exercise.hr_zone")
+                    if mid
+                    in (
+                        ENERGY_SCORE,
+                        SLEEP_COMBINED,
+                        EXERCISE_MAX_HEART_RATE,
+                        VITALS,
+                        "com.samsung.shealth.exercise.hr_zone",
+                    )
                     else None,
                 )
             )
@@ -481,7 +495,7 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
     for col in fields:
         value = record.get(col.source_path)
         key = (dataset.manifest_id, col.source_path)
-        if value == 0 and key in SCALAR_ZERO_AS_MISSING:
+        if value == SCALAR_MISSING_VALUES.get(key):
             value = None
         if col.category_part:
             values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))

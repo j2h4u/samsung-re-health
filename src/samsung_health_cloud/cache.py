@@ -511,21 +511,28 @@ class HealthCache:
             return {row[0] for row in rows}
 
     def has_field_value(
-        self, manifest_id: str, field: str, *, numeric: bool = False, nonzero: bool = False
+        self,
+        manifest_id: str,
+        field: str,
+        *,
+        numeric: bool = False,
+        missing_value: int | None = None,
     ) -> bool:
         condition = (
             "fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999"
             if numeric
             else "fields.type NOT IN ('null', 'array', 'object')"
         )
-        if nonzero:
-            condition += " AND fields.value != 0"
+        params = (manifest_id, field)
+        if missing_value is not None:
+            condition += " AND fields.value != ?"
+            params += (missing_value,)
         with self._connect() as db:
             return (
                 db.execute(
                     "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
                     f"WHERE manifest_id = ? AND fields.key = ? AND {condition} LIMIT 1",
-                    (manifest_id, field),
+                    params,
                 ).fetchone()
                 is not None
             )

@@ -10,7 +10,7 @@ import zlib
 from typing import Any
 
 from .metric_forms import SCALAR_TIME_FIELDS
-from .semantics import SCALAR_ZERO_AS_MISSING
+from .semantics import SCALAR_MISSING_VALUES
 
 __all__ = ["envelope", "error_envelope", "format_output", "redact_raw_records", "redact_secrets"]
 
@@ -202,7 +202,7 @@ def project_numeric_fields(
     }
     for field in fields:
         value = record.get(field)
-        if value == 0 and (manifest_id, field) in SCALAR_ZERO_AS_MISSING:
+        if value == SCALAR_MISSING_VALUES.get((manifest_id, field)):
             value = None
         projected[field] = (
             value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
