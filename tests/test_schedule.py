@@ -44,4 +44,9 @@ def test_admission_race_catchup_recovery_and_outcomes(tmp_path):
     assert store.status().last_success == now
     assert store.status().handled_slot == slot + timedelta(minutes=30)
     assert store.status().latest.id == next_run.id
-    assert ScheduleStore(path, 'other').status().active is None
+    other = ScheduleStore(path, 'other')
+    timed_out = other.admit(now)
+    other.claim(now)
+    other.finish(timed_out.id, 'timeout', now)
+    assert other.status().latest.outcome == 'timeout'
+    assert other.status().last_success is None
