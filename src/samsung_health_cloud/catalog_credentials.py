@@ -18,11 +18,9 @@ def read_manifest_authorization(path: Path) -> str:
         prefix = "SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION="
         if len(text) > 65536 or not text.startswith(prefix):
             raise ValueError
-        value = json.loads(text[len(prefix):])
+        value = json.loads(text[len(prefix) :])
         if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
             raise ValueError
         return value
     except (OSError, ValueError, UnicodeError):
         raise SamsungHealthCloudError("cannot read private manifest authorization file") from None
-
-

@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .auth import SamsungHealthCloudError, validate_response_url, safe_http_call
+from .auth import SamsungHealthCloudError, safe_http_call, validate_response_url
 from .exceptions import DownloadBudgetExceeded
 from .models import DeviceProfile
 from .scsp import APP_VERSION

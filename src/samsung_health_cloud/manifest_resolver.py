@@ -16,7 +16,17 @@ _ERS = "https://ers.samsungcloud.com/ers/v1/endpoints"
 _API = "https://api.samsungcloud.com"
 _MANIFESTS = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only="
 _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
-_DEVICE_HEADERS = frozenset({"x-sc-device-model", "x-sc-os-type", "x-sc-os-version", "x-sc-network-mcc", "x-sc-network-mnc", "x-sc-device-csc", "x-sc-device-cc"})
+_DEVICE_HEADERS = frozenset(
+    {
+        "x-sc-device-model",
+        "x-sc-os-type",
+        "x-sc-os-version",
+        "x-sc-network-mcc",
+        "x-sc-network-mnc",
+        "x-sc-device-csc",
+        "x-sc-device-cc",
+    }
+)
 DEFAULT_DEVICE_HEADERS = {
     "x-sc-device-model": "SM-S921B",
     "x-sc-os-type": "android",
@@ -60,15 +70,27 @@ class Resolution:
 def _combine(names: tuple[str, ...], rows: list[object]) -> Resolution:
     found: dict[str, set[Manifest]] = {name: set() for name in names}
     for row in rows:
-        if (not isinstance(row, dict) or not isinstance(row.get("manifest_id"), str)
-                or row["manifest_id"] not in found):
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("manifest_id"), str)
+            or row["manifest_id"] not in found
+        ):
             raise SamsungHealthCloudError("metadata response contains an unexpected manifest")
         name = row["manifest_id"]
         revision, version = row.get("manifest_cn"), row.get("manifest_ver")
         push_id, parent = row.get("push_id"), row.get("parent")
-        if (type(revision) is not int or revision < 0 or type(version) is not int or version < 0
-                or not isinstance(push_id, str) or not push_id
-                or (parent is not None and (not isinstance(parent, str) or _NAME.fullmatch(parent) is None))):
+        if (
+            type(revision) is not int
+            or revision < 0
+            or type(version) is not int
+            or version < 0
+            or not isinstance(push_id, str)
+            or not push_id
+            or (
+                parent is not None
+                and (not isinstance(parent, str) or _NAME.fullmatch(parent) is None)
+            )
+        ):
             raise SamsungHealthCloudError("metadata response contains invalid manifest fields")
         found[name].add(Manifest(name, revision, version, push_id, parent))
     entries = []
@@ -95,10 +117,14 @@ class ManifestResolver:
         self._authorization = authorization
         self._device_headers = dict(device_headers)
 
-    def _request(self, method: str, url: str, *, headers: dict[str, str], body: object = None) -> dict:
+    def _request(
+        self, method: str, url: str, *, headers: dict[str, str], body: object = None
+    ) -> dict:
         try:
             deadline = time.monotonic() + 30
-            request = httpx.Request(method, url, headers=headers, json=body, extensions={"timeout": _TIMEOUT})
+            request = httpx.Request(
+                method, url, headers=headers, json=body, extensions={"timeout": _TIMEOUT}
+            )
             response = self._client.send(request, auth=None, follow_redirects=False, stream=True)
             try:
                 if response.status_code != 200 or response.history:
@@ -122,25 +148,35 @@ class ManifestResolver:
     def full_manifests(self, names: list[str]) -> object:
         """Fetch full manifest rows using the resolver's authenticated connection."""
         payload = self._request(
-            "POST", _MANIFESTS + "false",
-            headers={"Authorization": self._authorization}, body={"manifest_ids": names},
+            "POST",
+            _MANIFESTS + "false",
+            headers={"Authorization": self._authorization},
+            body={"manifest_ids": names},
         )
         return payload.get("list")
 
     def resolve(self, names: list[str] | tuple[str, ...] | set[str]) -> Resolution:
-        if not names or len(names) > MAX_MANIFEST_NAMES or any(
-            not valid_manifest_name(name)
-            for name in names
+        if (
+            not names
+            or len(names) > MAX_MANIFEST_NAMES
+            or any(not valid_manifest_name(name) for name in names)
         ):
             raise ValueError("invalid manifest names")
         requested = tuple(sorted(set(names)))
-        endpoint = self._request("GET", _ERS, headers={"x-sc-app-id": "1y90e30264", **self._device_headers})
+        endpoint = self._request(
+            "GET", _ERS, headers={"x-sc-app-id": "1y90e30264", **self._device_headers}
+        )
         if endpoint.get("default") != _API:
             raise SamsungHealthCloudError("ERS returned an unexpected endpoint")
         entries = []
         for offset in range(0, len(requested), _BATCH):
-            batch = requested[offset:offset + _BATCH]
-            payload = self._request("POST", _MANIFESTS + "true", headers={"Authorization": self._authorization}, body={"manifest_ids": batch})
+            batch = requested[offset : offset + _BATCH]
+            payload = self._request(
+                "POST",
+                _MANIFESTS + "true",
+                headers={"Authorization": self._authorization},
+                body={"manifest_ids": batch},
+            )
             rows = payload.get("list")
             if not isinstance(rows, list):
                 raise SamsungHealthCloudError("metadata response contains no manifests")

@@ -21,7 +21,14 @@ from .manifest_resolver import (
     valid_manifest_name,
 )
 
-_STATUSES = ("unchanged", "higher", "lower", "same_revision_version_changed", "missing", "conflicting")
+_STATUSES = (
+    "unchanged",
+    "higher",
+    "lower",
+    "same_revision_version_changed",
+    "missing",
+    "conflicting",
+)
 
 
 def _catalog() -> dict[str, tuple[int, int]]:
@@ -34,12 +41,25 @@ def _catalog() -> dict[str, tuple[int, int]]:
             raise ValueError
         catalog = {}
         for row in rows:
-            if not isinstance(row, dict) or set(row) != {"manifest_id", "schema_revision", "manifest_version"}:
+            if not isinstance(row, dict) or set(row) != {
+                "manifest_id",
+                "schema_revision",
+                "manifest_version",
+            }:
                 raise ValueError
-            name, revision, version = row["manifest_id"], row["schema_revision"], row["manifest_version"]
-            if (not valid_manifest_name(name)
-                    or name in catalog or type(revision) is not int or revision < 0
-                    or type(version) is not int or version < 0):
+            name, revision, version = (
+                row["manifest_id"],
+                row["schema_revision"],
+                row["manifest_version"],
+            )
+            if (
+                not valid_manifest_name(name)
+                or name in catalog
+                or type(revision) is not int
+                or revision < 0
+                or type(version) is not int
+                or version < 0
+            ):
                 raise ValueError
             catalog[name] = (revision, version)
         return catalog
@@ -66,13 +86,15 @@ def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tu
         counts[status] += 1
         if status != "unchanged":
             old_revision, old_version = catalog[entry.name]
-            actionable[status].append({
-                "name": entry.name,
-                "published_revision": old_revision,
-                "published_version": old_version,
-                "observed_revision": entry.manifest.schema_revision if entry.manifest else None,
-                "observed_version": entry.manifest.manifest_version if entry.manifest else None,
-            })
+            actionable[status].append(
+                {
+                    "name": entry.name,
+                    "published_revision": old_revision,
+                    "published_version": old_version,
+                    "observed_revision": entry.manifest.schema_revision if entry.manifest else None,
+                    "observed_version": entry.manifest.manifest_version if entry.manifest else None,
+                }
+            )
     return counts, actionable
 
 
@@ -93,10 +115,16 @@ def main(argv: list[str] | None = None) -> int:
         authorization = read_manifest_authorization(args.authorization_file)
         phase = "resolver"
         with httpx.Client(trust_env=False) as client:
-            resolution = ManifestResolver(client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS).resolve(list(catalog))
+            resolution = ManifestResolver(
+                client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS
+            ).resolve(list(catalog))
         report["counts"], report["actionable"] = _classify(catalog, resolution)
-        fields = {"schemas_checked": sum(report["counts"].values()),
-                  "changed": any(count for status, count in report["counts"].items() if status != "unchanged")}
+        fields = {
+            "schemas_checked": sum(report["counts"].values()),
+            "changed": any(
+                count for status, count in report["counts"].items() if status != "unchanged"
+            ),
+        }
         outcome = "ok"
     except (SamsungHealthCloudError, ValueError):
         report["error"] = phase
@@ -106,8 +134,14 @@ def main(argv: list[str] | None = None) -> int:
         outcome = "cancelled"
         raise
     finally:
-        ops_journal.emit("catalog", "finished", run_id=run_id, outcome=outcome,
-                         duration_ms=int((time.monotonic() - started) * 1000), **fields)
+        ops_journal.emit(
+            "catalog",
+            "finished",
+            run_id=run_id,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            **fields,
+        )
     print(json.dumps(report, sort_keys=True))
     return 0
 

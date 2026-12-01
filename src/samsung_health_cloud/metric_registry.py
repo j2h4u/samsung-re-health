@@ -38,10 +38,18 @@ def _names(value: object) -> set[str]:
 
 
 def _parse(xml: object, name: str, version: int) -> dict:
-    if not isinstance(xml, str) or len(xml.encode("utf-8")) > _MAX_XML or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I):
+    if (
+        not isinstance(xml, str)
+        or len(xml.encode("utf-8")) > _MAX_XML
+        or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I)
+    ):
         raise ValueError("invalid XML")
     root = ET.fromstring(xml)
-    if root.tag != f"{{{_NAMESPACE}}}manifest" or root.get("id") != name or root.get("version") != str(version):
+    if (
+        root.tag != f"{{{_NAMESPACE}}}manifest"
+        or root.get("id") != name
+        or root.get("version") != str(version)
+    ):
         raise ValueError("invalid manifest identity")
     elements = list(root.iter())
     if len(elements) > 10000:
@@ -65,18 +73,41 @@ def _parse(xml: object, name: str, version: int) -> dict:
         fields = []
         for child in element:
             local = child.tag.rsplit("}", 1)[-1]
-            child_path = path + ([child.get("name")] if local == "property" and child.get("name") else [])
+            child_path = path + (
+                [child.get("name")] if local == "property" and child.get("name") else []
+            )
             if local == "property":
                 if not child.get("name"):
                     raise ValueError("property has no name")
-                attributes = {key: value for key, value in child.attrib.items() if key not in ("name", "type")}
-                constraints = [dict(item.attrib) for item in child if item.tag.rsplit("}", 1)[-1] == "validation"]
-                fields.append({"path": child_path, "type": child.get("type"), "attributes": attributes, "constraints": constraints, "descriptions": documentation(child, "description"), "titles": documentation(child, "title"), "formula": None})
+                attributes = {
+                    key: value for key, value in child.attrib.items() if key not in ("name", "type")
+                }
+                constraints = [
+                    dict(item.attrib)
+                    for item in child
+                    if item.tag.rsplit("}", 1)[-1] == "validation"
+                ]
+                fields.append(
+                    {
+                        "path": child_path,
+                        "type": child.get("type"),
+                        "attributes": attributes,
+                        "constraints": constraints,
+                        "descriptions": documentation(child, "description"),
+                        "titles": documentation(child, "title"),
+                        "formula": None,
+                    }
+                )
             fields.extend(walk(child, child_path, depth + 1))
         return fields
 
-    return {"fields": walk(root, [], 0), "descriptions": documentation(root, "description"), "titles": documentation(root, "title"), "imports": [dict(item.attrib) for item in root if item.tag.rsplit("}", 1)[-1] == "import"], "provenance": "samsung_manifest_xml"}
-
+    return {
+        "fields": walk(root, [], 0),
+        "descriptions": documentation(root, "description"),
+        "titles": documentation(root, "title"),
+        "imports": [dict(item.attrib) for item in root if item.tag.rsplit("}", 1)[-1] == "import"],
+        "provenance": "samsung_manifest_xml",
+    }
 
 
 def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict:
@@ -103,36 +134,66 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
     changed = []
     for name, manifest in resolved.items():
         old = schemas.get(name)
-        if isinstance(old, dict) and old.get("schema_revision") == manifest.schema_revision and old.get("manifest_version") == manifest.manifest_version:
+        if (
+            isinstance(old, dict)
+            and old.get("schema_revision") == manifest.schema_revision
+            and old.get("manifest_version") == manifest.manifest_version
+        ):
             statuses[name] = "unchanged"
         else:
             changed.append(name)
     for offset in range(0, len(changed), _BATCH):
-        batch = changed[offset:offset + _BATCH]
+        batch = changed[offset : offset + _BATCH]
         rows = resolver.full_manifests(batch)
         if not isinstance(rows, list) or len(rows) != len(batch):
             raise ValueError("incomplete manifest batch")
         found = set()
         for row in rows:
-            if not isinstance(row, dict) or row.get("manifest_id") not in batch or row["manifest_id"] in found:
+            if (
+                not isinstance(row, dict)
+                or row.get("manifest_id") not in batch
+                or row["manifest_id"] in found
+            ):
                 raise ValueError("invalid manifest batch")
             name = row["manifest_id"]
             manifest = resolved[name]
-            if type(row.get("manifest_cn")) is not int or row["manifest_cn"] != manifest.schema_revision or type(row.get("manifest_ver")) is not int or row["manifest_ver"] != manifest.manifest_version:
+            if (
+                type(row.get("manifest_cn")) is not int
+                or row["manifest_cn"] != manifest.schema_revision
+                or type(row.get("manifest_ver")) is not int
+                or row["manifest_ver"] != manifest.manifest_version
+            ):
                 raise ValueError("manifest revision changed")
             parsed = _parse(row.get("data"), name, manifest.manifest_version)
-            schemas[name] = {"schema_revision": manifest.schema_revision, "manifest_version": manifest.manifest_version, "parent": manifest.parent, **parsed}
+            schemas[name] = {
+                "schema_revision": manifest.schema_revision,
+                "manifest_version": manifest.manifest_version,
+                "parent": manifest.parent,
+                **parsed,
+            }
             statuses[name] = "updated"
             found.add(name)
-    counts = {status: list(statuses.values()).count(status) for status in ("updated", "unchanged", "missing", "conflicting")}
+    counts = {
+        status: list(statuses.values()).count(status)
+        for status in ("updated", "unchanged", "missing", "conflicting")
+    }
     counts["schemas"] = {
         name: {
             "fields": len(schemas[name]["fields"]),
-            "described_fields": sum(bool(field["descriptions"]) for field in schemas[name]["fields"]),
+            "described_fields": sum(
+                bool(field["descriptions"]) for field in schemas[name]["fields"]
+            ),
         }
-        for name in sorted(resolved) if name in schemas
+        for name in sorted(resolved)
+        if name in schemas
     }
-    return {"version": 1, "names": sorted(names), "schemas": schemas, "statuses": statuses, "summary": counts}
+    return {
+        "version": 1,
+        "names": sorted(names),
+        "schemas": schemas,
+        "statuses": statuses,
+        "summary": counts,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -152,13 +213,21 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("input too large")
         names = _names(json.loads(data))
         previous = json.loads(args.output.read_text()) if args.output.exists() else {}
-        if previous and (not isinstance(previous, dict) or previous.get("version") != 1 or not isinstance(previous.get("schemas"), dict)):
+        if previous and (
+            not isinstance(previous, dict)
+            or previous.get("version") != 1
+            or not isinstance(previous.get("schemas"), dict)
+        ):
             raise ValueError("invalid registry")
         authorization = read_manifest_authorization(args.authorization_file)
         with httpx.Client(trust_env=False) as client:
-            resolver = ManifestResolver(client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS)
+            resolver = ManifestResolver(
+                client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS
+            )
             result = refresh(resolver, names, previous)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as output:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=args.output.parent, delete=False
+        ) as output:
             tmp = output.name
             json.dump(result, output, indent=2, sort_keys=True)
             output.write("\n")
@@ -169,8 +238,12 @@ def main(argv: list[str] | None = None) -> int:
         summary = result["summary"]
         totals = {key: count for key, count in summary.items() if key != "schemas"}
         totals["schemas"] = len(summary["schemas"])
-        fields = {"schemas_checked": sum(summary[key] for key in ("updated", "unchanged", "missing", "conflicting")),
-                  "schemas_updated": summary["updated"]}
+        fields = {
+            "schemas_checked": sum(
+                summary[key] for key in ("updated", "unchanged", "missing", "conflicting")
+            ),
+            "schemas_updated": summary["updated"],
+        }
         outcome = "ok"
         print(json.dumps(totals, sort_keys=True))
         return 0
@@ -183,8 +256,14 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if tmp:
             os.unlink(tmp)
-        ops_journal.emit("registry", "finished", run_id=run_id, outcome=outcome,
-                         duration_ms=int((time.monotonic() - started) * 1000), **fields)
+        ops_journal.emit(
+            "registry",
+            "finished",
+            run_id=run_id,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            **fields,
+        )
 
 
 if __name__ == "__main__":

@@ -527,11 +527,7 @@ def _field_presence(cache, schemas: dict, manifest_id: str, field: str) -> tuple
     present = (
         numeric_present
         if selectable
-        else (
-            False
-            if (manifest_id, field) in FORMS
-            else cache.has_field_value(manifest_id, field)
-        )
+        else (False if (manifest_id, field) in FORMS else cache.has_field_value(manifest_id, field))
     )
     return present, selectable
 
