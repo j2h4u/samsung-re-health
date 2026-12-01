@@ -1,7 +1,8 @@
 """Convert a source record into numeric and categorical observations."""
 
 from .grouped_analysis import CategoryObservation
-from .metric_forms import _number, iter_measurements
+from .measurement_values import is_measurement_number
+from .metric_forms import iter_measurements
 from .metric_scales import resolve_ages
 from .samsung_field_dictionary import AgesScale
 
@@ -14,5 +15,5 @@ def observations(record, form, scale, scope, include_numeric, missing_value):
             else:
                 label, status = scale.decode(value)
             yield instant, CategoryObservation(scope, label, status)
-        if include_numeric and _number(value) and value != missing_value:
+        if include_numeric and is_measurement_number(value) and value != missing_value:
             yield instant, value

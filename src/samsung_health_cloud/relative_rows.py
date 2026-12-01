@@ -3,7 +3,8 @@
 import math
 from dataclasses import dataclass
 
-from .metric_forms import EXERCISE, UnreadableMeasurementPayload, _number
+from .measurement_values import is_measurement_number
+from .metric_forms import EXERCISE, UnreadableMeasurementPayload
 from .myotest import project_myotest_workout
 from .stored_payloads import decode_payload
 
@@ -158,7 +159,11 @@ def relative_rows(name, record):
         values = _list(payload.get("chart_values"))
         step = None
         try:
-            if not _number(frequency) or not math.isfinite(float(frequency)) or frequency <= 0:
+            if (
+                not is_measurement_number(frequency)
+                or not math.isfinite(float(frequency))
+                or frequency <= 0
+            ):
                 frequency = None
             elif math.isfinite(1000 / frequency):
                 start, end = record.get("start_time"), record.get("end_time")
@@ -174,7 +179,7 @@ def relative_rows(name, record):
             if type(frequency) is int and frequency.bit_length() > 1023:
                 frequency = None
         for index, value in enumerate(values):
-            if not _number(value):
+            if not is_measurement_number(value):
                 raise UnreadableMeasurementPayload
             yield index, value, frequency, index * step if step is not None else None
         return

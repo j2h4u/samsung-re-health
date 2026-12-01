@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
-from .metric_forms import AGES, EXERCISE, STRESS, VITALS, _number
+from .measurement_values import is_measurement_number
+from .metric_forms import AGES, EXERCISE, STRESS, VITALS
 from .metric_scales import (
     AGES_CODES,
     AGES_DARK,
@@ -84,7 +85,7 @@ class ScoreCategoryScale:
             return Category(label, status)
         if score is None:
             return Category(None, "missing")
-        if _number(score) and score >= 0:
+        if is_measurement_number(score) and score >= 0:
             for upper, label in self.labels.items():
                 if score < upper or (score == upper and self._includes_upper(upper)):
                     return Category(label, "rated")

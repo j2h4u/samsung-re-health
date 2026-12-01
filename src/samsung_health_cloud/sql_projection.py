@@ -7,6 +7,7 @@ import json
 import re
 from datetime import UTC, datetime
 
+from .measurement_values import is_epoch_millis, is_measurement_number
 from .metric_forms import (
     AGES,
     ALERTED_HEART_RATE,
@@ -17,8 +18,6 @@ from .metric_forms import (
     SCALAR_TIME_FIELDS,
     SLEEP_COACHING_SESSION,
     STRESS,
-    _instant,
-    _number,
     measurement_payload,
 )
 from .metric_scales import STRESS_VARIANT, resolve_ages
@@ -49,7 +48,7 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone, ages_r
         if basis == "instant"
         else "day_time"
     )
-    if not _instant(raw_time) or (basis == "utc_midnight_date" and raw_time % 86_400_000):
+    if not is_epoch_millis(raw_time) or (basis == "utc_midnight_date" and raw_time % 86_400_000):
         return None
     if basis == "instant" and not since_ms <= raw_time <= until_ms:
         return None
@@ -110,7 +109,7 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone, ages_r
                 if isinstance(value, str) and re.fullmatch(r"W[0-9]{2}-[0-9]{4}", value)
                 else None
             )
-        elif _number(value) and (
+        elif is_measurement_number(value) and (
             key in CATEGORY_SCALES or "enum" not in SEMANTICS.get(key, {}) or type(value) is int
         ):
             values.append(value)
@@ -128,7 +127,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
         return
     if forms[0].shape == "summary":
         axis = record.get("start_time")
-        if not _instant(axis) or not since_ms <= axis <= until_ms:
+        if not is_epoch_millis(axis) or not since_ms <= axis <= until_ms:
             return
         for service in payload["data"]:
             if not isinstance(service, dict) or service.get("service_name") != "Myotest":
@@ -142,7 +141,8 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
                 if isinstance(metric, dict)
             }
             projected = tuple(
-                v if _number(v := values.get(form.selector)) else None for form in forms
+                v if is_measurement_number(v := values.get(form.selector)) else None
+                for form in forms
             )
             if any(v is not None for v in projected):
                 yield (
@@ -163,13 +163,15 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
             continue
         axis = item.get(forms[0].time_field or "start_time")
         end = item.get("end_time")
-        if not _instant(axis) or (
-            (not _instant(end) or end < axis or end < since_ms or axis > until_ms)
+        if not is_epoch_millis(axis) or (
+            (not is_epoch_millis(end) or end < axis or end < since_ms or axis > until_ms)
             if dataset.manifest_id == MOVEMENT
             else not since_ms <= axis <= until_ms
         ):
             continue
-        projected = tuple(v if _number(v := item.get(form.value_key)) else None for form in forms)
+        projected = tuple(
+            v if is_measurement_number(v := item.get(form.value_key)) else None for form in forms
+        )
         if category_fields or any(v is not None for v in projected):
             prefix = (
                 record_id,
@@ -178,7 +180,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
                 index,
             )
             if forms[0].shape == "intervals":
-                prefix += (end if _instant(end) else None,)
+                prefix += (end if is_epoch_millis(end) else None,)
             if dataset.manifest_id == EXERCISE:
                 prefix += (record_id,)
             elif dataset.manifest_id == RECOVERY_HEART_RATE:
@@ -208,8 +210,8 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
 def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, classify):
     start, end = record.get("start_time"), record.get("end_time")
     if (
-        not _instant(start)
-        or not _instant(end)
+        not is_epoch_millis(start)
+        or not is_epoch_millis(end)
         or end < start
         or end < since_ms
         or start > until_ms
@@ -225,7 +227,7 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
         )
         if dataset.manifest_id == ALERTED_HEART_RATE:
             row += tuple(
-                v if _number(v := record.get(field)) else None
+                v if is_measurement_number(v := record.get(field)) else None
                 for field in ("threshold", "heart_rate", "min", "max")
             )
             tag = record.get("tag_id")
@@ -254,7 +256,7 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
 
 
 def _utc_day(value):
-    if not _instant(value) or value % 86_400_000:
+    if not is_epoch_millis(value) or value % 86_400_000:
         return None
     try:
         return datetime.fromtimestamp(value / 1000, UTC).date().isoformat()
@@ -306,7 +308,7 @@ def _document_row(
         if not isinstance(parent, str) or not parent or day_index is None or day_index < 0:
             return None
         bounds = session_bounds
-        if not bounds or not all(_instant(value) for value in bounds):
+        if not bounds or not all(is_epoch_millis(value) for value in bounds):
             return None
         first, last = bounds
         day_ms = first + day_index * 86_400_000
@@ -347,7 +349,7 @@ def _document_row(
         else "start_time"
     )
     axis = record.get(axis_field)
-    if not _instant(axis) or not start <= axis <= end:
+    if not is_epoch_millis(axis) or not start <= axis <= end:
         return None
     day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
     if dataset.name == "com_samsung_shealth_exercise_route_scalars":
@@ -356,7 +358,7 @@ def _document_row(
             axis,
             day,
             *(
-                value if _number(value := record.get(field)) else None
+                value if is_measurement_number(value := record.get(field)) else None
                 for field in (
                     "distance",
                     "duration",
@@ -386,7 +388,7 @@ def _document_row(
         day,
         integer("type"),
         integer("extra_type"),
-        value if _number(value) else None,
+        value if is_measurement_number(value) else None,
         opaque_id(EXERCISE, parent) if exercise_linked else None,
     )
 
@@ -399,7 +401,7 @@ def document_references(dataset, record, start, end, timezone):
             return parent, None
     elif dataset.name == "best_records":
         parent, axis = record.get("source_id"), record.get("date")
-        if _instant(axis) and start <= axis <= end:
+        if is_epoch_millis(axis) and start <= axis <= end:
             datetime.fromtimestamp(axis / 1000, timezone)
             if isinstance(parent, str) and parent:
                 return None, parent
@@ -437,7 +439,7 @@ def project_record(
             yield row, None
     elif dataset.source == "relative":
         start_time = record.get(RELATIVE_TABLES[(dataset.manifest_id, dataset.name)].anchor_source)
-        if not _instant(start_time) or not since_ms <= start_time <= until_ms:
+        if not is_epoch_millis(start_time) or not since_ms <= start_time <= until_ms:
             return
         prefix = (
             record_id,

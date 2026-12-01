@@ -1,10 +1,10 @@
 """Measurement forms and pure projections from cached records."""
 
-import math
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from .measurement_values import is_epoch_millis, is_measurement_number
 from .stored_payloads import decode_payload
 
 
@@ -211,15 +211,6 @@ def metric_form(manifest_id: str, field: str) -> MetricForm | None:
     return None
 
 
-def _number(value):
-    return type(value) in (int, float) and (type(value) is int or math.isfinite(value))
-
-
-def _instant(value):
-    # Health observations use absolute epoch milliseconds; offsets and indexes do not.
-    return type(value) is int and 100_000_000_000 <= value < 2**63
-
-
 def measurement_payload(record: dict, form: MetricForm):
     """Decode and validate the common source shape for a confirmed nested form."""
     source = record.get(form.source)
@@ -252,16 +243,18 @@ def iter_measurements(record: dict, form: MetricForm, *, include_unrated=False):
     """Yield measurement instants or UTC calendar dates and finite values."""
     if form.shape == "scalar":
         value = record.get(form.value_key)
-        if not include_unrated and not _number(value):
+        if not include_unrated and not is_measurement_number(value):
             return
         if form.time_basis != "instant":
             day_time = record.get("day_time")
-            if _instant(day_time) and (form.time_basis == "utc_date" or day_time % 86_400_000 == 0):
+            if is_epoch_millis(day_time) and (
+                form.time_basis == "utc_date" or day_time % 86_400_000 == 0
+            ):
                 with suppress(OverflowError, OSError, ValueError):
                     yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
             return
         time = record.get(form.time_field or "start_time")
-        if _instant(time):
+        if is_epoch_millis(time):
             yield time, value
         return
     payload = measurement_payload(record, form)
@@ -278,11 +271,11 @@ def iter_measurements(record: dict, form: MetricForm, *, include_unrated=False):
                 if isinstance(metric, dict) and metric.get("data_type") == form.selector:
                     value = metric.get(form.value_key)
                     time = record.get("start_time")
-                    if _instant(time) and _number(value):
+                    if is_epoch_millis(time) and is_measurement_number(value):
                         yield time, value
         return
     for item in payload:
         if isinstance(item, dict):
             time, value = item.get(form.time_field or "start_time"), item.get(form.value_key)
-            if _instant(time) and (include_unrated or _number(value)):
+            if is_epoch_millis(time) and (include_unrated or is_measurement_number(value)):
                 yield time, value

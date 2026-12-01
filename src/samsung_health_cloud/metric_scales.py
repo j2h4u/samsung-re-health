@@ -7,7 +7,8 @@ import json
 from dataclasses import dataclass
 from functools import cached_property
 
-from .metric_forms import AGES, STRESS, _number
+from .measurement_values import is_measurement_number
+from .metric_forms import AGES, STRESS
 from .stored_payloads import decode_payload
 
 SOURCE = "Samsung Health Android 7.1.4.003"
@@ -57,9 +58,7 @@ class Variant:
                 lower,
                 upper,
                 int(not self.upper_inclusive or i == 0),
-                int(self.upper_inclusive or i == len(bounds))
-                if upper is not None
-                else None,
+                int(self.upper_inclusive or i == len(bounds)) if upper is not None else None,
                 self.unit,
                 SOURCE,
                 1,
@@ -71,7 +70,7 @@ class Variant:
         if value is None:
             return None, None, "missing"
         if (
-            not _number(value)
+            not is_measurement_number(value)
             or value < 0
             or ((self.input_basis == "percent" or self.manifest_id == STRESS) and value > 100)
         ):

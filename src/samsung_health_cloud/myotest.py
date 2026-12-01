@@ -2,7 +2,8 @@
 
 from typing import NamedTuple
 
-from .metric_forms import EXERCISE, UnreadableMeasurementPayload, _number
+from .measurement_values import is_measurement_number
+from .metric_forms import EXERCISE, UnreadableMeasurementPayload
 from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
@@ -56,7 +57,7 @@ def _list(value):
 
 
 def _sqlite_number(value):
-    return _number(value) and (type(value) is not int or -(2**63) <= value < 2**63)
+    return is_measurement_number(value) and (type(value) is not int or -(2**63) <= value < 2**63)
 
 
 def project_myotest(source) -> list[MyotestPoint]:

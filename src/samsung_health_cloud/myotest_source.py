@@ -2,7 +2,8 @@
 
 import json
 
-from .metric_forms import EXERCISE, _instant
+from .measurement_values import is_epoch_millis
+from .metric_forms import EXERCISE
 from .myotest import project_myotest_workout
 
 
@@ -16,7 +17,7 @@ def iter_myotest_workouts(snapshot, *, since_ms, until_ms, check_document, on_un
         envelope = snapshot.envelope_json(EXERCISE, document_id)
         try:
             record = json.loads(envelope).get("data")
-            if not isinstance(record, dict) or not _instant(record.get("start_time")):
+            if not isinstance(record, dict) or not is_epoch_millis(record.get("start_time")):
                 raise ValueError("Invalid workout")
             start_ms = record["start_time"]
             if not since_ms <= start_ms <= until_ms:
