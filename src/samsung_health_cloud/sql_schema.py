@@ -1,0 +1,580 @@
+"""Bounded, privacy-preserving tabular projections of cached measurements."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from .metric_discovery import (
+    field_selection_policy,
+    metric_unit,
+    metric_unit_status,
+    unit_status,
+)
+from .metric_forms import (
+    AGES,
+    ALERTED_HEART_RATE,
+    DESCRIBED_FORMS,
+    EXERCISE,
+    FITNESS_MISSION,
+    FORMS,
+    RECOVERY_HEART_RATE,
+    SCALAR_TIME_FIELDS,
+    SLEEP_COACHING_MISSION,
+    SLEEP_COACHING_SESSION,
+    VITALS,
+    metric_form,
+)
+from .relative_rows import RELATIVE_TABLES
+from .samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
+from .scale_catalog import scales
+from .semantics import (
+    ENERGY_SCORE,
+    EXERCISE_MAX_HEART_RATE,
+    SEMANTICS,
+    SLEEP_COMBINED,
+)
+
+_NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
+_INTEGER = {"integer", "int", "long", "short"}
+_SLEEP = "com.samsung.health.sleep"
+_SLEEP_STAGE = "com.samsung.health.sleep_stage"
+_MOVEMENT = "com.samsung.health.movement"
+_ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
+_SQL_ONLY_FIELDS = {
+    ("com.samsung.health.food_info", "metric_serving_amount"),
+    ("com.samsung.health.food_intake", "amount"),
+    ("com.samsung.health.antioxidant", "level"),
+    ("com.samsung.shealth.step_daily_trend", "source_type"),
+    *(
+        ("com.samsung.shealth.exercise.hr_zone", field)
+        for field in ("max_hr_custom", "max_hr_auto", "at", "ant")
+    ),
+}
+
+
+@dataclass(frozen=True)
+class SqlColumn:
+    name: str
+    sql_type: str
+    source_path: str | None = None
+    unit: str | None = None
+    enum: dict[int, str] | None = None
+    meaning: str | None = None
+    category_part: str | None = None
+    unit_status: str | None = None
+
+    def describe(self) -> dict:
+        result = {
+            "name": self.name,
+            "type": self.sql_type,
+            "source_path": self.source_path,
+            "unit": self.unit,
+        }
+        if self.sql_type in ("INTEGER", "REAL"):
+            result["unit_status"] = self.unit_status or unit_status(
+                self.unit, categorical=self.enum is not None
+            )
+        if self.enum is not None:
+            result["enum"] = self.enum
+        if self.meaning is not None:
+            result["meaning"] = self.meaning
+        return result
+
+
+@dataclass(frozen=True)
+class SqlDataset:
+    manifest_id: str
+    name: str
+    columns: tuple[SqlColumn, ...]
+    time_axis: str
+    source: str | None = None
+    forms: tuple = ()
+
+    def describe(self) -> dict:
+        return {
+            "name": self.name,
+            "manifest_id": None if self.source == "scale_categories" else self.manifest_id,
+            **(
+                {"manifest_ids": sorted({key[0] for key in scales()})}
+                if self.source == "scale_categories"
+                else {}
+            ),
+            "time_basis": self.time_axis,
+            "time_axis": self.time_axis,
+            "columns": [column.describe() for column in self.columns],
+        }
+
+
+_CYCLE_DATES = (
+    "menstruation_start_date",
+    "menstruation_end_date",
+    "fertile_window_start_date",
+    "fertile_window_end_date",
+    "ovulation_date",
+    "original_period_prediction_date",
+    "previous_menstruation_start_date",
+    "previous_menstruation_end_date",
+    "next_menstruation_start_date",
+    "next_menstruation_end_date",
+)
+_CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
+
+_DOCUMENT_TABLES = {
+    "com.samsung.shealth.exercise.route": (
+        "com_samsung_shealth_exercise_route_scalars",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn(
+                "saved_at_ms", "INTEGER", "create_time", "ms_since_epoch", meaning="Route save time"
+            ),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("distance", "REAL", "distance", "m"),
+            SqlColumn("duration", "REAL", "duration", "ms"),
+            SqlColumn("altitude_gain", "REAL", "altitude_gain", "m"),
+            SqlColumn("altitude_loss", "REAL", "altitude_loss", "m"),
+            SqlColumn("mean_grade", "REAL", "mean_grade", "%"),
+        ),
+    ),
+    "com.samsung.shealth.cycle.prediction": (
+        "cycle_predictions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            *(
+                SqlColumn(
+                    field.removesuffix("_date") + "_day", "TEXT", field, meaning="UTC calendar date"
+                )
+                for field in _CYCLE_DATES
+            ),
+            *(SqlColumn(field, "INTEGER", field, unit="day") for field in _CYCLE_LENGTHS),
+            SqlColumn(
+                "ovulation_status",
+                "INTEGER",
+                "ovulation_status",
+                enum={
+                    1: "confirmed",
+                    2: "not confirmed",
+                    3: "waiting",
+                    4: "prediction",
+                    5: "ovulation day",
+                    6: "anovulatory",
+                },
+            ),
+            SqlColumn(
+                "is_menstrual_cycle_completed",
+                "INTEGER",
+                "is_menstrual_cycle_completed",
+                enum={100: "completed", 200: "not completed"},
+            ),
+        ),
+    ),
+    "com.samsung.shealth.best_records": (
+        "best_records",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "date", "ms_since_epoch", meaning="Achievement time"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("record_type", "INTEGER", "type", meaning="Record type; codes are unknown"),
+            SqlColumn(
+                "extra_type", "INTEGER", "extra_type", meaning="Context type; codes are unknown"
+            ),
+            SqlColumn(
+                "value",
+                "REAL",
+                "value",
+                meaning="Record value; unit depends on type and is unknown",
+            ),
+            SqlColumn(
+                "workout_id",
+                "TEXT",
+                meaning="Linked exercise when source_id identifies an exercise",
+            ),
+        ),
+    ),
+    SLEEP_COACHING_SESSION: (
+        "sleep_coaching_sessions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("start_day", "TEXT", "start_date", meaning="UTC calendar date"),
+            SqlColumn("end_day", "TEXT", "end_date", meaning="UTC calendar date"),
+            SqlColumn("session_type", "INTEGER", "type"),
+            SqlColumn("mission_count", "INTEGER", "mission_count"),
+            SqlColumn("goal_code", "INTEGER", "goal"),
+            SqlColumn("motivation_code", "INTEGER", "motivation"),
+            SqlColumn("latest_level", "INTEGER", "latest_level"),
+            SqlColumn(
+                "final_report_status",
+                "INTEGER",
+                "is_report_read",
+                enum={0: "not published", 1: "unread", 2: "read"},
+            ),
+        ),
+    ),
+    SLEEP_COACHING_MISSION: (
+        "sleep_coaching_missions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("session_id", "TEXT", meaning="Join to sleep_coaching_sessions.record_id"),
+            SqlColumn("day", "TEXT", meaning="UTC session start date plus day_index"),
+            SqlColumn("day_index", "INTEGER", "day_index", meaning="Zero-based session day"),
+            SqlColumn("mission_code", "TEXT", "mission_id"),
+            SqlColumn("is_done", "INTEGER", "is_done", enum={0: "no", 1: "yes"}),
+            SqlColumn("priority", "INTEGER", "priority"),
+            SqlColumn("is_key_habit", "INTEGER", "is_key_habit", enum={0: "no", 1: "yes"}),
+            SqlColumn("selected_option", "INTEGER", "selected_option"),
+            SqlColumn(
+                "time_tag",
+                "INTEGER",
+                "time_tag",
+                enum={0: "after waking", 1: "morning", 2: "daytime", 3: "evening", 4: "before bed"},
+            ),
+            SqlColumn(
+                "answer_codes", "TEXT", "answer", meaning="JSON array of Samsung answer codes"
+            ),
+        ),
+    ),
+    "com.samsung.shealth.exercise.photo": (
+        "exercise_photos",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("workout_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("has_image", "INTEGER", meaning="Image payload is present"),
+        ),
+    ),
+    "com.samsung.shealth.mood": (
+        "mood_entries",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("mood_type", "INTEGER", "mood_type", meaning="Mood type; codes are unknown"),
+            SqlColumn(
+                "is_ai_generated",
+                "INTEGER",
+                "is_ai_generated",
+                meaning="AI-generated indicator; codes are unknown",
+            ),
+        ),
+    ),
+}
+
+_NON_MEASUREMENT_COLUMNS = {
+    "best_records": {"record_type", "extra_type"},
+    "sleep_coaching_sessions": {"session_type", "goal_code", "motivation_code"},
+    "sleep_coaching_missions": {"day_index", "selected_option"},
+    "exercise_photos": {"has_image"},
+    "mood_entries": {"mood_type", "is_ai_generated"},
+    "running_dynamics_points": {
+        "service_index",
+        "series_index",
+        "point_index",
+        "source_version",
+        "score",
+    },
+    "running_dynamics_ratings": {
+        "service_index",
+        "series_index",
+        "source_version",
+        "overall_score",
+    },
+    "exercise_laps": {"service_index", "point_index"},
+    "ecg_samples": {"sample_index"},
+    "stress_calibration_bins": {"bin_index", "histogram_version"},
+}
+
+
+def _table_prefix(manifest_id: str) -> str:
+    # Keep the full namespace to prevent collisions between unrelated Samsung manifests.
+    return manifest_id.replace(".", "_")
+
+
+def _category_columns(manifest, field, column_name):
+    scale = scales().get((manifest, field))
+    if scale is None:
+        return ()
+    extra = (
+        SqlColumn(column_name + "_scale_id", "TEXT", field, category_part="scale_id"),
+        SqlColumn(column_name + "_category_code", "TEXT", field, category_part="code"),
+    )
+    return (
+        SqlColumn(
+            column_name + "_category",
+            "TEXT",
+            field,
+            meaning=f"{scale.name} revision {scale.revision}",
+            category_part="label",
+        ),
+        SqlColumn(
+            column_name + "_status",
+            "TEXT",
+            field,
+            meaning="rated, missing, unknown or invalid",
+            category_part="status",
+        ),
+    ) + extra
+
+
+def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dict[str, SqlDataset]:
+    if manifest_id is not None:
+        names &= {manifest_id}
+    result = {}
+    for mid in sorted(names):
+        prefix = _table_prefix(mid)
+        if mid in _DOCUMENT_TABLES:
+            name, axis, columns = _DOCUMENT_TABLES[mid]
+            result[name] = SqlDataset(mid, name, columns, axis, "document")
+        for (manifest, name), spec in RELATIVE_TABLES.items():
+            if manifest != mid:
+                continue
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
+                SqlColumn("day", "TEXT"),
+            )
+            if mid == EXERCISE:
+                cols += (SqlColumn("workout_id", "TEXT"),)
+            cols += tuple(SqlColumn(*column) for column in spec.columns)
+            if name in ("running_dynamics_points", "running_dynamics_ratings"):
+                category_prefix = "score" if name.endswith("points") else "overall_score"
+                cols += (
+                    SqlColumn(category_prefix + "_scale_id", "TEXT"),
+                    SqlColumn(category_prefix + "_category_code", "TEXT"),
+                )
+            result[name] = SqlDataset(mid, name, cols, "relative", "relative")
+        if mid in (_SLEEP, _SLEEP_STAGE, _ALERTED_STRESS, ALERTED_HEART_RATE):
+            name = prefix + "_intervals"
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"),
+                SqlColumn("duration_ms", "INTEGER", unit="ms"),
+                SqlColumn("day", "TEXT"),
+            )
+            if mid not in (_ALERTED_STRESS, ALERTED_HEART_RATE):
+                cols += (SqlColumn("sleep_id", "TEXT"),)
+            if mid == ALERTED_HEART_RATE:
+                cols += tuple(
+                    SqlColumn(field, "REAL", field, "bpm")
+                    for field in ("threshold", "heart_rate", "min", "max")
+                )
+                cols += (
+                    SqlColumn(
+                        "alert_type", "INTEGER", "tag_id", enum=scales()[(mid, "tag_id")].labels
+                    ),
+                    *_category_columns(mid, "tag_id", "alert_type"),
+                )
+            if mid == _SLEEP_STAGE:
+                cols += (
+                    SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
+                    *_category_columns(mid, "stage", "stage"),
+                )
+            result[name] = SqlDataset(mid, name, cols, "instant", "interval")
+        fields = []
+        scalar_schema = {}
+        for item in schemas.get(mid, {}).get("fields", []):
+            path = item.get("path")
+            if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
+                continue
+            scalar_schema[path[0]] = item
+        if mid == "com.samsung.health.food_info":
+            scalar_schema.setdefault("metric_serving_amount", {"type": "float"})
+            scalar_schema.setdefault("metric_serving_unit", {"type": "text"})
+        elif mid == "com.samsung.health.food_intake":
+            scalar_schema.setdefault("amount", {"type": "float"})
+            scalar_schema.setdefault("unit", {"type": "text"})
+        if mid == "com.samsung.shealth.calories_burned":
+            scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
+        if mid == "com.samsung.health.step_count":
+            for field in ("run_step", "walk_step"):
+                scalar_schema.setdefault(field, {"type": "int"})
+        for manifest, field in scales():
+            if manifest == mid and "." not in field:
+                scalar_schema.setdefault(field, {})
+        for field, item in scalar_schema.items():
+            kind = str(item.get("type", "")).lower()
+            if (mid, field) in {
+                ("com.samsung.health.food_info", "metric_serving_unit"),
+                ("com.samsung.health.food_intake", "unit"),
+            }:
+                fields.append(
+                    SqlColumn(field, "TEXT", field, meaning=SEMANTICS[mid, field]["meaning"])
+                )
+                continue
+            if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
+                fields.append(
+                    SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung")
+                )
+                continue
+            if mid == _SLEEP_STAGE and field == "stage":
+                continue
+            scale = scales().get((mid, field))
+            categorical = isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get(
+                (mid, field), {}
+            )
+            if (kind not in _NUMERIC and not categorical and scale is None) or (
+                field_selection_policy(mid, field, schemas) == "invalid"
+                and (mid, field) not in _SQL_ONLY_FIELDS
+                and (mid, field) not in CATEGORY_SCALES
+            ):
+                continue
+            unit = metric_unit(mid, field, item)
+            fields.extend(_category_columns(mid, field, field))
+            fields.append(
+                SqlColumn(
+                    field,
+                    "INTEGER" if kind in _INTEGER or categorical else "REAL",
+                    field,
+                    unit,
+                    SEMANTICS.get((mid, field), {}).get("enum"),
+                    SEMANTICS.get((mid, field), {}).get("meaning")
+                    if mid
+                    in (
+                        ENERGY_SCORE,
+                        SLEEP_COMBINED,
+                        EXERCISE_MAX_HEART_RATE,
+                        VITALS,
+                        "com.samsung.health.advanced_glycation_endproduct",
+                        "com.samsung.health.step_count",
+                        "com.samsung.health.floors_climbed",
+                        "com.samsung.shealth.tracker.pedometer_day_summary",
+                        "com.samsung.shealth.activity.day_summary",
+                        "com.samsung.shealth.calories_burned",
+                        "com.samsung.shealth.exercise.hr_zone",
+                        "com.samsung.health.food_info",
+                        "com.samsung.health.food_intake",
+                    )
+                    or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
+                    else None,
+                    unit_status=metric_unit_status(mid, field, unit),
+                )
+            )
+        if fields and mid != "com.samsung.shealth.exercise.route":
+            basis = metric_form(mid, fields[0].name).time_basis
+            axis = "day" if basis != "instant" else "instant"
+            cols = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn(
+                    "day" if axis == "day" else "time_ms",
+                    "TEXT" if axis == "day" else "INTEGER",
+                    source_path=SCALAR_TIME_FIELDS.get(mid) if axis == "instant" else None,
+                    unit=None if axis == "day" else "ms_since_epoch",
+                ),
+            ) + tuple(sorted(fields, key=lambda col: col.name))
+            if axis == "instant":
+                cols = cols[:2] + (SqlColumn("day", "TEXT"),) + cols[2:]
+            name = prefix + "_scalars"
+            result[name] = SqlDataset(mid, name, cols, basis)
+        groups = {}
+        for (name, _), form in sorted(FORMS.items()):
+            if name == mid:
+                key = (form.source, form.shape, form.collection_path, form.time_field)
+                groups.setdefault(key, []).append(form)
+        if mid == _MOVEMENT:
+            form = DESCRIBED_FORMS[(mid, "binning_data.activity_level")]
+            groups[(form.source, form.shape, form.collection_path, form.time_field)] = [form]
+        for (source, shape, collection, time_field), forms in groups.items():
+            if mid == "com.samsung.shealth.stress" and source == "binning_data":
+                name = "stress_points"
+            elif mid == EXERCISE and source == "live_data":
+                name = "exercise_points"
+            else:
+                name = f"{prefix}_{source}_{'summaries' if shape == 'summary' else 'points'}"
+                if collection:
+                    name += "_" + collection
+                if time_field:
+                    name += "_" + time_field
+            cols = [
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("time_ms", "INTEGER", unit="ms_since_epoch"),
+            ]
+            cols.append(SqlColumn("day", "TEXT"))
+            if shape != "summary":
+                cols.append(SqlColumn("point_index", "INTEGER", unit_status="not_applicable"))
+            if shape == "intervals":
+                cols.append(SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"))
+            if mid in (EXERCISE, RECOVERY_HEART_RATE):
+                cols.append(SqlColumn("workout_id", "TEXT"))
+            for form in forms:
+                column_name = form.selector if shape == "summary" else form.value_key
+                declared = next(
+                    (
+                        item
+                        for item in schemas.get(mid, {}).get("fields", [])
+                        if item.get("path") == form.field.split(".")
+                    ),
+                    None,
+                )
+                unit = metric_unit(mid, form.field, declared)
+                cols.append(
+                    SqlColumn(
+                        column_name,
+                        "REAL",
+                        form.field,
+                        unit,
+                        meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
+                        unit_status=metric_unit_status(mid, form.field, unit),
+                    )
+                )
+            if shape != "summary":
+                for form in forms:
+                    cols.extend(_category_columns(mid, form.field, form.value_key))
+            result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+    if names & {key[0] for key in scales()}:
+        columns = (
+            "scale_id",
+            "manifest_id",
+            "field",
+            "input_basis",
+            "category_code",
+            "label",
+            "label_ru",
+            "lower_bound",
+            "upper_bound",
+            "lower_inclusive",
+            "upper_inclusive",
+            "unit",
+            "source",
+            "revision",
+            "color_light",
+            "color_dark",
+            "source_version",
+        )
+        types = ("TEXT",) * 7 + (
+            "REAL",
+            "REAL",
+            "INTEGER",
+            "INTEGER",
+            "TEXT",
+            "TEXT",
+            "INTEGER",
+            "TEXT",
+            "TEXT",
+            "INTEGER",
+        )
+        result["metric_scale_categories"] = SqlDataset(
+            AGES,
+            "metric_scale_categories",
+            tuple(SqlColumn(name, kind) for name, kind in zip(columns, types, strict=True)),
+            "none",
+            "scale_categories",
+        )
+    for name, dataset in result.items():
+        non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
+        result[name] = replace(
+            dataset,
+            columns=tuple(
+                replace(column, unit_status="not_applicable")
+                if column.name in non_measurements
+                else column
+                for column in dataset.columns
+            ),
+        )
+    return result
