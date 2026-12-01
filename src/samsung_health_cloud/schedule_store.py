@@ -41,19 +41,25 @@ class ScheduleStatus:
 def _run(row: sqlite3.Row | None) -> Run | None:
     if row is None:
         return None
-    return Run(row['id'], row['state'], _datetime(row['requested_at']),
-               _datetime(row['started_at']), _datetime(row['finished_at']),
-               row['outcome'], row['phase'])
+    return Run(
+        row["id"],
+        row["state"],
+        _datetime(row["requested_at"]),
+        _datetime(row["started_at"]),
+        _datetime(row["finished_at"]),
+        row["outcome"],
+        row["phase"],
+    )
 
 
 class ScheduleStore:
     """Durable admission; recover only while holding the exclusive process owner lock."""
 
-    def __init__(self, path: Path, job: str = 'sync') -> None:
+    def __init__(self, path: Path, job: str = "sync") -> None:
         self.path = path
         self.job = job
         with self._connect() as db:
-            db.executescript('''
+            db.executescript("""
                 CREATE TABLE IF NOT EXISTS schedules (
                     job TEXT PRIMARY KEY, handled_slot TEXT, last_success TEXT
                 );
@@ -64,8 +70,8 @@ class ScheduleStore:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(job)
                     WHERE state IN ('pending', 'running');
-            ''')
-            db.execute('INSERT OR IGNORE INTO schedules(job) VALUES (?)', (job,))
+            """)
+            db.execute("INSERT OR IGNORE INTO schedules(job) VALUES (?)", (job,))
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -81,56 +87,85 @@ class ScheduleStore:
         requested = _stamp(now)
         scheduled = _stamp(slot) if slot is not None else None
         with self._connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            state = db.execute('SELECT * FROM schedules WHERE job=?', (self.job,)).fetchone()
-            row = db.execute("SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone()
+            row = db.execute(
+                "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
+            ).fetchone()
             if scheduled is not None:
-                if state['handled_slot'] is not None and scheduled <= state['handled_slot']:
+                if state["handled_slot"] is not None and scheduled <= state["handled_slot"]:
                     return _run(row)
-                db.execute('UPDATE schedules SET handled_slot=? WHERE job=?', (scheduled, self.job))
+                db.execute("UPDATE schedules SET handled_slot=? WHERE job=?", (scheduled, self.job))
             if row is None:
                 run_id = uuid4().hex
-                db.execute("INSERT INTO runs(job,id,state,requested_at) VALUES (?,?, 'pending',?)", (self.job, run_id, requested))
-                row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+                db.execute(
+                    "INSERT INTO runs(job,id,state,requested_at) VALUES (?,?, 'pending',?)",
+                    (self.job, run_id, requested),
+                )
+                row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
             return _run(row)
 
     def claim(self, now: datetime) -> Run | None:
         with self._connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM runs WHERE job=? AND state='pending'", (self.job,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM runs WHERE job=? AND state='pending'", (self.job,)
+            ).fetchone()
             if row is None:
                 return None
-            db.execute("UPDATE runs SET state='running', started_at=? WHERE id=?", (_stamp(now), row['id']))
-            return _run(db.execute('SELECT * FROM runs WHERE id=?', (row['id'],)).fetchone())
+            db.execute(
+                "UPDATE runs SET state='running', started_at=? WHERE id=?", (_stamp(now), row["id"])
+            )
+            return _run(db.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone())
 
     def update_phase(self, run_id: str, phase: str) -> None:
         with self._connect() as db:
-            result = db.execute("UPDATE runs SET phase=? WHERE job=? AND id=? AND state='running'", (phase, self.job, run_id))
+            result = db.execute(
+                "UPDATE runs SET phase=? WHERE job=? AND id=? AND state='running'",
+                (phase, self.job, run_id),
+            )
             if result.rowcount != 1:
-                raise ValueError('run is not running')
+                raise ValueError("run is not running")
 
     def finish(self, run_id: str, outcome: str, now: datetime) -> Run:
-        if outcome not in {'success', 'partial', 'error', 'timeout'}:
-            raise ValueError('invalid outcome')
+        if outcome not in {"success", "partial", "error", "timeout"}:
+            raise ValueError("invalid outcome")
         finished = _stamp(now)
         with self._connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            result = db.execute("UPDATE runs SET state='finished', outcome=?, finished_at=? WHERE job=? AND id=? AND state='running'", (outcome, finished, self.job, run_id))
+            db.execute("BEGIN IMMEDIATE")
+            result = db.execute(
+                "UPDATE runs SET state='finished', outcome=?, finished_at=? WHERE job=? AND id=? AND state='running'",
+                (outcome, finished, self.job, run_id),
+            )
             if result.rowcount != 1:
-                raise ValueError('run is not running')
-            if outcome == 'success':
-                db.execute('UPDATE schedules SET last_success=? WHERE job=?', (finished, self.job))
-            db.execute("DELETE FROM runs WHERE job=? AND state='finished' AND id<>?", (self.job, run_id))
-            return _run(db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())
+                raise ValueError("run is not running")
+            if outcome == "success":
+                db.execute("UPDATE schedules SET last_success=? WHERE job=?", (finished, self.job))
+            db.execute(
+                "DELETE FROM runs WHERE job=? AND state='finished' AND id<>?", (self.job, run_id)
+            )
+            return _run(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
 
     def recover(self) -> None:
         with self._connect() as db:
-            db.execute("UPDATE runs SET state='pending', started_at=NULL WHERE job=? AND state='running'", (self.job,))
+            db.execute(
+                "UPDATE runs SET state='pending', started_at=NULL WHERE job=? AND state='running'",
+                (self.job,),
+            )
 
     def status(self) -> ScheduleStatus:
         with self._connect() as db:
-            db.execute('BEGIN')
-            state = db.execute('SELECT * FROM schedules WHERE job=?', (self.job,)).fetchone()
-            active = db.execute("SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)).fetchone()
-            latest = db.execute("SELECT * FROM runs WHERE job=? AND state='finished'", (self.job,)).fetchone()
-            return ScheduleStatus(_run(active), _run(latest), _datetime(state['last_success']), _datetime(state['handled_slot']))
+            db.execute("BEGIN")
+            state = db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone()
+            active = db.execute(
+                "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
+            ).fetchone()
+            latest = db.execute(
+                "SELECT * FROM runs WHERE job=? AND state='finished'", (self.job,)
+            ).fetchone()
+            return ScheduleStatus(
+                _run(active),
+                _run(latest),
+                _datetime(state["last_success"]),
+                _datetime(state["handled_slot"]),
+            )

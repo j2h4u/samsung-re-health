@@ -14,7 +14,7 @@ from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
 from .cloud_operations import cloud_service, sdk_sync
 from .config import HealthConfig
-from .exceptions import SamsungHealthCloudError, UsageError
+from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .local_records import cached_records
 from .state import HealthState, StateStore

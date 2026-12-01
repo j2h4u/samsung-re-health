@@ -13,7 +13,6 @@ from .catalog import ManifestInfo
 from .catalog_application import schema_report as schema_report
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
-from .universal import resolve_manifest
 
 
 def parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:

@@ -399,7 +399,8 @@ def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
     events = []
 
     class Cache:
-        def records(self, manifest_id, *, since_ms, until_ms):
+        def records(self, manifest_id, *, since_ms, until_ms, limit, offset):
+            assert (limit, offset) == (-1, 0)
             events.append(("read", manifest_id))
             return [{"value": 70}, {"value": 71}]
 
