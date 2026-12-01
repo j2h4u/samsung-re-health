@@ -55,7 +55,11 @@ AGES = "com.samsung.health.advanced_glycation_endproduct"
 # These paths are supported by observed payload shapes, not inferred from names.
 FORMS = {
     (manifest, f"{source}.{key}"): MetricForm(
-        f"{source}.{key}", "points" if source == "live_data" else "intervals", source, key
+        f"{source}.{key}",
+        "points" if source == "live_data" else "intervals",
+        source,
+        key,
+        unit="ms" if manifest == HRV else None,
     )
     for manifest, source, keys in (
         (STRESS, "binning_data", ("score", "score_min", "score_max")),
