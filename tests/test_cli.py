@@ -185,10 +185,10 @@ def test_limited_does_not_consume_an_extra_cloud_record():
 def test_cli_redacts_network_exception_details(monkeypatch, capsys):
     seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
 
-    def fail_service(client, args, store):
+    def fail_service(client, store, master, profile):
         raise httpx.ConnectError("request URL contained secret-material")
 
-    monkeypatch.setattr(cli, "_service", fail_service)
+    monkeypatch.setattr("samsung_health_cloud.cloud_operations.cloud_service", fail_service)
     result = cli.main(["sync"])
     captured = capsys.readouterr()
     assert result in (2, 4)

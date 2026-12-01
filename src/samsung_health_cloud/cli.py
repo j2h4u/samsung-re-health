@@ -17,7 +17,6 @@ from . import ops_journal
 from .account_operations import account_status, complete_login, install_account_handler, start_login
 from .account_operations import cli_doctor as _doctor
 from .account_operations import health_status as _status
-from .account_operations import master_state_for_consumption as _master_state_for_consumption
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
 from .auth import SamsungHealthCloudError
 from .cache import HealthCache
@@ -32,9 +31,8 @@ from .cli_reports import (
     validate_analysis_args,
 )
 from .cloud_operations import (
-    cloud_data_client,
-    cloud_service,
     export_all,
+    online_session,
     read_documents,
     refresh_analysis,
     refresh_data,
@@ -50,10 +48,10 @@ from .exceptions import (
 )
 from .exporter import JsonlExporter
 from .filters import parse_instant_ms, parse_until_ms
+from .local_operations import cache_operation, cache_status
 from .models import DeviceProfile
 from .schedule_policy import SYNC_POLICY
 from .serialization import envelope, error_envelope, format_output
-from .service import SamsungHealthService
 from .state import HealthState, StateStore
 from .sync_control import request as sync_request
 from .universal import resolve_manifest
@@ -114,24 +112,6 @@ def _validate_cli_args_early(args: argparse.Namespace) -> None:
             parse_day(getattr(args, "day", None), timezone=args.timezone)
     elif cmd == "analyze":
         validate_analysis_args(args)
-
-
-def _service(
-    client: httpx.Client, args: argparse.Namespace, store: StateStore
-) -> SamsungHealthService:
-    return cloud_service(
-        client,
-        store,
-        _master_state_for_consumption(args.master_state),
-        _device_profile_from_args(args),
-    )
-
-
-def _catalog(client: httpx.Client, args: argparse.Namespace) -> list[ManifestInfo]:
-    manifests = HealthCache(args.cache).load()
-    if not manifests:
-        raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
-    return manifests
 
 
 def _find_manifest(manifests: Iterable[ManifestInfo], manifest_id: str) -> ManifestInfo:
@@ -210,10 +190,8 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
 
 def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
-        cache = HealthCache(args.cache)
-        with cache.publication_lock():
-            return _dispatch_locked(args)
-    if args.command in (
+        mode = "read"
+    elif args.command in (
         "sync",
         "analyze",
         "data",
@@ -223,13 +201,14 @@ def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
         "heart-rate",
         "weight",
     ):
-        cache = HealthCache(args.cache)
-        with cache.sync_lock():
-            return _dispatch_locked(args)
-    return _dispatch_locked(args)
+        mode = "sync"
+    else:
+        return _dispatch_locked(args)
+    with cache_operation(args.cache, mode) as cache:
+        return _dispatch_locked(args, cache)
 
 
-def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
+def _dispatch_locked(args: argparse.Namespace, cache: HealthCache | None = None) -> tuple[Any, int]:
     if args.command in ("install-handler", "account-status", "auth-start", "auth-complete"):
         return _account_command(args)
     store = StateStore(args.state)
@@ -241,7 +220,7 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command == "cache-status":
         return _cache_status(args)
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
-        return _local_command(args)
+        return _local_command(args, cache)
     if args.command == "manifests":
         return _manifest_command(args)
     return _online_command(args, store)
@@ -260,13 +239,13 @@ def _account_command(args: argparse.Namespace) -> tuple[Any, int]:
 
 def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
     cache = HealthCache(args.cache)
-    statuses = cache.all_sync_status()
+    summary, statuses = cache_status(cache, statuses_first=True)
     unavailable = [item for item in statuses if item["error"] == "unavailable: HTTP 404"]
     failures = [
         item for item in statuses if item["error"] and item["error"] != "unavailable: HTTP 404"
     ]
     return {
-        "summary": cache.global_inventory(),
+        "summary": summary,
         "synced_manifests": len(statuses),
         "unavailable_manifests": len(unavailable),
         "failure_count": len(failures),
@@ -274,8 +253,7 @@ def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
     }, (0 if not failures else 6)
 
 
-def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
-    cache = HealthCache(args.cache)
+def _local_command(args: argparse.Namespace, cache: HealthCache) -> tuple[Any, int]:
     if args.command == "inventory" and not getattr(args, "query", None):
         return inventory(cache), 0
     if args.command == "analyze" and args.query.lower().replace("-", "_") in {
@@ -290,7 +268,7 @@ def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
         "workout",
     }:
         return analysis_report(args, cache, []), 0
-    manifests = HealthCache(args.cache).load()
+    manifests = cache.load()
     if args.command == "types":
         return [asdict(item) for item in catalog_types(manifests, getattr(args, "filter", ""))], 0
     if args.command == "inventory":
@@ -355,13 +333,17 @@ def _manifest_command(args: argparse.Namespace) -> tuple[Any, int]:
 
 
 def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, int]:
-    with httpx.Client(timeout=90.0, follow_redirects=False) as client:
-        state = _service(client, args, store).initialize()
+    with online_session(
+        store,
+        args.master_state,
+        _device_profile_from_args(args),
+        args.cache,
+        getattr(args, "max_download_mib", None),
+        data=args.command != "init",
+        catalog=args.command not in ("init", "documents"),
+    ) as (state, data_client, cache, manifests):
         if args.command == "init":
             return _status(store), 0
-
-        profile = _device_profile_from_args(args)
-        data_client = cloud_data_client(client, profile, getattr(args, "max_download_mib", None))
         if args.command == "documents":
             payload = data_client.list_documents(
                 manifest_id=args.manifest_id,
@@ -371,9 +353,6 @@ def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, i
                 page_token=args.page_token,
             )
             return payload, 0
-
-        manifests = _catalog(client, args)
-        cache = HealthCache(args.cache)
 
         if args.command == "analyze":
             return _online_analysis(args, cache, manifests, data_client, state)
@@ -538,13 +517,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync-status" or (args.command == "sync" and worker_socket):
             if not worker_socket:
                 raise UsageError("Sync worker socket is not configured")
-            if args.command == "sync" and (args.force or not args.all_types or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)):
+            if args.command == "sync" and (
+                args.force
+                or not args.all_types
+                or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)
+            ):
                 raise UsageError(
                     f"Worker sync requires --all-types, a {SYNC_POLICY.max_download_mib} MiB budget, and no --force"
                 )
             try:
-                data = sync_request(worker_socket, "POST" if args.command == "sync" else "GET",
-                                    "/sync" if args.command == "sync" else "/sync/status")
+                data = sync_request(
+                    worker_socket,
+                    "POST" if args.command == "sync" else "GET",
+                    "/sync" if args.command == "sync" else "/sync/status",
+                )
             except (OSError, ValueError) as exc:
                 raise StateError("Sync worker is unavailable") from exc
             exit_code = 0

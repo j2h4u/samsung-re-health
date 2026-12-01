@@ -11,6 +11,7 @@ from .catalog_application import discovery_inventory
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
+from .local_operations import refresh_status
 from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
 from .state import StateStore
@@ -150,8 +151,7 @@ class SamsungHealthMcpServer:
             ops_journal.emit("mcp", "refresh_queued", run_id=run_id, outcome="accepted")
         with SamsungHealthLocalClient(config=self.config) as client:
             return {
-                **client.cache_status(),
-                "sync_in_progress": client.cache.sync_in_progress(),
+                **refresh_status(client.cache),
                 "refresh_accepted": refresh,
                 **({"refresh_run_id": refresh_run["run_id"]} if refresh else {}),
             }

@@ -16,6 +16,7 @@ from .cloud_operations import cloud_service, sdk_sync
 from .config import HealthConfig
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
+from .local_operations import sync_status
 from .local_records import cached_records
 from .state import HealthState, StateStore
 from .universal import resolve_manifest
@@ -87,19 +88,8 @@ class SamsungHealthLocalClient:
             manifests=self._catalog_store.load() if manifest_id else None,
         )
 
-    @_publication_read
     def cache_status(self) -> dict[str, object]:
-        summary = self._cache.global_inventory()
-        sync_states = self._cache.all_sync_status()
-        return {
-            "records": summary.get("records", 0),
-            "manifests_with_records": summary.get("manifests_with_records", 0),
-            "encrypted_records": summary.get("encrypted_records", 0),
-            "records_with_files": summary.get("records_with_files", 0),
-            "records_with_download_urls": summary.get("records_with_download_urls", 0),
-            "sync_states_count": len(sync_states),
-            "sync_states": sync_states,
-        }
+        return sync_status(self._cache)
 
     @_publication_read
     def summary(self, day: date | str | None = None) -> dict[str, object]:

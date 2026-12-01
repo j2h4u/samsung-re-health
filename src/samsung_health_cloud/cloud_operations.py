@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from .account_operations import master_state_for_consumption
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
 from .auth import HealthAuth
 from .cache import HealthCache
@@ -34,6 +36,26 @@ SDK_CORE_IDS = frozenset(
         "com.samsung.health.weight",
     }
 )
+
+
+@contextmanager
+def online_session(
+    store, master_state_path, profile, cache_path, max_download_mib, *, data, catalog
+):
+    """Initialize cloud access and keep its HTTP client alive for the operation."""
+    with httpx.Client(timeout=90.0, follow_redirects=False) as http:
+        state = cloud_service(
+            http, store, master_state_for_consumption(master_state_path), profile
+        ).initialize()
+        data_client = cloud_data_client(http, profile, max_download_mib) if data else None
+        manifests = None
+        cache = None
+        if catalog:
+            cache = HealthCache(cache_path)
+            manifests = cache.load()
+            if not manifests:
+                raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
+        yield state, data_client, cache, manifests
 
 
 def sync_manifests(
