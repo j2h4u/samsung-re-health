@@ -110,6 +110,11 @@ services:
     network_mode: none
     entrypoint: ["python", "/app/deploy/metadata_source_broker.py"]
     command: ["--socket", "/run/samsung-health-metadata/source.sock", "--cache", "/mirror/health.sqlite3", "--source-dir", "/sources"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client, socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/samsung-health-metadata/source.sock'); s.sendall(b'GET /manifests HTTP/1.0\\r\\n\\r\\n'); r=http.client.HTTPResponse(s); r.begin(); assert r.status == 200"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
     volumes:
       - type: bind
         source: /srv/samsung-health/.local/share/samsung-health-cloud
@@ -136,7 +141,8 @@ services:
     entrypoint: ["python", "-m", "samsung_health_cloud.metadata_worker"]
     command: ["--source-socket", "/run/samsung-health-metadata/source.sock", "--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json", "--schedule-db", "/state/schedule.sqlite3"]
     depends_on:
-      - samsung-metadata-source
+      samsung-metadata-source:
+        condition: service_healthy
     environment: *journal-environment
     volumes:
       - *journal-volume

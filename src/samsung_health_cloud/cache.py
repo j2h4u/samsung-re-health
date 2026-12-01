@@ -4,8 +4,8 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Iterable
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -117,6 +117,13 @@ class HealthCache:
 
     def projection_snapshot(self, *, deadline: float, timeout: float):
         return projection_snapshot(self.path, deadline=deadline, timeout=timeout)
+
+    @contextmanager
+    def hold_wal_sidecars(self) -> Iterator[None]:
+        """Keep WAL sidecars available to read-only metadata consumers."""
+        with closing(self._connect()) as db:
+            db.execute("SELECT 1 FROM manifests LIMIT 1").fetchall()
+            yield
 
     def sync_lock(self):
         return SidecarLock(self.path.with_name(self.path.name + ".sync.lock"))

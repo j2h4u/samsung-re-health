@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from samsung_health_cloud.cache import HealthCache
@@ -205,3 +206,19 @@ def test_current_schema_opens_during_writer_transaction(tmp_path: Path):
             assert future.result(timeout=2) == []
         finally:
             writer.rollback()
+
+
+def test_idle_wal_anchor_keeps_readonly_projection_current_and_allows_checkpoint(tmp_path):
+    path = tmp_path / "health.sqlite3"
+    cache = HealthCache(path)
+    with cache.hold_wal_sidecars():
+        assert Path(f"{path}-wal").exists()
+        assert Path(f"{path}-shm").exists()
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("INSERT INTO manifests VALUES ('com.samsung.health.steps', 1, 1, 'x')")
+            writer.commit()
+            assert tuple(writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+            assert reader.execute("SELECT manifest_id FROM manifests").fetchall() == [
+                ("com.samsung.health.steps",)
+            ]
