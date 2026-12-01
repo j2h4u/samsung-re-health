@@ -10,7 +10,6 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict
-from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -21,12 +20,19 @@ import httpx
 from . import ops_journal
 from .account_auth import AccountBootstrap
 from .account_paths import resolve_redirect_path
-from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
-from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT, HealthAnalytics
+from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
 from .auth import HealthAuth, SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .cli_parser import DEFAULT_EXPORT_ROOT, DEFAULT_MASTER_STATE, build_parser
+from .cli_reports import (
+    _analysis_bounds,
+    _analysis_report,
+    _parse_day,
+    _report_from_cache,
+    _schema_report,
+    _validate_analysis_options,
+)
 from .credentials import resolve_master_state_path
 from .data import CloudDataClient
 from .exceptions import (
@@ -39,10 +45,9 @@ from .exporter import JsonlExporter
 from .filters import filter_records, parse_instant_ms, parse_until_ms
 from .models import DeviceProfile
 from .scsp import ScspIdentity
-from .semantics import field_semantics
 from .serialization import envelope, error_envelope, format_output
 from .service import SamsungHealthService
-from .state import StateStore
+from .state import HealthState, StateStore
 from .sync import CacheSynchronizer
 from .universal import resolve_manifest
 
@@ -210,16 +215,6 @@ def _time_bounds(args: argparse.Namespace) -> tuple[int | None, int | None]:
     return since_ms, until_ms
 
 
-def _parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
-    if value is None:
-        tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
-        return datetime.now(tz).date()
-    try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError(f"invalid date {value!r}, must be YYYY-MM-DD") from exc
-
-
 def _selected_manifests(
     manifests: list[ManifestInfo], all_types: bool = False
 ) -> list[ManifestInfo]:
@@ -245,175 +240,6 @@ def _sync_cache(
         max_age_ms=max_age_ms,
         run_id=run_id,
     )
-
-
-def _report_from_cache(
-    command: str, cache: HealthCache, day_value: str | None, timezone: str | ZoneInfo = "UTC"
-) -> dict:
-    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
-    analytics = HealthAnalytics(cache, timezone=tz)
-    day = _parse_day(day_value, timezone=tz)
-    if command == "steps":
-        return analytics.steps(day)
-    if command == "sleep":
-        return analytics.sleep(day)
-    if command == "heart-rate":
-        return analytics.heart_rate(day)
-    if command == "weight":
-        return analytics.latest_weight(until=day)
-    if command == "summary":
-        return analytics.summary(day)
-    raise ValueError(f"unknown report command: {command}")
-
-
-def _validate_analysis_options(args: argparse.Namespace, query: str) -> None:
-    if args.latest and (args.period or args.since or args.until or args.all_history):
-        raise ValueError("--latest cannot be combined with an interval selector")
-    if (args.since or args.until) and args.period:
-        raise ValueError("--period cannot be combined with --since/--until")
-    if args.all_history and (args.period or args.since or args.until):
-        raise ValueError("--all-history cannot be combined with an interval selector")
-    if query in {"sleep", "night", "sleep_analysis"}:
-        if args.period or args.since or args.until or args.all_history or args.compare:
-            raise ValueError("sleep analysis only supports --latest")
-        return
-    if query in {"activity", "distance", "steps", "step_daily_trend"} and args.latest:
-        raise ValueError("--latest is not supported for activity")
-    if query in {"exercise", "workout"} and args.latest:
-        raise ValueError("--latest is not supported for exercise")
-    if (
-        query
-        not in {
-            "activity",
-            "distance",
-            "steps",
-            "step_daily_trend",
-            "exercise",
-            "workout",
-        }
-        and args.compare
-    ):
-        raise ValueError("--compare is only supported for activity and exercise")
-
-
-def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
-    if args.all_history:
-        return 0, MAX_MS
-    tz = (
-        ZoneInfo(args.timezone)
-        if isinstance(getattr(args, "timezone", None), str)
-        else ZoneInfo("UTC")
-    )
-    if args.since or args.until:
-        since_ms = parse_instant_ms(args.since, timezone=tz) if args.since else 0
-        until_ms = parse_until_ms(args.until, timezone=tz) if args.until else MAX_MS
-        if since_ms > until_ms:
-            raise ValueError("since must not be after until")
-        return since_ms, until_ms
-    now = datetime.now(tz)
-    return period_bounds(args.period or "week", now.date(), tz=tz)
-
-
-def _analysis_report(
-    args: argparse.Namespace, cache: HealthCache, manifests: list[ManifestInfo]
-) -> dict:
-    tz = (
-        ZoneInfo(args.timezone)
-        if isinstance(getattr(args, "timezone", None), str)
-        else ZoneInfo("UTC")
-    )
-    engine = HealthAnalysisEngine(cache, timezone=tz)
-    query = args.query.lower().replace("-", "_")
-    _validate_analysis_options(args, query)
-    if query in {"sleep", "night", "sleep_analysis"}:
-        return engine.sleep_latest()
-    if query in {"activity", "distance", "steps", "step_daily_trend"}:
-        since_ms, until_ms = _analysis_bounds(args)
-        result = engine.activity_interval(
-            since_ms, until_ms, compare_previous=args.compare == "previous"
-        )
-        result["period"] = args.period or "week"
-        return result
-    since_ms, until_ms = _analysis_bounds(args)
-    if query in {"exercise", "workout"}:
-        result = engine.exercise(since_ms, until_ms)
-        if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
-            width = until_ms - since_ms + 1
-            result["comparison_previous"] = engine.exercise(since_ms - width, until_ms - width)
-        return result
-    manifest = resolve_manifest(manifests, args.query)
-    if args.latest:
-        return engine.generic_latest(manifest.manifest_id)
-    result = engine.generic(manifest.manifest_id, since_ms, until_ms)
-    result.update({"since_ms": since_ms, "until_ms": until_ms})
-    if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
-        width = until_ms - since_ms + 1
-        result["comparison_previous"] = engine.generic(
-            manifest.manifest_id, since_ms - width, until_ms - width
-        )
-    return result
-
-
-def _schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:
-    if query:
-        manifest = resolve_manifest(manifests, query)
-        result = HealthAnalysisEngine(cache).generic(manifest.manifest_id, 0, MAX_MS)
-        result["schema_revision"] = manifest.schema_revision
-        return result
-    observed = official_count = convention_count = apk_count = open_source_count = (
-        manifests_with_records
-    ) = 0
-    per_manifest = []
-    for manifest in manifests:
-        inventory = cache.manifest_inventory(manifest.manifest_id)
-        fields = inventory["fields"]
-        if not fields:
-            continue
-        manifests_with_records += 1
-        statuses = [
-            (
-                field_semantics(manifest.manifest_id, field)
-                or {"provenance": {"status": "raw_observed"}}
-            )["provenance"]["status"]
-            for field in fields
-        ]
-        official = statuses.count("official_documentation")
-        convention = statuses.count("official_schema_convention")
-        apk = statuses.count("apk_decompiled")
-        open_source = statuses.count("open_source")
-        raw = statuses.count("raw_observed")
-        observed += len(fields)
-        official_count += official
-        convention_count += convention
-        apk_count += apk
-        open_source_count += open_source
-        per_manifest.append(
-            {
-                "manifest_id": manifest.manifest_id,
-                "observed_fields": len(fields),
-                "officially_documented_fields": official,
-                "official_schema_convention_fields": convention,
-                "apk_documented_fields": apk,
-                "open_source_documented_fields": open_source,
-                "raw_fallback_fields": raw,
-                "ignored_fields": 0,
-            }
-        )
-    raw_count = observed - official_count - convention_count - apk_count - open_source_count
-    return {
-        "catalog_manifests": len(manifests),
-        "manifests_with_records": manifests_with_records,
-        "observed_manifest_fields": observed,
-        "officially_documented_manifest_fields": official_count,
-        "official_schema_convention_manifest_fields": convention_count,
-        "apk_documented_manifest_fields": apk_count,
-        "open_source_documented_manifest_fields": open_source_count,
-        "raw_fallback_manifest_fields": raw_count,
-        "ignored_fields": 0,
-        "coverage_percent": 100.0,
-        "fallback_guarantee": "Every undocumented field is retained under its raw name and receives type-aware neutral statistics.",
-        "manifests": per_manifest,
-    }
 
 
 def _export_all(
@@ -561,6 +387,24 @@ def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
 
 
 def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
+    if args.command in ("install-handler", "account-status", "auth-start", "auth-complete"):
+        return _account_command(args)
+    store = StateStore(args.state)
+    if args.command == "status":
+        return _status(store), 0
+    if args.command == "doctor":
+        doc = _doctor(args)
+        return doc, 0 if doc["ok"] else 2
+    if args.command == "cache-status":
+        return _cache_status(args)
+    if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
+        return _local_command(args)
+    if args.command == "manifests":
+        return _manifest_command(args)
+    return _online_command(args, store)
+
+
+def _account_command(args: argparse.Namespace) -> tuple[Any, int]:
     if args.command == "install-handler":
         return install_account_handler(args.master_state), 0
     if args.command == "account-status":
@@ -573,112 +417,109 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
                 return {"login_url": account.start(args.country, args.locale)}, 0
             return account.complete_from_file(resolve_redirect_path(args.master_state)), 0
 
-    store = StateStore(args.state)
-    if args.command == "status":
-        return _status(store), 0
-    if args.command == "doctor":
-        doc = _doctor(args)
-        return doc, 0 if doc["ok"] else 2
-    if args.command == "cache-status":
-        cache = HealthCache(args.cache)
-        statuses = cache.all_sync_status()
-        unavailable = [item for item in statuses if item["error"] == "unavailable: HTTP 404"]
-        failures = [
-            item for item in statuses if item["error"] and item["error"] != "unavailable: HTTP 404"
-        ]
-        return {
-            "summary": cache.global_inventory(),
-            "synced_manifests": len(statuses),
-            "unavailable_manifests": len(unavailable),
-            "failure_count": len(failures),
-            "failures": failures,
-        }, (0 if not failures else 6)
 
-    if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
-        cache = HealthCache(args.cache)
-        if args.command == "inventory" and not getattr(args, "query", None):
-            return cache.global_inventory(), 0
-        if args.command == "analyze" and args.query.lower().replace("-", "_") in {
-            "sleep",
-            "night",
-            "sleep_analysis",
-            "activity",
-            "distance",
-            "steps",
-            "step_daily_trend",
-            "exercise",
-            "workout",
-        }:
-            return _analysis_report(args, cache, []), 0
-        manifests = HealthCache(args.cache).load()
-        if args.command == "types":
-            return [
-                asdict(item)
-                for item in manifests
-                if not getattr(args, "filter", "")
-                or args.filter.lower() in item.manifest_id.lower()
-            ], 0
-        if args.command == "inventory":
-            if getattr(args, "query", None):
-                manifest = resolve_manifest(manifests, args.query)
-                return cache.manifest_inventory(manifest.manifest_id), 0
-            return cache.global_inventory(), 0
-        if args.command == "schema":
-            return _schema_report(cache, manifests, getattr(args, "query", None)), 0
-        if args.command == "analyze":
-            return _analysis_report(args, cache, manifests), 0
-        if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
-            return _report_from_cache(
-                args.command,
-                cache,
-                getattr(args, "day", None),
-                timezone=getattr(args, "timezone", "UTC"),
-            ), 0
-        if args.command == "data":
+def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
+    cache = HealthCache(args.cache)
+    statuses = cache.all_sync_status()
+    unavailable = [item for item in statuses if item["error"] == "unavailable: HTTP 404"]
+    failures = [
+        item for item in statuses if item["error"] and item["error"] != "unavailable: HTTP 404"
+    ]
+    return {
+        "summary": cache.global_inventory(),
+        "synced_manifests": len(statuses),
+        "unavailable_manifests": len(unavailable),
+        "failure_count": len(failures),
+        "failures": failures,
+    }, (0 if not failures else 6)
+
+
+def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
+    cache = HealthCache(args.cache)
+    if args.command == "inventory" and not getattr(args, "query", None):
+        return cache.global_inventory(), 0
+    if args.command == "analyze" and args.query.lower().replace("-", "_") in {
+        "sleep",
+        "night",
+        "sleep_analysis",
+        "activity",
+        "distance",
+        "steps",
+        "step_daily_trend",
+        "exercise",
+        "workout",
+    }:
+        return _analysis_report(args, cache, []), 0
+    manifests = HealthCache(args.cache).load()
+    if args.command == "types":
+        return [
+            asdict(item)
+            for item in manifests
+            if not getattr(args, "filter", "") or args.filter.lower() in item.manifest_id.lower()
+        ], 0
+    if args.command == "inventory":
+        if getattr(args, "query", None):
             manifest = resolve_manifest(manifests, args.query)
-            query_since = parse_instant_ms(args.since, timezone=args.timezone) if args.since else 0
-            query_until = (
-                parse_until_ms(args.until, timezone=args.timezone)
-                if args.until
-                else 9_223_372_036_854_775_807
-            )
-            if args.envelope:
-                rows = cache.envelopes(
-                    manifest.manifest_id,
-                    since_ms=query_since,
-                    until_ms=query_until,
-                    limit=args.limit,
-                    offset=args.offset,
-                )
-            else:
-                raw_rows = cache.records(
-                    manifest.manifest_id, since_ms=query_since, until_ms=query_until
-                )
-                rows = raw_rows[args.offset : args.offset + args.limit]
-            return {
-                "manifest_id": manifest.manifest_id,
-                "offset": args.offset,
-                "count": len(rows),
-                "next_offset": args.offset + len(rows) if len(rows) == args.limit else None,
-                "records": rows,
-            }, 0
+            return cache.manifest_inventory(manifest.manifest_id), 0
+        return cache.global_inventory(), 0
+    if args.command == "schema":
+        return _schema_report(cache, manifests, getattr(args, "query", None)), 0
+    if args.command == "analyze":
+        return _analysis_report(args, cache, manifests), 0
+    if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
+        return _report_from_cache(
+            args.command,
+            cache,
+            getattr(args, "day", None),
+            timezone=getattr(args, "timezone", "UTC"),
+        ), 0
+    if args.command == "data":
+        return _cached_data(args, cache, resolve_manifest(manifests, args.query)), 0
 
-    if args.command == "manifests":
-        manifests = HealthCache(args.cache).load()
-        if args.manifests_command == "list":
-            return [
-                asdict(item)
-                for item in manifests
-                if args.filter.lower() in item.manifest_id.lower()
-            ], 0
-        if args.manifests_command == "export":
-            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump({"manifests": [asdict(item) for item in manifests]}, stream, indent=2)
-                stream.write("\n")
-            return {"output": str(args.output), "count": len(manifests)}, 0
-        return asdict(_find_manifest(manifests, args.manifest_id)), 0
 
+def _cached_data(args: argparse.Namespace, cache: HealthCache, manifest: ManifestInfo) -> dict:
+    query_since = parse_instant_ms(args.since, timezone=args.timezone) if args.since else 0
+    query_until = (
+        parse_until_ms(args.until, timezone=args.timezone)
+        if args.until
+        else 9_223_372_036_854_775_807
+    )
+    if args.envelope:
+        rows = cache.envelopes(
+            manifest.manifest_id,
+            since_ms=query_since,
+            until_ms=query_until,
+            limit=args.limit,
+            offset=args.offset,
+        )
+    else:
+        raw_rows = cache.records(manifest.manifest_id, since_ms=query_since, until_ms=query_until)
+        rows = raw_rows[args.offset : args.offset + args.limit]
+    return {
+        "manifest_id": manifest.manifest_id,
+        "offset": args.offset,
+        "count": len(rows),
+        "next_offset": args.offset + len(rows) if len(rows) == args.limit else None,
+        "records": rows,
+    }
+
+
+def _manifest_command(args: argparse.Namespace) -> tuple[Any, int]:
+    manifests = HealthCache(args.cache).load()
+    if args.manifests_command == "list":
+        return [
+            asdict(item) for item in manifests if args.filter.lower() in item.manifest_id.lower()
+        ], 0
+    if args.manifests_command == "export":
+        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"manifests": [asdict(item) for item in manifests]}, stream, indent=2)
+            stream.write("\n")
+        return {"output": str(args.output), "count": len(manifests)}, 0
+    return asdict(_find_manifest(manifests, args.manifest_id)), 0
+
+
+def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, int]:
     with httpx.Client(timeout=90.0, follow_redirects=False) as client:
         state = _service(client, args, store).initialize()
         if args.command == "init":
@@ -709,159 +550,192 @@ def _dispatch_locked(args: argparse.Namespace) -> tuple[Any, int]:
         cache = HealthCache(args.cache)
 
         if args.command == "analyze":
-            query = args.query.lower().replace("-", "_")
-            if query in {"sleep", "night", "sleep_analysis"}:
-                ids = {
-                    "com.samsung.health.sleep",
-                    "com.samsung.health.sleep_stage",
-                    "com.samsung.health.heart_rate",
-                    "com.samsung.health.oxygen_saturation",
-                    "com.samsung.shealth.sleep_snoring",
-                }
-            elif query in {"activity", "distance", "steps", "step_daily_trend"}:
-                ids = {"com.samsung.shealth.step_daily_trend"}
-            elif query in {"exercise", "workout"}:
-                ids = {"com.samsung.health.exercise"}
-            else:
-                ids = {resolve_manifest(manifests, args.query).manifest_id}
-            selected = [item for item in manifests if item.manifest_id in ids]
-            _sync_cache(
-                cache=cache,
-                data_client=data_client,
-                cloud_authorization=state.cloud_token,
-                manifests=selected,
-                max_age_ms=15 * 60 * 1000,
-            )
-            return _analysis_report(args, cache, manifests), 0
-
+            return _online_analysis(args, cache, manifests, data_client, state)
         if args.command == "data":
-            manifest = resolve_manifest(manifests, args.query)
-            _sync_cache(
-                cache=cache,
-                data_client=data_client,
-                cloud_authorization=state.cloud_token,
-                manifests=[manifest],
-            )
-            query_since = parse_instant_ms(args.since, timezone=args.timezone) if args.since else 0
-            query_until = (
-                parse_until_ms(args.until, timezone=args.timezone)
-                if args.until
-                else 9_223_372_036_854_775_807
-            )
-            if args.envelope:
-                rows = cache.envelopes(
-                    manifest.manifest_id,
-                    since_ms=query_since,
-                    until_ms=query_until,
-                    limit=args.limit,
-                    offset=args.offset,
-                )
-            else:
-                raw_rows = cache.records(
-                    manifest.manifest_id, since_ms=query_since, until_ms=query_until
-                )
-                rows = raw_rows[args.offset : args.offset + args.limit]
-            return {
-                "manifest_id": manifest.manifest_id,
-                "offset": args.offset,
-                "count": len(rows),
-                "next_offset": args.offset + len(rows) if len(rows) == args.limit else None,
-                "records": rows,
-            }, 0
-
+            return _online_data(args, cache, manifests, data_client, state)
         if args.command == "sync":
-            selected = _selected_manifests(manifests, all_types=args.all_types)
-            result = _sync_cache(
-                cache=cache,
-                data_client=data_client,
-                cloud_authorization=state.cloud_token,
-                manifests=selected,
-                force=args.force,
-                max_age_ms=0,
-                run_id=args.sync_run_id,
-            )
-            result["downloaded_bytes"] = data_client.downloaded_bytes
-            return result, (0 if result["failed_manifests"] == 0 else 6)
-
+            return _online_sync(args, cache, manifests, data_client, state)
         if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
-            selected_ids = {
-                "steps": (STEP_DAILY,),
-                "sleep": (SLEEP,),
-                "heart-rate": (HEART_RATE,),
-                "weight": (WEIGHT,),
-                "summary": CORE_MANIFEST_IDS,
-            }[args.command]
-            selected = [
-                manifest
-                for manifest in _selected_manifests(manifests)
-                if manifest.manifest_id in selected_ids
-            ]
-            _sync_cache(
-                cache=cache,
-                data_client=data_client,
-                cloud_authorization=state.cloud_token,
-                manifests=selected,
-            )
-            return _report_from_cache(
-                args.command,
-                cache,
-                getattr(args, "day", None),
-                timezone=getattr(args, "timezone", "UTC"),
-            ), 0
-
+            return _online_report(args, cache, manifests, data_client, state)
         if args.command == "read":
-            manifest = _find_manifest(manifests, args.manifest_id)
-            since_ms, until_ms = _time_bounds(args)
-            if args.page_size < 1 or args.page_size > 1000 or (not args.all and args.limit < 1):
-                raise UsageError("limits must be between 1 and 1000")
-            records = data_client.iter_documents(
-                manifest_id=manifest.manifest_id,
-                schema_revision=manifest.schema_revision,
-                cloud_authorization=state.cloud_token,
-                page_size=args.page_size,
-                e2ee_state=args.e2ee_state,
-                start_time=since_ms,
-                end_time=until_ms,
-            )
-            filtered = filter_records(records, since_ms=since_ms, until_ms=until_ms)
-            lim = None if args.all else args.limit
-            return list(islice(filtered, lim)), 0
+            return _online_read(args, cache, manifests, data_client, state)
+        return _online_export(args, manifests, data_client, state)
 
-        exporter = JsonlExporter()
-        if args.command == "export":
-            manifest = _find_manifest(manifests, args.manifest_id)
-            since_ms, until_ms = _time_bounds(args)
-            output = args.output or (DEFAULT_EXPORT_ROOT / f"{manifest.manifest_id}.jsonl")
-            result = exporter.export_manifest(
-                data_client=data_client,
-                manifest=manifest,
-                cloud_authorization=state.cloud_token,
-                output_path=output,
-                page_size=args.page_size,
-                e2ee_state=args.e2ee_state,
-                since_ms=since_ms,
-                until_ms=until_ms,
-            )
-            return {
-                "output": str(result.output_path),
-                "records": result.record_count,
-                "pages": result.page_count,
-            }, 0
 
+def _analysis_manifests(query: str, manifests: list[ManifestInfo]) -> list[ManifestInfo]:
+    normalized = query.lower().replace("-", "_")
+    if normalized in {"sleep", "night", "sleep_analysis"}:
+        ids = {
+            "com.samsung.health.sleep",
+            "com.samsung.health.sleep_stage",
+            "com.samsung.health.heart_rate",
+            "com.samsung.health.oxygen_saturation",
+            "com.samsung.shealth.sleep_snoring",
+        }
+    elif normalized in {"activity", "distance", "steps", "step_daily_trend"}:
+        ids = {"com.samsung.shealth.step_daily_trend"}
+    elif normalized in {"exercise", "workout"}:
+        ids = {"com.samsung.health.exercise"}
+    else:
+        ids = {resolve_manifest(manifests, query).manifest_id}
+    return [item for item in manifests if item.manifest_id in ids]
+
+
+def _online_analysis(
+    args: argparse.Namespace,
+    cache: HealthCache,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    selected = _analysis_manifests(args.query, manifests)
+    _sync_cache(
+        cache=cache,
+        data_client=data_client,
+        cloud_authorization=state.cloud_token,
+        manifests=selected,
+        max_age_ms=15 * 60 * 1000,
+    )
+    return _analysis_report(args, cache, manifests), 0
+
+
+def _online_data(
+    args: argparse.Namespace,
+    cache: HealthCache,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    manifest = resolve_manifest(manifests, args.query)
+    _sync_cache(
+        cache=cache,
+        data_client=data_client,
+        cloud_authorization=state.cloud_token,
+        manifests=[manifest],
+    )
+    return _cached_data(args, cache, manifest), 0
+
+
+def _online_sync(
+    args: argparse.Namespace,
+    cache: HealthCache,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    selected = _selected_manifests(manifests, all_types=args.all_types)
+    result = _sync_cache(
+        cache=cache,
+        data_client=data_client,
+        cloud_authorization=state.cloud_token,
+        manifests=selected,
+        force=args.force,
+        max_age_ms=0,
+        run_id=args.sync_run_id,
+    )
+    result["downloaded_bytes"] = data_client.downloaded_bytes
+    return result, (0 if result["failed_manifests"] == 0 else 6)
+
+
+def _online_report(
+    args: argparse.Namespace,
+    cache: HealthCache,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    selected_ids = {
+        "steps": (STEP_DAILY,),
+        "sleep": (SLEEP,),
+        "heart-rate": (HEART_RATE,),
+        "weight": (WEIGHT,),
+        "summary": CORE_MANIFEST_IDS,
+    }[args.command]
+    selected = [
+        manifest
+        for manifest in _selected_manifests(manifests)
+        if manifest.manifest_id in selected_ids
+    ]
+    _sync_cache(
+        cache=cache,
+        data_client=data_client,
+        cloud_authorization=state.cloud_token,
+        manifests=selected,
+    )
+    return _report_from_cache(
+        args.command,
+        cache,
+        getattr(args, "day", None),
+        timezone=getattr(args, "timezone", "UTC"),
+    ), 0
+
+
+def _online_read(
+    args: argparse.Namespace,
+    cache: HealthCache,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    manifest = _find_manifest(manifests, args.manifest_id)
+    since_ms, until_ms = _time_bounds(args)
+    if args.page_size < 1 or args.page_size > 1000 or (not args.all and args.limit < 1):
+        raise UsageError("limits must be between 1 and 1000")
+    records = data_client.iter_documents(
+        manifest_id=manifest.manifest_id,
+        schema_revision=manifest.schema_revision,
+        cloud_authorization=state.cloud_token,
+        page_size=args.page_size,
+        e2ee_state=args.e2ee_state,
+        start_time=since_ms,
+        end_time=until_ms,
+    )
+    filtered = filter_records(records, since_ms=since_ms, until_ms=until_ms)
+    lim = None if args.all else args.limit
+    return list(islice(filtered, lim)), 0
+
+
+def _online_export(
+    args: argparse.Namespace,
+    manifests: list[ManifestInfo],
+    data_client: CloudDataClient,
+    state: HealthState,
+) -> tuple[Any, int]:
+    exporter = JsonlExporter()
+    if args.command == "export":
+        manifest = _find_manifest(manifests, args.manifest_id)
         since_ms, until_ms = _time_bounds(args)
-        summary = _export_all(
+        output = args.output or (DEFAULT_EXPORT_ROOT / f"{manifest.manifest_id}.jsonl")
+        result = exporter.export_manifest(
             data_client=data_client,
-            exporter=exporter,
-            manifests=manifests,
+            manifest=manifest,
             cloud_authorization=state.cloud_token,
-            output_dir=args.output_dir,
+            output_path=output,
             page_size=args.page_size,
             e2ee_state=args.e2ee_state,
-            stop_on_error=args.stop_on_error,
             since_ms=since_ms,
             until_ms=until_ms,
         )
-        return summary, _partial_result_exit(summary["error_count"])
+        return {
+            "output": str(result.output_path),
+            "records": result.record_count,
+            "pages": result.page_count,
+        }, 0
+
+    since_ms, until_ms = _time_bounds(args)
+    summary = _export_all(
+        data_client=data_client,
+        exporter=exporter,
+        manifests=manifests,
+        cloud_authorization=state.cloud_token,
+        output_dir=args.output_dir,
+        page_size=args.page_size,
+        e2ee_state=args.e2ee_state,
+        stop_on_error=args.stop_on_error,
+        since_ms=since_ms,
+        until_ms=until_ms,
+    )
+    return summary, _partial_result_exit(summary["error_count"])
 
 
 def main(argv: list[str] | None = None) -> int:

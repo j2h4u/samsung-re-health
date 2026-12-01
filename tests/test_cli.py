@@ -2,18 +2,20 @@ import os
 
 import httpx
 import pytest
+from conftest import seed_published_catalog
 
 from samsung_health_cloud import cli
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.catalog import ManifestInfo
 from samsung_health_cloud.cli import (
-    _analysis_bounds,
     _limited,
-    _schema_report,
-    _validate_analysis_options,
     build_parser,
 )
-from conftest import seed_published_catalog
+from samsung_health_cloud.cli_reports import (
+    _analysis_bounds,
+    _schema_report,
+    _validate_analysis_options,
+)
 
 
 def test_cli_exposes_complete_read_only_commands():
@@ -388,3 +390,29 @@ def test_partial_result_exit_code_contract() -> None:
     assert cli._partial_result_exit(0) == 0
     assert cli._partial_result_exit(1) == 6
     assert cli._partial_result_exit(99) == 6
+
+
+def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
+    from types import SimpleNamespace
+
+    manifest = ManifestInfo("com.samsung.health.weight", 1, 1)
+    args = build_parser().parse_args(["data", "weight", "--limit", "1"])
+    events = []
+
+    class Cache:
+        def records(self, manifest_id, *, since_ms, until_ms):
+            events.append(("read", manifest_id))
+            return [{"value": 70}, {"value": 71}]
+
+    def sync(**kwargs):
+        events.append(("sync", kwargs["manifests"][0].manifest_id))
+
+    monkeypatch.setattr(cli, "_sync_cache", sync)
+    result, status = cli._online_data(
+        args, Cache(), [manifest], object(), SimpleNamespace(cloud_token="x")
+    )
+
+    assert events == [("sync", manifest.manifest_id), ("read", manifest.manifest_id)]
+    assert status == 0
+    assert result["records"] == [{"value": 70}]
+    assert result["next_offset"] == 1
