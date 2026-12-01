@@ -476,6 +476,37 @@ def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
     }
 
 
+def _latest_sleep_episode(records: list[dict]) -> tuple[dict, int, int, object]:
+    record = max(records, key=lambda row: row.get("end_time", row.get("start_time", 0)))
+    start = int(record.get("start_time", 0))
+    end = int(record.get("end_time", start))
+    sleep_id = record.get("datauuid") or record.get("sleep_id")
+    return record, start, end, sleep_id
+
+
+def _matching_sleep_stages(stages: list[dict], sleep_id: object) -> list[dict]:
+    return [row for row in stages if not sleep_id or row.get("sleep_id") == sleep_id]
+
+
+def _sleep_vital_values(rows: list[dict], field: str) -> list[float]:
+    return [float(row[field]) for row in rows if isinstance(row.get(field), (int, float))]
+
+
+def _previous_sleep_episodes(records: list[dict], start: int) -> list[dict]:
+    return sorted(
+        (row for row in records if row.get("end_time", 0) < start),
+        key=lambda row: row.get("end_time", 0),
+        reverse=True,
+    )[:7]
+
+
+def _sleep_episode_bounds(records: list[dict]) -> tuple[int, int]:
+    return (
+        min(int(row.get("start_time", 0)) for row in records),
+        max(int(row.get("end_time", 0)) for row in records),
+    )
+
+
 def _sleep_baseline(
     previous_source_records: list[dict], prior_stages: list[dict], asleep: float
 ) -> dict:
@@ -759,48 +790,28 @@ class HealthAnalysisEngine:
                 "available": False,
                 "reason": "no sleep source record",
             }
-        source_record = max(
-            source_records,
-            key=lambda row: row.get("end_time", row.get("start_time", 0)),
+        source_record, start, end, sleep_id = _latest_sleep_episode(source_records)
+        stages = _matching_sleep_stages(
+            self.cache.records("com.samsung.health.sleep_stage", since_ms=start, until_ms=end),
+            sleep_id,
         )
-        start = int(source_record.get("start_time", 0))
-        end = int(source_record.get("end_time", start))
-        sleep_id = source_record.get("datauuid") or source_record.get("sleep_id")
-        stages = [
-            row
-            for row in self.cache.records(
-                "com.samsung.health.sleep_stage", since_ms=start, until_ms=end
-            )
-            if not sleep_id or row.get("sleep_id") == sleep_id
-        ]
         hypnogram = reconcile_sleep_stages(start, end, stages)
         asleep = hypnogram["asleep"]
 
         heart = self.cache.records("com.samsung.health.heart_rate", since_ms=start, until_ms=end)
-        heart_values = [
-            float(row["heart_rate"])
-            for row in heart
-            if isinstance(row.get("heart_rate"), (int, float))
-        ]
+        heart_values = _sleep_vital_values(heart, "heart_rate")
         oxygen_rows = self.cache.records(
             "com.samsung.health.oxygen_saturation", since_ms=start, until_ms=end
         )
-        oxygen_values = [
-            float(row["spo2"]) for row in oxygen_rows if isinstance(row.get("spo2"), (int, float))
-        ]
+        oxygen_values = _sleep_vital_values(oxygen_rows, "spo2")
         snores = self.cache.records(
             "com.samsung.shealth.sleep_snoring", since_ms=start, until_ms=end
         )
 
-        previous_source_records = sorted(
-            (row for row in source_records if row.get("end_time", 0) < start),
-            key=lambda row: row.get("end_time", 0),
-            reverse=True,
-        )[:7]
+        previous_source_records = _previous_sleep_episodes(source_records, start)
         baseline = {"source_records": 0}
         if previous_source_records:
-            baseline_start = min(int(row.get("start_time", 0)) for row in previous_source_records)
-            baseline_end = max(int(row.get("end_time", 0)) for row in previous_source_records)
+            baseline_start, baseline_end = _sleep_episode_bounds(previous_source_records)
             prior_stages = self.cache.records(
                 "com.samsung.health.sleep_stage",
                 since_ms=baseline_start,

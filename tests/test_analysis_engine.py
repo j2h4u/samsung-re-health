@@ -542,3 +542,56 @@ def test_sleep_reads_current_inputs_before_previous_stages():
         ("com.samsung.shealth.sleep_snoring", 120000, 180000),
         ("com.samsung.health.sleep_stage", 0, 60000),
     ]
+
+
+def test_sleep_converts_heart_values_before_reading_oxygen():
+    class Cache:
+        def __init__(self):
+            self.reads = []
+
+        def records(self, manifest_id, *, since_ms, until_ms):
+            self.reads.append(manifest_id)
+            if manifest_id == "com.samsung.health.sleep":
+                return [{"start_time": 120000, "end_time": 180000}]
+            if manifest_id == "com.samsung.health.heart_rate":
+                return [{"heart_rate": 10**1000}]
+            return []
+
+    import pytest
+
+    cache = Cache()
+    with pytest.raises(OverflowError):
+        HealthAnalysisEngine(cache).sleep_latest()
+    assert cache.reads == [
+        "com.samsung.health.sleep",
+        "com.samsung.health.sleep_stage",
+        "com.samsung.health.heart_rate",
+    ]
+
+
+def test_sleep_converts_previous_episode_bounds_after_reading_current_sources():
+    class Cache:
+        def __init__(self):
+            self.reads = []
+
+        def records(self, manifest_id, *, since_ms, until_ms):
+            self.reads.append(manifest_id)
+            if manifest_id == "com.samsung.health.sleep":
+                return [
+                    {"start_time": "invalid", "end_time": 60000},
+                    {"start_time": 120000, "end_time": 180000},
+                ]
+            return []
+
+    import pytest
+
+    cache = Cache()
+    with pytest.raises(ValueError):
+        HealthAnalysisEngine(cache).sleep_latest()
+    assert cache.reads == [
+        "com.samsung.health.sleep",
+        "com.samsung.health.sleep_stage",
+        "com.samsung.health.heart_rate",
+        "com.samsung.health.oxygen_saturation",
+        "com.samsung.shealth.sleep_snoring",
+    ]
