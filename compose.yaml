@@ -61,12 +61,20 @@ services:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
     volumes:
       - *journal-volume
-      - /srv/samsung-health:/data
+      - /srv/samsung-health/.local:/data/.local
+      - /srv/samsung-health/.config/samsung-account:/data/.config/samsung-account:ro
       - type: bind
         source: /srv/samsung-health/.sync-trigger
         target: /run/samsung-health-sync
         bind:
           create_host_path: false
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "from samsung_health_cloud.sync_control import request; request('/run/samsung-health-sync/request.sock', 'GET', '/sync/status')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
 
   samsung-catalog:
     profiles: [catalog]
