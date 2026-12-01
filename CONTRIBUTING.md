@@ -23,14 +23,20 @@ pip install -e ".[dev,mcp]"
 
 ### Running Tests and Linters
 
-```bash
-# Run test suite
-pytest
+Use `just test` for local tests. It uses the development tools from the
+lockfile via `uv` and applies Ruff's safe fixes and formatting before
+checking the repository.
 
-# Check code formatting and linting
-ruff check .
-ruff format --check .
-tach check --exact
+```bash
+# Check the repository and run tests
+just test
+
+# Run a focused test or use optimized Python
+just test tests/test_sync.py
+just test-optimized
+
+# Apply fixes and check the repository without running tests
+just check
 
 # Build distribution packages and verify
 python -m build
