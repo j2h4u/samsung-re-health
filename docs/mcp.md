@@ -73,6 +73,8 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   Search `Fitness Index` in `inventory` for the overall score and five components. The Samsung schema defines both versions on a 0–100 scale. Fields ending in `_daily_score` use the preceding seven days, and fields ending in `_agg` hold Samsung's aggregated scores. The record's `create_time` anchors both versions in `analyze` and in the `com_samsung_shealth_physical_fitness_score_scalars` SQL table.
 
+  Search `Fitness Index weekly mission` for the cardio, strength, endurance and flexibility target and achieved durations in minutes. The `com_samsung_shealth_physical_fitness_score_mission_workout_scalars` table keeps Samsung's `week` label, the source `day_time` as `time_ms`, and the local calendar day. Missing durations are null.
+
   Search `Heart Health Score` for the overall score and its exercise, sleep, body mass index, and mean arterial pressure components. Scores are on Samsung's 0–100 scale and use the calendar date in `day_time`. Days without a score keep a null value in `com_samsung_shealth_heart_health_score_scalars`. The source `insight` blob contains Samsung message identifiers.
 
   The `com_samsung_health_sleep_intervals` and `com_samsung_health_sleep_stage_intervals` tables expose start, end and elapsed duration, with a matching opaque `sleep_id`. A range selects overlapping intervals; `duration_ms` remains the full source interval. `ecg_samples`, `running_dynamics_points` (Myotest), and `exercise_laps` use `session_start_ms` and source point order. ECG sample offsets are derived from sample frequency; Myotest `duration` is relative and does not establish an absolute point timestamp, and a lap's source position is not an asserted chronological lap number.
@@ -90,6 +92,8 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
   Use `activity_level` with the `com.samsung.shealth.activity_level` manifest for the calendar distribution of Samsung's activity intensity categories. The corresponding SQL columns are `activity_level`, `activity_level_category` and `activity_level_status` in `com_samsung_shealth_activity_level_scalars`.
 
   `best_records` uses the achievement date, while `sleep_coaching_sessions` uses UTC calendar date labels. `exercise_photos` exposes only timestamps, an opaque exercise link and image presence. `stress_calibration_bins` uses the saved date; the bin meanings are undocumented. Exercise location data includes altitude and accuracy with unspecified units. `mood_entries` exposes mood and AI-generated codes whose meanings are unknown.
+
+  Search `Sleep Coaching mission` to find `sleep_coaching_missions`. Join its opaque `session_id` to `sleep_coaching_sessions.record_id`. The mission's calendar day is the session's UTC start date plus its zero-based `day_index`. Completion, time-of-day codes and the JSON list of answer codes are separate fields. An unanswered item has a null `answer_codes`.
 
   `cycle_predictions` filters on Samsung's predicted menstruation start day, a UTC calendar label; it can be empty if Samsung has not sent records. `com_samsung_shealth_exercise_route_scalars` uses `saved_at_ms` from the route's creation time, not the workout time, and includes numeric distance, duration, altitude gain and loss, and mean grade. Route coordinates are not exposed.
 - `sync`: Standalone direct cloud synchronization, enabled only with `--allow-sync`. This option is for standalone servers; deployed mode uses the sync trigger socket through `sync_status` instead.

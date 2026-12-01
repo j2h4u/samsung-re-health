@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -19,10 +20,13 @@ from .metric_discovery import field_selection_policy, load_registry
 from .metric_forms import (
     DESCRIBED_FORMS,
     EXERCISE,
+    FITNESS_MISSION,
     FORMS,
     HEART_HEALTH_SCORE,
     RECOVERY_HEART_RATE,
     SCALAR_TIME_FIELDS,
+    SLEEP_COACHING_MISSION,
+    SLEEP_COACHING_SESSION,
     _instant,
     _number,
     measurement_payload,
@@ -40,6 +44,24 @@ _SLEEP = "com.samsung.health.sleep"
 _SLEEP_STAGE = "com.samsung.health.sleep_stage"
 _MOVEMENT = "com.samsung.health.movement"
 _ALERTED_STRESS = "com.samsung.shealth.alerted_stress"
+_DOCUMENT_TIME_FILTERS = {
+    "best_records": "json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?",
+    "cycle_predictions": "json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?",
+    "sleep_coaching_sessions": (
+        "json_extract(envelope_json, '$.data.end_date') >= ?"
+        " AND json_extract(envelope_json, '$.data.start_date') <= ?"
+    ),
+    "sleep_coaching_missions": f"""
+        EXISTS (
+            SELECT 1 FROM documents AS session
+            WHERE session.manifest_id = '{SLEEP_COACHING_SESSION}'
+              AND session.document_id = json_extract(documents.envelope_json, '$.data.session_id')
+              AND json_valid(session.envelope_json)
+              AND json_extract(session.envelope_json, '$.data.end_date') >= ?
+              AND json_extract(session.envelope_json, '$.data.start_date') <= ?
+        )
+    """,
+}
 _SQL_ONLY_FIELDS = {
     ("com.samsung.health.antioxidant", "level"),
     *(
@@ -180,7 +202,7 @@ _DOCUMENT_TABLES = {
             ),
         ),
     ),
-    "com.samsung.shealth.program.sleep_coaching.session": (
+    SLEEP_COACHING_SESSION: (
         "sleep_coaching_sessions",
         "utc_date",
         (
@@ -189,6 +211,39 @@ _DOCUMENT_TABLES = {
             SqlColumn("end_day", "TEXT", "end_date", meaning="UTC calendar date"),
             SqlColumn("session_type", "INTEGER", "type"),
             SqlColumn("mission_count", "INTEGER", "mission_count"),
+            SqlColumn("goal_code", "INTEGER", "goal"),
+            SqlColumn("motivation_code", "INTEGER", "motivation"),
+            SqlColumn("latest_level", "INTEGER", "latest_level"),
+            SqlColumn(
+                "final_report_status",
+                "INTEGER",
+                "is_report_read",
+                enum={0: "not published", 1: "unread", 2: "read"},
+            ),
+        ),
+    ),
+    SLEEP_COACHING_MISSION: (
+        "sleep_coaching_missions",
+        "utc_date",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("session_id", "TEXT", meaning="Join to sleep_coaching_sessions.record_id"),
+            SqlColumn("day", "TEXT", meaning="UTC session start date plus day_index"),
+            SqlColumn("day_index", "INTEGER", "day_index", meaning="Zero-based session day"),
+            SqlColumn("mission_code", "TEXT", "mission_id"),
+            SqlColumn("is_done", "INTEGER", "is_done", enum={0: "no", 1: "yes"}),
+            SqlColumn("priority", "INTEGER", "priority"),
+            SqlColumn("is_key_habit", "INTEGER", "is_key_habit", enum={0: "no", 1: "yes"}),
+            SqlColumn("selected_option", "INTEGER", "selected_option"),
+            SqlColumn(
+                "time_tag",
+                "INTEGER",
+                "time_tag",
+                enum={0: "after waking", 1: "morning", 2: "daytime", 3: "evening", 4: "before bed"},
+            ),
+            SqlColumn(
+                "answer_codes", "TEXT", "answer", meaning="JSON array of Samsung answer codes"
+            ),
         ),
     ),
     "com.samsung.shealth.exercise.photo": (
@@ -301,6 +356,11 @@ def sql_datasets(
                 scalar_schema.setdefault(field, {})
         for field, item in scalar_schema.items():
             kind = str(item.get("type", "")).lower()
+            if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
+                fields.append(
+                    SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung")
+                )
+                continue
             if mid == _SLEEP_STAGE and field == "stage":
                 continue
             scale = CATEGORY_SCALES.get((mid, field))
@@ -425,6 +485,12 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
             value = None
         if col.category_part:
             values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
+        elif key == (FITNESS_MISSION, "week"):
+            values.append(
+                value
+                if isinstance(value, str) and re.fullmatch(r"W[0-9]{2}-[0-9]{4}", value)
+                else None
+            )
         elif _number(value) and (
             key in CATEGORY_SCALES or "enum" not in SEMANTICS.get(key, {}) or type(value) is int
         ):
@@ -554,6 +620,22 @@ def _utc_day(value):
         return None
 
 
+def _coaching_answer_codes(value):
+    if not isinstance(value, str) or len(value) > 1024:
+        return None
+    try:
+        codes = json.loads(value)
+    except ValueError:
+        return None
+    if (
+        isinstance(codes, list)
+        and len(codes) <= 5
+        and all(isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) for code in codes)
+    ):
+        return json.dumps(codes)
+    return None
+
+
 def _document_row(db, dataset, record, record_id, start, end, timezone):
     def integer(key):
         value = record.get(key)
@@ -564,7 +646,48 @@ def _document_row(db, dataset, record, record_id, start, end, timezone):
         first_day, last_day = _utc_day(first), _utc_day(last)
         if first_day is None or last_day is None or last < first:
             return None
-        return (record_id, first_day, last_day, integer("type"), integer("mission_count"))
+        return (
+            record_id,
+            first_day,
+            last_day,
+            integer("type"),
+            integer("mission_count"),
+            integer("goal"),
+            integer("motivation"),
+            integer("latest_level"),
+            integer("is_report_read"),
+        )
+    if dataset.name == "sleep_coaching_missions":
+        parent, day_index = record.get("session_id"), integer("day_index")
+        if not isinstance(parent, str) or not parent or day_index is None or day_index < 0:
+            return None
+        bounds = db.execute(
+            "SELECT json_extract(envelope_json, '$.data.start_date'), "
+            "json_extract(envelope_json, '$.data.end_date') FROM documents "
+            "WHERE manifest_id = ? AND document_id = ? AND json_valid(envelope_json)",
+            (SLEEP_COACHING_SESSION, parent),
+        ).fetchone()
+        if not bounds or not all(_instant(value) for value in bounds):
+            return None
+        first, last = bounds
+        day_ms = first + day_index * 86_400_000
+        day = _utc_day(day_ms)
+        if day is None or not start <= day_ms <= min(end, last):
+            return None
+        code = record.get("mission_id")
+        return (
+            record_id,
+            _opaque(SLEEP_COACHING_SESSION, parent),
+            day,
+            day_index,
+            code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else None,
+            integer("is_done"),
+            integer("priority"),
+            integer("is_key_habit"),
+            integer("selected_option"),
+            integer("time_tag"),
+            _coaching_answer_codes(record.get("answer")),
+        )
     if dataset.name == "cycle_predictions":
         first = record.get("menstruation_start_date")
         dates = tuple(_utc_day(record.get(field)) for field in _CYCLE_DATES)
@@ -695,14 +818,7 @@ def dataset_rows(
                     for row in points if dataset.name == "running_dynamics_points" else ratings:
                         yield (record_id, start_time, day, record_id, *row)
                 return
-            if dataset.name in ("best_records", "sleep_coaching_sessions", "cycle_predictions"):
-                condition = (
-                    "json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?"
-                    if dataset.name == "best_records"
-                    else "json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?"
-                    if dataset.name == "cycle_predictions"
-                    else "json_extract(envelope_json, '$.data.end_date') >= ? AND json_extract(envelope_json, '$.data.start_date') <= ?"
-                )
+            if condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
                 cursor = db.execute(
                     "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
                     + condition,

@@ -11,7 +11,13 @@ from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.config import HealthConfig
 from samsung_health_cloud.exceptions import SamsungHealthCloudError
 from samsung_health_cloud.health_sql import query
-from samsung_health_cloud.metric_forms import EXERCISE, STRESS
+from samsung_health_cloud.metric_forms import (
+    EXERCISE,
+    FITNESS_MISSION,
+    SLEEP_COACHING_MISSION,
+    SLEEP_COACHING_SESSION,
+    STRESS,
+)
 from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
 from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
@@ -627,7 +633,7 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
         coaching_row = list(rows["sleep_coaching_sessions"])[0]
     assert best_row[1:6] == (day + 100, "2024-01-01", 2, 3, 42)
     assert photo_row[1] == best_row[-1] and photo_row[2:] == (day + 200, "2024-01-01", 1)
-    assert coaching_row[1:] == ("2024-01-01", "2024-01-02", 1, 4)
+    assert coaching_row[1:] == ("2024-01-01", "2024-01-02", 1, 4, None, None, None, None)
     assert mood_row[3:] == (2, 1)
     assert all(
         secret not in str((best_row, photo_row, mood_row))
@@ -639,6 +645,122 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
             "secret-note",
         )
     )
+
+
+def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    with cache._connect() as db:
+        db.executemany(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')",
+            [(SLEEP_COACHING_SESSION,), (SLEEP_COACHING_MISSION,)],
+        )
+    first = 1704067200000
+    cache.upsert_documents(
+        SLEEP_COACHING_SESSION,
+        [
+            {
+                "data": {
+                    "datauuid": "private-session",
+                    "start_date": first,
+                    "end_date": first + 86400000,
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        SLEEP_COACHING_MISSION,
+        [
+            {
+                "data": {
+                    "datauuid": str(index),
+                    "session_id": "private-session",
+                    "day_index": day,
+                    "create_time": first + 86400000 * 10,
+                    "mission_id": "SP_SVY_01",
+                    "is_done": 1,
+                    "answer": answer,
+                }
+            }
+            for index, (day, answer) in enumerate(
+                [(0, "null"), (1, '["SP_SVY1_ANS_02"]'), (1, '["private/answer"]')]
+            )
+        ],
+    )
+    manifest_tables = sql_datasets(cache, path)
+    sessions, missions = (
+        manifest_tables[n] for n in ("sleep_coaching_sessions", "sleep_coaching_missions")
+    )
+    tz = ZoneInfo("Asia/Almaty")
+    since = int(datetime(2024, 1, 2, tzinfo=tz).timestamp() * 1000)
+    with dataset_rows(
+        cache,
+        (sessions, missions),
+        since_ms=since,
+        until_ms=since + 86400000 - 1,
+        timezone=tz,
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        (session,) = rows[sessions.name]
+        results = list(rows[missions.name])
+    assert len(results) == 2
+    assert all(row[1:6] == (session[0], "2024-01-02", 1, "SP_SVY_01", 1) for row in results)
+    assert {row[-1] for row in results} == {None, '["SP_SVY1_ANS_02"]'}
+    assert "private-session" not in str(results)
+
+
+def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    field = "strength_time_target"
+    registry = path.parent / "metric-registry/registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    FITNESS_MISSION: {
+                        "fields": [
+                            {"path": ["week"], "type": "text"},
+                            {"path": [field], "type": "int"},
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (FITNESS_MISSION,))
+    tz = ZoneInfo("Asia/Almaty")
+    since = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
+    cache.upsert_documents(
+        FITNESS_MISSION,
+        [
+            {
+                "data": {
+                    "day_time": since,
+                    "create_time": since + 86400000,
+                    "week": "W01-2024",
+                    field: 45,
+                }
+            },
+            {"data": {"day_time": since + 1, "create_time": since + 86400000, "week": "W01-2024"}},
+        ],
+    )
+    (table,) = sql_datasets(cache, path, manifest_id=FITNESS_MISSION).values()
+    assert {col.name: col.unit for col in table.columns}[field] == "min"
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=since,
+        until_ms=since + 86400000 - 1,
+        timezone=tz,
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        assert sorted(row[1:] for row in rows[table.name]) == [
+            (since, "2024-01-01", 45, "W01-2024"),
+            (since + 1, "2024-01-01", None, "W01-2024"),
+        ]
 
 
 def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):

@@ -10,8 +10,11 @@ from .metric_forms import (
     DESCRIBED_FORMS,
     EXERCISE,
     FITNESS_INDEX,
+    FITNESS_MISSION,
     FORMS,
     HEART_HEALTH_SCORE,
+    SLEEP_COACHING_MISSION,
+    SLEEP_COACHING_SESSION,
     metric_form,
 )
 from .samsung_field_dictionary import (
@@ -44,6 +47,8 @@ GROUPS = {
         "com.samsung.health.sleep",
         "com.samsung.health.sleep_stage",
         "com.samsung.shealth.sleep_goal",
+        SLEEP_COACHING_SESSION,
+        SLEEP_COACHING_MISSION,
     ],
     "Healthcare": [
         "com.samsung.health.weight",
@@ -55,7 +60,12 @@ GROUPS = {
         "com.samsung.health.oxygen_saturation",
         "com.samsung.health.skin_temperature",
     ],
-    "Score": ["com.samsung.shealth.vitality_score", FITNESS_INDEX, HEART_HEALTH_SCORE],
+    "Score": [
+        "com.samsung.shealth.vitality_score",
+        FITNESS_INDEX,
+        FITNESS_MISSION,
+        HEART_HEALTH_SCORE,
+    ],
     "User profile": ["com.samsung.health.user_profile"],
 }
 GROUP_SOURCE = "https://developer.samsung.com/health/data/migration-guide/overview.html"
@@ -297,6 +307,24 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                 texts.append(f"Energy Score component: {component}")
             if name == FITNESS_INDEX and (name, path) in SEMANTICS:
                 texts.append("Fitness Index")
+            if name == FITNESS_MISSION and ((name, path) in SEMANTICS or path == "week"):
+                texts.append("Fitness Index weekly mission")
+            if name == SLEEP_COACHING_SESSION and path in (
+                "type",
+                "start_date",
+                "end_date",
+                "mission_count",
+                "goal",
+                "latest_level",
+            ):
+                texts.append("Sleep Coaching session")
+            if name == SLEEP_COACHING_MISSION and path in (
+                "mission_id",
+                "is_done",
+                "answer",
+                "day_index",
+            ):
+                texts.append("Sleep Coaching mission")
             if name == HEART_HEALTH_SCORE and (name, path) in SEMANTICS:
                 texts.append("Heart Health Score")
             if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
