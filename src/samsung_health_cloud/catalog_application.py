@@ -55,36 +55,36 @@ def discovery_inventory(
     limit=50,
     offset=0,
 ):
-    if any(value is not None for value in (group, query, field)):
-        return discover(
-            cache,
-            cache_path,
-            allow_records,
-            group=group,
-            query=query,
-            manifest_id=manifest_id,
-            field=field,
-            limit=limit,
-            offset=offset,
-        )
     with cache.publication_lock():
+        if any(value is not None for value in (group, query, field)):
+            return discover(
+                cache,
+                cache_path,
+                allow_records,
+                group=group,
+                query=query,
+                manifest_id=manifest_id,
+                field=field,
+                limit=limit,
+                offset=offset,
+            )
         result = inventory(cache, manifest_id)
-    if manifest_id:
-        result["measurement_forms"] = measurement_forms(
-            result["manifest_id"], allow_records, load_registry(cache_path)[0]
-        )
-        if allow_records:
-            from .sql_datasets import sql_datasets
+        if manifest_id:
+            result["measurement_forms"] = measurement_forms(
+                result["manifest_id"], allow_records, load_registry(cache_path)[0]
+            )
+            if allow_records:
+                from .sql_datasets import sql_datasets
 
-            result["sql_tables"] = [
-                dataset.describe()
-                for dataset in sql_datasets(
-                    cache, cache_path, manifest_id=result["manifest_id"]
-                ).values()
-            ]
-    else:
-        result["discovery"] = discover(cache, cache_path, allow_records)
-    return result
+                result["sql_tables"] = [
+                    dataset.describe()
+                    for dataset in sql_datasets(
+                        cache, cache_path, manifest_id=result["manifest_id"]
+                    ).values()
+                ]
+        else:
+            result["discovery"] = discover(cache, cache_path, allow_records)
+        return result
 
 
 def discover(

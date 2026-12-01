@@ -77,10 +77,7 @@ class SamsungHealthMcpServer:
             len(manifest_id) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
         ):
             raise UsageError("invalid manifest ID parameter")
-        with (
-            SamsungHealthLocalClient(config=self.config) as client,
-            client.cache.publication_lock(),
-        ):
+        with SamsungHealthLocalClient(config=self.config) as client:
             return discovery_inventory(
                 client.cache,
                 self.config.cache_path,
