@@ -74,20 +74,9 @@ def _bucket_starts(since_ms, until_ms, group_by, tz):
     return first_day, last, starts
 
 
-def grouped_analysis(
-    measurements,
-    *,
-    since_ms,
-    until_ms,
-    group_by,
-    timezone,
-    include_total=False,
-    category_scales=None,
-    include_numeric=True,
+def _collect_buckets(
+    measurements, starts, first_day, last, since_ms, until_ms, group_by, tz, category_scales
 ):
-    """Aggregate finite measurements into local calendar buckets."""
-    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
-    first_day, last, starts = _bucket_starts(since_ms, until_ms, group_by, tz)
     indices = {start: index for index, start in enumerate(starts[:-1])}
     totals = [[0, Decimal(0), None, None, 0] for _ in starts[:-1]]
     distributions = [{scope: Counter() for scope in (category_scales or {})} for _ in starts[:-1]]
@@ -121,6 +110,26 @@ def grouped_analysis(
         bucket[1] += number
         bucket[2] = number if bucket[2] is None else min(bucket[2], number)
         bucket[3] = number if bucket[3] is None else max(bucket[3], number)
+    return totals, distributions
+
+
+def grouped_analysis(
+    measurements,
+    *,
+    since_ms,
+    until_ms,
+    group_by,
+    timezone,
+    include_total=False,
+    category_scales=None,
+    include_numeric=True,
+):
+    """Aggregate finite measurements into local calendar buckets."""
+    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
+    first_day, last, starts = _bucket_starts(since_ms, until_ms, group_by, tz)
+    totals, distributions = _collect_buckets(
+        measurements, starts, first_day, last, since_ms, until_ms, group_by, tz, category_scales
+    )
     return [
         {
             "start": datetime.combine(start, time.min, tz).isoformat(),
