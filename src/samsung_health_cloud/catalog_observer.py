@@ -31,9 +31,8 @@ _STATUSES = (
 )
 
 
-def _catalog() -> dict[str, tuple[int, int]]:
+def _catalog(data: str) -> dict[str, tuple[int, int]]:
     try:
-        data = sys.stdin.read(1024 * 1024 + 1)
         if len(data) > 1024 * 1024:
             raise ValueError
         rows = json.loads(data)
@@ -98,10 +97,7 @@ def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tu
     return counts, actionable
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--authorization-file", type=Path, required=True)
-    args = parser.parse_args(argv)
+def observe(data: str, authorization_file: Path) -> int:
     run_id = ops_journal.new_run_id()
     started = time.monotonic()
     ops_journal.emit("catalog", "started", run_id=run_id)
@@ -110,9 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     outcome = "error"
     fields = {}
     try:
-        catalog = _catalog()
+        catalog = _catalog(data)
         phase = "authorization"
-        authorization = read_manifest_authorization(args.authorization_file)
+        authorization = read_manifest_authorization(authorization_file)
         phase = "resolver"
         with httpx.Client(trust_env=False) as client:
             resolution = ManifestResolver(
@@ -144,6 +140,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(json.dumps(report, sort_keys=True))
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--authorization-file", type=Path, required=True)
+    args = parser.parse_args(argv)
+    return observe(sys.stdin.read(1024 * 1024 + 1), args.authorization_file)
 
 
 if __name__ == "__main__":

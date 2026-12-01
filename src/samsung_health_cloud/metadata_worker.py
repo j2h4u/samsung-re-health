@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import io
-import sys
 import time
 from datetime import UTC, datetime
 from datetime import time as clock_time
@@ -33,13 +31,11 @@ def _execute(job: str, socket: Path, authorization: Path, output: Path) -> str:
                 body.extend(chunk)
                 if len(body) > 1024 * 1024:
                     raise ValueError("metadata input too large")
-        sys.stdin = io.StringIO(body.decode("utf-8"))
+        data = body.decode("utf-8")
         if job == "registry":
-            result = metric_registry.main(
-                ["--authorization-file", str(authorization), "--output", str(output)]
-            )
+            result = metric_registry.update(data, authorization, output)
         else:
-            result = catalog_observer.main(["--authorization-file", str(authorization)])
+            result = catalog_observer.observe(data, authorization)
         return "success" if result == 0 else "error"
     except (httpx.HTTPError, OSError, UnicodeError, ValueError):
         return "error"
@@ -53,6 +49,7 @@ class MetadataWorker:
             "catalog": (CalendarSchedule("Asia/Almaty", (clock_time(3, 10),)), 90),
         }
         self.stores = {name: ScheduleStore(database, name) for name in self.jobs}
+        self.handled = {name: store.status().handled_slot for name, store in self.stores.items()}
         self.running = {}
         for store in self.stores.values():
             store.recover()
@@ -60,7 +57,10 @@ class MetadataWorker:
     def tick(self, now: datetime) -> None:
         for name, (schedule, deadline) in self.jobs.items():
             store = self.stores[name]
-            store.admit(now, schedule.latest_slot(now))
+            slot = schedule.latest_slot(now)
+            if self.handled[name] is None or slot > self.handled[name]:
+                store.admit(now, slot)
+                self.handled[name] = slot
             if name in self.running:
                 run, process = self.running[name]
                 outcome = process.poll()

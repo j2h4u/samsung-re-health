@@ -196,11 +196,7 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--authorization-file", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
-    args = parser.parse_args(argv)
+def update(data: str, authorization_file: Path, output_path: Path) -> int:
     run_id = ops_journal.new_run_id()
     started = time.monotonic()
     ops_journal.emit("registry", "started", run_id=run_id)
@@ -208,32 +204,31 @@ def main(argv: list[str] | None = None) -> int:
     fields = {}
     tmp = None
     try:
-        data = sys.stdin.read(1024 * 1024 + 1)
         if len(data) > 1024 * 1024:
             raise ValueError("input too large")
         names = _names(json.loads(data))
-        previous = json.loads(args.output.read_text()) if args.output.exists() else {}
+        previous = json.loads(output_path.read_text()) if output_path.exists() else {}
         if previous and (
             not isinstance(previous, dict)
             or previous.get("version") != 1
             or not isinstance(previous.get("schemas"), dict)
         ):
             raise ValueError("invalid registry")
-        authorization = read_manifest_authorization(args.authorization_file)
+        authorization = read_manifest_authorization(authorization_file)
         with httpx.Client(trust_env=False) as client:
             resolver = ManifestResolver(
                 client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS
             )
             result = refresh(resolver, names, previous)
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=args.output.parent, delete=False
+            mode="w", encoding="utf-8", dir=output_path.parent, delete=False
         ) as output:
             tmp = output.name
             json.dump(result, output, indent=2, sort_keys=True)
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(tmp, args.output)
+        os.replace(tmp, output_path)
         tmp = None
         summary = result["summary"]
         totals = {key: count for key, count in summary.items() if key != "schemas"}
@@ -264,6 +259,14 @@ def main(argv: list[str] | None = None) -> int:
             duration_ms=int((time.monotonic() - started) * 1000),
             **fields,
         )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--authorization-file", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args(argv)
+    return update(sys.stdin.read(1024 * 1024 + 1), args.authorization_file, args.output)
 
 
 if __name__ == "__main__":

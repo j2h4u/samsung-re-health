@@ -90,14 +90,12 @@ def test_socket_input_uses_existing_operations(tmp_path, monkeypatch):
     thread.start()
     observed = []
 
-    def operation(args):
-        import sys
-
-        observed.append(json.load(sys.stdin))
+    def operation(data, *args):
+        observed.append(json.loads(data))
         return 0
 
-    monkeypatch.setattr(metadata_worker.metric_registry, "main", operation)
-    monkeypatch.setattr(metadata_worker.catalog_observer, "main", operation)
+    monkeypatch.setattr(metadata_worker.metric_registry, "update", operation)
+    monkeypatch.setattr(metadata_worker.catalog_observer, "observe", operation)
     try:
         for job in ("registry", "catalog"):
             assert (
@@ -114,6 +112,65 @@ def test_socket_input_uses_existing_operations(tmp_path, monkeypatch):
                 }
             ],
         ]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_real_operations_receive_socket_payload_without_changing_stdin(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            rows = (
+                ["com.samsung.health.steps"]
+                if self.path == "/names"
+                else [
+                    {
+                        "manifest_id": "com.samsung.health.steps",
+                        "schema_revision": 1,
+                        "manifest_version": 1,
+                    }
+                ]
+            )
+            data = json.dumps(rows).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(data)
+
+    path = tmp_path / "source.sock"
+    server = socketserver.UnixStreamServer(str(path), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    seen = []
+
+    class Resolver:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def resolve(self, names):
+            seen.append(names)
+            return SimpleNamespace(
+                entries=[SimpleNamespace(name=names[0], status="missing", manifest=None)]
+            )
+
+    for module in (metadata_worker.metric_registry, metadata_worker.catalog_observer):
+        monkeypatch.setattr(module, "read_manifest_authorization", lambda path: "synthetic")
+        monkeypatch.setattr(module, "ManifestResolver", Resolver)
+        monkeypatch.setattr(module.ops_journal, "emit", lambda *args, **kwargs: None)
+    original_stdin = sys.stdin
+    output = tmp_path / "registry.json"
+    try:
+        for job in ("registry", "catalog"):
+            assert metadata_worker._execute(job, path, tmp_path / "auth", output) == "success"
+            assert sys.stdin is original_stdin
+        assert seen == [["com.samsung.health.steps"], ["com.samsung.health.steps"]]
+        assert json.loads(output.read_text())["names"] == ["com.samsung.health.steps"]
     finally:
         server.shutdown()
         thread.join()
