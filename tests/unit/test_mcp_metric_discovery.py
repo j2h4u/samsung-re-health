@@ -6,7 +6,7 @@ from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-from samsung_health_cloud.metric_discovery import field_selection_policy
+from samsung_health_cloud.metric_definitions import field_selection_policy
 
 WEIGHT = "com.samsung.health.weight"
 SCORE = "com.samsung.shealth.vitality_score"

@@ -172,7 +172,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
 
 
 def test_food_variable_unit_columns_cannot_be_selected_with_misleading_schema():
-    from samsung_health_cloud.metric_discovery import field_selection_policy, metric_unit
+    from samsung_health_cloud.metric_definitions import field_selection_policy, metric_unit
 
     for manifest, field in (
         ("com.samsung.health.food_info", "metric_serving_amount"),

@@ -1,6 +1,7 @@
 import pytest
 
-from samsung_health_cloud.metric_discovery import field_detail, field_selection_policy
+from samsung_health_cloud.metric_definitions import field_selection_policy
+from samsung_health_cloud.metric_discovery import field_detail
 from samsung_health_cloud.semantics import field_semantics
 
 
