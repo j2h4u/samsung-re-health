@@ -195,3 +195,23 @@ def test_load_master_credentials_rejects_bool_numbers(tmp_path: Path):
 
     with pytest.raises(SamsungHealthCloudError, match="version"):
         load_master_credentials(target)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
+def test_credentials_read_with_existing_lock_on_read_only_filesystem(tmp_path, monkeypatch):
+    import errno
+
+    target = tmp_path / "master.json"
+    target.write_text((FIXTURES_DIR / "master-state-v1.synthetic.json").read_text(encoding="utf-8"))
+    target.chmod(0o600)
+    lock_path = tmp_path / "master.json.lock"
+    lock_path.touch(mode=0o600)
+    real_open = os.open
+
+    def read_only_open(path, flags, *args):
+        if Path(path).parent == tmp_path and flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
+            raise OSError(errno.EROFS, "read-only filesystem")
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", read_only_open)
+    assert load_master_credentials(target).token == "synthetic-test-master-token-not-real"

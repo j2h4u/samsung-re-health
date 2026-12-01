@@ -155,3 +155,40 @@ def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
         assert lock._locked is True
     assert lock._locked is False
     os.close(fd)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
+def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, monkeypatch):
+    import errno
+    import fcntl
+
+    lock_path = tmp_path / "target.lock"
+    lock_path.touch(mode=0o600)
+    real_open = os.open
+    attempts = []
+
+    def read_only_open(path, flags, *args):
+        if path == lock_path:
+            attempts.append(flags)
+            if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
+                raise OSError(errno.EROFS, "read-only filesystem")
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", read_only_open)
+    with SidecarLock(lock_path, exclusive=False):
+        competing_fd = real_open(lock_path, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(competing_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(competing_fd)
+    assert len(attempts) == 1
+    assert attempts[0] & os.O_ACCMODE == os.O_RDONLY
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
+def test_shared_sidecar_creates_missing_lock(tmp_path):
+    lock_path = tmp_path / "target.lock"
+    with SidecarLock(lock_path, exclusive=False):
+        assert lock_path.is_file()
+        assert lock_path.stat().st_mode & 0o777 == 0o600

@@ -147,7 +147,13 @@ class SidecarLock:
             flags |= os.O_CLOEXEC
 
         try:
-            fd = os.open(self.lock_path, flags, 0o600)
+            if os.name != "nt" and not self.exclusive:
+                try:
+                    fd = os.open(self.lock_path, (flags & ~(os.O_CREAT | os.O_RDWR)) | os.O_RDONLY)
+                except FileNotFoundError:
+                    fd = os.open(self.lock_path, flags, 0o600)
+            else:
+                fd = os.open(self.lock_path, flags, 0o600)
         except OSError as exc:
             raise SamsungHealthCloudError(f"cannot open sidecar lock {self.lock_path}") from exc
 
