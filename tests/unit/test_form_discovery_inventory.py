@@ -289,8 +289,24 @@ def test_myotest_value_discovery_and_permissions(tmp_path):
         "raw_column": "value",
         "unit_column": "value_unit",
         "category_column": "score_category",
+        "scale_id_column": "score_scale_id",
+        "category_code_column": "score_category_code",
+        "category_table": "metric_scale_categories",
         "workout_rating_table": "running_dynamics_ratings",
+        "workout_rating_scale_id_column": "overall_score_scale_id",
+        "workout_rating_category_code_column": "overall_score_category_code",
     }
+    overall = invoke_tool(
+        server,
+        "inventory",
+        {
+            "manifest_id": manifest,
+            "field": "additional_internal.Myotest.effective_contact_time.overall_score",
+        },
+    )["data"]["sql"]
+    assert overall["table"] == "running_dynamics_ratings"
+    assert overall["filter"] == {"column": "data_type", "value": "effective_contact_time"}
+    assert overall["category_table"] == "metric_scale_categories"
     locked = create_mcp_server(HealthConfig(cache_path=path), allow_records=False)
     detail = invoke_tool(locked, "inventory", {"manifest_id": manifest, "field": field})["data"]
     assert not detail["grouped_analysis_supported"] and "sql" not in detail

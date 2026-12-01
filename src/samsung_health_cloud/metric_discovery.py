@@ -27,6 +27,7 @@ from .samsung_field_dictionary import (
     myotest_field_path,
     myotest_value_fields,
 )
+from .scale_catalog import scales
 from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VALUES, SEMANTICS
 from .serialization import is_visible_record_field
 
@@ -555,8 +556,6 @@ def field_detail(
         form if (manifest_id, field) in FORMS else DESCRIBED_FORMS.get((manifest_id, field))
     )
     definition = myotest_field(manifest_id, field)
-    from .scale_catalog import scales
-
     scale = scales().get((manifest_id, field))
     overall = manifest_id == EXERCISE and nested_form is not None and nested_form.shape == "summary"
     if overall:
@@ -657,24 +656,15 @@ def field_detail(
         result["category_scales"] = {scope: scale.describe()}
         if (manifest_id, field) in CATEGORY_SCALES or overall:
             result["grouped_analysis_supported"] = bool(active and allow_records)
-    if (
-        (manifest_id, field)
-        in (
-            ("com.samsung.health.advanced_glycation_endproduct", "score"),
-            ("com.samsung.shealth.stress", "binning_data.score"),
-        )
-        and allow_records
-        and active
-    ):
+    if overall and allow_records and active:
         result["sql"] = {
-            "table": "stress_points"
-            if "stress" in manifest_id
-            else "com_samsung_health_advanced_glycation_endproduct_scalars",
-            "column": "score",
-            "category_column": "score_category",
-            "status_column": "score_status",
-            "scale_id_column": "score_scale_id",
-            "category_code_column": "score_category_code",
+            "table": "running_dynamics_ratings",
+            "column": "overall_score",
+            "filter": {"column": "data_type", "value": nested_form.selector},
+            "category_column": "overall_category",
+            "status_column": "overall_status",
+            "scale_id_column": "overall_score_scale_id",
+            "category_code_column": "overall_score_category_code",
             "category_table": "metric_scale_categories",
         }
     if definition:
@@ -698,7 +688,12 @@ def field_detail(
                 "raw_column": "value",
                 "unit_column": "value_unit",
                 "category_column": "score_category",
+                "scale_id_column": "score_scale_id",
+                "category_code_column": "score_category_code",
+                "category_table": "metric_scale_categories",
                 "workout_rating_table": "running_dynamics_ratings",
+                "workout_rating_scale_id_column": "overall_score_scale_id",
+                "workout_rating_category_code_column": "overall_score_category_code",
             }
     if pilot:
         result["formula"] = {
@@ -789,8 +784,6 @@ def discover(
             active,
             selectable,
         )
-        from .scale_catalog import scales
-
         if active and allow_records and (manifest_id, field) in scales():
             from .sql_datasets import sql_datasets
 
