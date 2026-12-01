@@ -414,6 +414,9 @@ def sql_datasets(
             scalar_schema.setdefault("unit", {"type": "text"})
         if mid == "com.samsung.shealth.calories_burned":
             scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
+        if mid == "com.samsung.health.step_count":
+            for field in ("run_step", "walk_step"):
+                scalar_schema.setdefault(field, {"type": "int"})
         for manifest, field in CATEGORY_SCALES:
             if manifest == mid and "." not in field:
                 scalar_schema.setdefault(field, {})
@@ -463,6 +466,9 @@ def sql_datasets(
                         EXERCISE_MAX_HEART_RATE,
                         VITALS,
                         "com.samsung.health.advanced_glycation_endproduct",
+                        "com.samsung.health.step_count",
+                        "com.samsung.health.floors_climbed",
+                        "com.samsung.shealth.tracker.pedometer_day_summary",
                         "com.samsung.shealth.activity.day_summary",
                         "com.samsung.shealth.calories_burned",
                         "com.samsung.shealth.exercise.hr_zone",

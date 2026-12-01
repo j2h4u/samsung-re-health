@@ -144,6 +144,46 @@ ENERGY_SCORE_COMPONENTS = {
 }
 
 SEMANTICS: dict[tuple[str, str], dict] = {
+    **{
+        (manifest, field): {
+            "meaning": meaning,
+            "unit": "count",
+            "provenance": {
+                "status": "apk_decompiled",
+                "source": "Samsung Health 7.1.4.003, " + source,
+                "caveat": "The separate step streams can overlap; do not sum them as independent totals.",
+            },
+        }
+        for manifest, field, meaning, source in (
+            (
+                "com.samsung.health.step_count",
+                "run_step",
+                "Running steps in this Samsung step record",
+                "SContextPedometerData.makeHealthData",
+            ),
+            (
+                "com.samsung.health.step_count",
+                "walk_step",
+                "Walking steps in this Samsung step record",
+                "SContextPedometerData.makeHealthData",
+            ),
+            (
+                "com.samsung.shealth.tracker.pedometer_day_summary",
+                "run_step_count",
+                "Samsung daily running step count",
+                "StepData.getRunStepCount and pedometer summary writer",
+            ),
+            (
+                "com.samsung.shealth.tracker.pedometer_day_summary",
+                "walk_step_count",
+                "Samsung daily walking step count",
+                "StepData.getWalkStepCount and pedometer summary writer",
+            ),
+        )
+    },
+    ("com.samsung.health.floors_climbed", "floor"): _registry(
+        "Floors climbed in this Samsung record", unit="count"
+    ),
     ("com.samsung.health.advanced_glycation_endproduct", "percent"): {
         "meaning": "Samsung AGEs score percentage used in its charts; definition is not established",
         "unit": "percent",

@@ -1202,3 +1202,72 @@ def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
         )
     assert result["unit"] == "percent"
     assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]
+
+
+def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
+    from samsung_health_cloud import SamsungHealthLocalClient
+    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+
+    cache, path, _ = setup_cache(tmp_path)
+    step = "com.samsung.health.step_count"
+    daily = "com.samsung.shealth.tracker.pedometer_day_summary"
+    floors = "com.samsung.health.floors_climbed"
+    fields = {
+        step: ("run_step", "walk_step"),
+        daily: ("run_step_count", "walk_step_count"),
+        floors: ("floor",),
+    }
+    with cache._connect() as db:
+        db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(name,) for name in fields])
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][step] = {"fields": [{"path": ["count"], "type": "int"}]}
+    data["schemas"][daily] = {
+        "fields": [{"path": [field], "type": "int"} for field in fields[daily]]
+    }
+    data["schemas"][floors] = {"fields": [{"path": ["floor"], "type": "float"}]}
+    registry.write_text(json.dumps(data))
+    day = 1704067200000
+    cache.upsert_documents(
+        step,
+        [{"data": {"datauuid": "s", "start_time": day + 1000, "run_step": 0, "walk_step": 12}}],
+    )
+    cache.upsert_documents(
+        daily,
+        [{"data": {"datauuid": "d", "day_time": day, "run_step_count": 3, "walk_step_count": 30}}],
+    )
+    cache.upsert_documents(
+        floors, [{"data": {"datauuid": "f", "start_time": day + 2000, "floor": 1.5}}]
+    )
+    config = HealthConfig(cache_path=path, timezone="UTC")
+    server = create_mcp_server(config, allow_records=True)
+    expected = {step: (0, 12), daily: (3, 30), floors: (1.5,)}
+    datasets = sql_datasets(cache, path)
+    with SamsungHealthLocalClient(config) as client:
+        for manifest, names in fields.items():
+            table = datasets[manifest.replace(".", "_") + "_scalars"]
+            with dataset_rows(
+                cache,
+                (table,),
+                since_ms=day,
+                until_ms=day + 86399999,
+                timezone=ZoneInfo("UTC"),
+                deadline=time.monotonic() + 5,
+                unreadable={},
+            ) as rows:
+                row = dict(
+                    zip((c.name for c in table.columns), next(rows[table.name]), strict=True)
+                )
+            assert tuple(row[field] for field in names) == expected[manifest]
+            assert row["day"] == "2024-01-01"
+            if manifest != daily:
+                assert row["time_ms"] == day + (1000 if manifest == step else 2000)
+            for field, value in zip(names, expected[manifest], strict=True):
+                detail = invoke_tool(
+                    server, "inventory", {"manifest_id": manifest, "field": field}
+                )["data"]
+                assert detail["unit"] == "count" and detail["grouped_analysis_supported"]
+                result = client.analyze(
+                    manifest, field=field, since="2024-01-01", until="2024-01-01", group_by="day"
+                )
+                assert result["unit"] == "count" and result["buckets"][0]["mean"] == value
