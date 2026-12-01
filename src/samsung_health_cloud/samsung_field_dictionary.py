@@ -114,6 +114,21 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    (EXERCISE, "exercise_type"): CategoryScale(
+        "samsung_exercise_type",
+        1,
+        {
+            0: "Custom",
+            1001: "Walking",
+            1002: "Running",
+            8002: "Dancing",
+            11009: "Roller skating",
+            12001: "Aerobics",
+            13001: "Hiking",
+            15005: "Treadmill",
+        },
+        "https://developer.samsung.com/health/android/data/api-reference/EXERCISE_TYPE.html",
+    ),
     **{
         (VITALS, f"{field}_level_pos"): CategoryScale(
             "samsung_vitals_personal_range",

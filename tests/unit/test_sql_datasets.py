@@ -56,6 +56,39 @@ def setup_cache(tmp_path):
     return cache, path, daily
 
 
+def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    day = 1704067200000
+    cache.upsert_documents(
+        EXERCISE,
+        [
+            {"data": {"start_time": day + i, "exercise_type": code}}
+            for i, code in enumerate((1002, 0, 82345))
+        ],
+    )
+    table = sql_datasets(cache, path)["com_samsung_health_exercise_scalars"]
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=day,
+        until_ms=day + 2,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        items = [
+            dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
+        ]
+    assert {
+        item["exercise_type"]: (item["exercise_type_category"], item["exercise_type_status"])
+        for item in items
+    } == {
+        1002: ("Running", "rated"),
+        0: ("Custom", "rated"),
+        82345: (None, "unknown"),
+    }
+
+
 def test_catalog_and_grouped_points(tmp_path):
     cache, path, daily = setup_cache(tmp_path)
     t = 1704067200000

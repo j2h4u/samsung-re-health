@@ -79,6 +79,8 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   `com_samsung_shealth_exercise_max_heart_rate_scalars` exposes the aerobic and anaerobic threshold pulse in beats per minute. The separate heart-rate-zone stream preserves its own timestamps and values.
 
+  Filter workouts in `com_samsung_health_exercise_scalars` using the original `exercise_type` code or the documented `exercise_type_category` label. For example, label `Running` is Samsung code 1002. The workout's `record_id` joins to `workout_id` in series such as `running_dynamics_points`. Unknown codes remain available in `exercise_type`.
+
   Search `Heart Health Score` for the overall score and its exercise, sleep, body mass index, and mean arterial pressure components. Scores are on Samsung's 0–100 scale and use the calendar date in `day_time`. Days without a score keep a null value in `com_samsung_shealth_heart_health_score_scalars`. The source `insight` blob contains Samsung message identifiers.
 
   The `com_samsung_health_sleep_intervals` and `com_samsung_health_sleep_stage_intervals` tables expose start, end and elapsed duration, with a matching opaque `sleep_id`. A range selects overlapping intervals; `duration_ms` remains the full source interval. `ecg_samples`, `running_dynamics_points` (Myotest), and `exercise_laps` use `session_start_ms` and source point order. ECG sample offsets are derived from sample frequency; Myotest `duration` is relative and does not establish an absolute point timestamp, and a lap's source position is not an asserted chronological lap number.
