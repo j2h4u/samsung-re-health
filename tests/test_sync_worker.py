@@ -1,5 +1,7 @@
+import json
 import multiprocessing
 import signal
+import sqlite3
 import time
 from pathlib import Path
 
@@ -19,7 +21,9 @@ def _serve(path):
     sync_worker.serve(Path(path), timeout=0.4)
 
 
-def test_requests_coalesce_and_timeout_is_recorded(tmp_path):
+def test_requests_coalesce_and_timeout_is_recorded(tmp_path, monkeypatch):
+    journal = tmp_path / "journal.sqlite"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
     directory = tmp_path / "worker"
     process = multiprocessing.get_context("fork").Process(target=_serve, args=(str(directory),))
     process.start()
@@ -44,6 +48,13 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path):
         assert status["latest"]["outcome"] == "timeout"
         assert status["active"] is None
         assert status["next_slot"]
+        with sqlite3.connect(journal) as db:
+            rows = db.execute("SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id").fetchall()
+        assert [(row[0], row[1], row[2]) for row in rows] == [
+            ("started", first["run_id"], None), ("finished", first["run_id"], "error")
+        ]
+        assert rows[-1][3] >= 0
+        assert json.loads(rows[-1][4]) == {}
     finally:
         process.terminate()
         process.join(5)
@@ -125,4 +136,46 @@ def test_sync_outcomes(monkeypatch):
         monkeypatch.setattr(
             sync_worker, "synchronize", lambda *args, result=result, **kwargs: result
         )
-        assert sync_worker._run_child("run") == expected
+        assert sync_worker._run_child("run")["outcome"] == expected
+
+
+def _success_sync(*args, **kwargs):
+    return {"failed_manifests": 0, "synced_manifests": 3, "skipped_fresh": 0,
+            "fetched_records": 9, "written_records": 8, "downloaded_bytes": 42,
+            "errors": [], "private": "must-not-appear"}
+
+
+def _serve_success(path):
+    sync_worker.synchronize = _success_sync
+    child_process.multiprocessing.get_context = lambda method: multiprocessing.context.ForkContext()
+    sync_worker.serve(Path(path), timeout=3)
+
+
+def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
+    journal = tmp_path / "journal.sqlite"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
+    directory = tmp_path / "worker"
+    process = multiprocessing.get_context("fork").Process(target=_serve_success, args=(str(directory),))
+    process.start()
+    path = directory / "request.sock"
+    try:
+        deadline = time.monotonic() + 10
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        while time.monotonic() < deadline:
+            status = request(path, "GET", "/sync/status")
+            if status["latest"]:
+                break
+            time.sleep(0.05)
+        assert status["latest"]["outcome"] == "success"
+        run_id = status["latest"]["id"]
+        with sqlite3.connect(journal) as db:
+            rows = db.execute("SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id").fetchall()
+        assert [(r[0], r[1], r[2]) for r in rows] == [("started", run_id, None), ("finished", run_id, "ok")]
+        assert rows[-1][3] >= 0
+        assert json.loads(rows[-1][4]) == {"streams_ok": 3, "streams_failed": 0, "documents_received": 9,
+                                         "documents_written": 8, "bytes_downloaded": 42}
+        assert "must-not-appear" not in str(rows)
+    finally:
+        process.terminate()
+        process.join(5)
