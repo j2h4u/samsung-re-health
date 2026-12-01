@@ -98,12 +98,31 @@ def test_restart_recovers_same_run(tmp_path):
 
 def test_sync_outcomes(monkeypatch):
     outcomes = [
-        ({"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}, "success"),
+        (
+            {"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []},
+            "success",
+        ),
         ({"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 0, "errors": []}, "error"),
-        ({"failed_manifests": 1, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}, "partial"),
-        ({"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 1, "errors": []}, "partial"),
-        ({"failed_manifests": 1, "synced_manifests": 1, "skipped_fresh": 0, "errors": [{"error": "download budget exhausted"}]}, "budget_exhausted"),
+        (
+            {"failed_manifests": 1, "synced_manifests": 1, "skipped_fresh": 0, "errors": []},
+            "partial",
+        ),
+        (
+            {"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 1, "errors": []},
+            "partial",
+        ),
+        (
+            {
+                "failed_manifests": 1,
+                "synced_manifests": 1,
+                "skipped_fresh": 0,
+                "errors": [{"error": "download budget exhausted"}],
+            },
+            "budget_exhausted",
+        ),
     ]
     for result, expected in outcomes:
-        monkeypatch.setattr(sync_worker, "synchronize", lambda *args, result=result, **kwargs: result)
+        monkeypatch.setattr(
+            sync_worker, "synchronize", lambda *args, result=result, **kwargs: result
+        )
         assert sync_worker._run_child("run") == expected

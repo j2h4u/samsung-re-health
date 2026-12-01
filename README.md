@@ -277,6 +277,7 @@ Tests must stay offline and use synthetic health data. Read [CONTRIBUTING.md](CO
 - [CLI reference](docs/cli.md)
 - [Python SDK](docs/sdk.md)
 - [MCP server](docs/mcp.md)
+- [Container deployment and scheduled jobs](deploy/README.md)
 - [Privacy](docs/privacy.md)
 - [Research provenance](docs/research-provenance.md)
 - [Semantic methodology and formulas](docs/semantic-methodology.md)

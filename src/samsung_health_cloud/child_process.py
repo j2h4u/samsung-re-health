@@ -33,7 +33,9 @@ class JobProcess:
     def start(self):
         context = multiprocessing.get_context("spawn")
         self.receiver, sender = context.Pipe(duplex=False)
-        self.process = context.Process(target=_child, args=(self.target, self.args, sender, os.getpid()))
+        self.process = context.Process(
+            target=_child, args=(self.target, self.args, sender, os.getpid())
+        )
         try:
             self.process.start()
         except BaseException:

@@ -18,7 +18,9 @@ from .schedule_store import ScheduleStore
 
 
 def _run_child(run_id):
-    result = synchronize(HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id)
+    result = synchronize(
+        HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id
+    )
     if any(error["error"] == "download budget exhausted" for error in result["errors"]):
         return "budget_exhausted"
     if result["failed_manifests"]:

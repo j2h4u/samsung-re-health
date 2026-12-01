@@ -9,7 +9,12 @@ from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list
 
 
 @pytest.mark.parametrize(
-    "reply, accepted", [(b'HTTP/1.0 202 Accepted\r\nContent-Length: 16\r\n\r\n{"run_id":"abc"}', True), (b"secret\n", False), (b'HTTP/1.0 202 OK\r\nContent-Length: 2\r\n\r\n{}', False)]
+    "reply, accepted",
+    [
+        (b'HTTP/1.0 202 Accepted\r\nContent-Length: 16\r\n\r\n{"run_id":"abc"}', True),
+        (b"secret\n", False),
+        (b"HTTP/1.0 202 OK\r\nContent-Length: 2\r\n\r\n{}", False),
+    ],
 )
 def test_refresh_socket_protocol(tmp_path, reply, accepted):
     path = tmp_path / "request.sock"
