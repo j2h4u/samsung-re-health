@@ -555,7 +555,9 @@ def field_detail(
         form if (manifest_id, field) in FORMS else DESCRIBED_FORMS.get((manifest_id, field))
     )
     definition = myotest_field(manifest_id, field)
-    scale = CATEGORY_SCALES.get((manifest_id, field))
+    from .scale_catalog import scales
+
+    scale = scales().get((manifest_id, field))
     overall = manifest_id == EXERCISE and nested_form is not None and nested_form.shape == "summary"
     if overall:
         scale = CATEGORY_SCALES[EXERCISE, MYOTEST_OVERALL]
@@ -653,7 +655,8 @@ def field_detail(
     if scale:
         scope = "workouts" if overall else "points" if nested_form else "records"
         result["category_scales"] = {scope: scale.describe()}
-        result["grouped_analysis_supported"] = bool(active and allow_records)
+        if (manifest_id, field) in CATEGORY_SCALES or overall:
+            result["grouped_analysis_supported"] = bool(active and allow_records)
     if (
         (manifest_id, field)
         in (
@@ -776,7 +779,7 @@ def discover(
             )
         )
         active = manifest_id in {item.manifest_id for item in cache.load()}
-        return field_detail(
+        detail = field_detail(
             schemas,
             manifest_id,
             field,
@@ -786,4 +789,37 @@ def discover(
             active,
             selectable,
         )
+        from .scale_catalog import scales
+
+        if active and allow_records and (manifest_id, field) in scales():
+            from .sql_datasets import sql_datasets
+
+            for dataset in sql_datasets(cache, cache_path, manifest_id=manifest_id).values():
+                for column in dataset.columns:
+                    if column.source_path == field and column.category_part == "scale_id":
+                        prefix = column.name.removesuffix("_scale_id")
+                        detail["sql"] = {
+                            "table": dataset.name,
+                            "column": prefix,
+                            "category_column": prefix + "_category",
+                            "status_column": prefix + "_status",
+                            "scale_id_column": column.name,
+                            "category_code_column": prefix + "_category_code",
+                            "category_table": "metric_scale_categories",
+                        }
+                        break
+            if (manifest_id, field) in ((EXERCISE, MYOTEST_SCORE), (EXERCISE, MYOTEST_OVERALL)):
+                point = field == MYOTEST_SCORE
+                prefix = "score" if point else "overall_score"
+                category = "score" if point else "overall"
+                detail["sql"] = {
+                    "table": "running_dynamics_points" if point else "running_dynamics_ratings",
+                    "column": prefix,
+                    "category_column": category + "_category",
+                    "status_column": category + "_status",
+                    "scale_id_column": prefix + "_scale_id",
+                    "category_code_column": prefix + "_category_code",
+                    "category_table": "metric_scale_categories",
+                }
+        return detail
     return overview(schemas, status, cache.manifests_with_records())

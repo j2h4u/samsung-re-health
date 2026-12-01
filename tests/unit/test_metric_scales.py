@@ -119,3 +119,91 @@ def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
 @pytest.mark.parametrize("score", [-1, float("nan"), "20"])
 def test_bad_score_is_invalid(score):
     assert resolve_ages({"score": score, "level_boundary": [1, 10, 20, 30, 40]})[2] == "invalid"
+
+
+def test_registered_scales_discover_and_join_by_source_code(tmp_path, monkeypatch):
+    from samsung_health_cloud.samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
+
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.health.ecg"
+    field = "synthetic_code"
+    monkeypatch.setitem(
+        CATEGORY_SCALES,
+        (manifest, field),
+        CategoryScale("synthetic", 3, {3: "same", 4: "same"}, "test evidence"),
+    )
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": "int"},
+                            {"path": ["classification"], "type": "int"},
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    cache.upsert_documents(
+        manifest,
+        [{"data": {"datauuid": "one", "start_time": 1704099600000, field: 4, "classification": 6}}],
+    )
+    config = HealthConfig(cache_path=path, timezone="UTC")
+    server = create_mcp_server(config, allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    table = detail["sql"]["table"]
+    assert detail["sql"]["category_code_column"] == field + "_category_code"
+    sql = (
+        f"SELECT m.{field}, c.category_code, c.label, c.lower_bound FROM {table} m "
+        f"JOIN metric_scale_categories c ON m.{field}_scale_id = c.scale_id "
+        f"AND m.{field}_category_code = c.category_code"
+    )
+    result = query(
+        config,
+        sql=sql,
+        tables=[table, "metric_scale_categories"],
+        since="2024-01-01",
+        until="2024-01-01",
+    )
+    assert result["rows"] == [[4, "4", "same", None]]
+    result = query(
+        config,
+        sql="SELECT scale_id, category_code, COUNT(*) FROM metric_scale_categories GROUP BY scale_id, category_code HAVING COUNT(*) > 1",
+        tables=["metric_scale_categories"],
+        since="2024-01-01",
+        until="2024-01-01",
+    )
+    assert result["rows"] == []
+
+
+def test_catalog_codes_versions_and_field_identity():
+    from dataclasses import replace
+
+    from samsung_health_cloud.metric_forms import EXERCISE, VITALS
+    from samsung_health_cloud.samsung_field_dictionary import MYOTEST_OVERALL, MYOTEST_SCORE
+    from samsung_health_cloud.scale_catalog import catalog_rows, category_values, scale_id, scales
+
+    registry = scales()
+    point = (EXERCISE, MYOTEST_SCORE)
+    overall = (EXERCISE, MYOTEST_OVERALL)
+    definition = registry[point]
+    assert category_values(point, definition, 2, 2)[1::2] == ("rated", "2")
+    assert category_values(point, definition, 2, 1)[1::2] == ("unknown", None)
+    assert category_values(point, definition, 3, 2)[1::2] == ("invalid", None)
+    assert category_values(point, definition, None, 2)[1::2] == ("missing", None)
+    assert scale_id(point, definition) != scale_id(overall, registry[overall])
+    assert scale_id(point, definition) == scale_id(
+        point, replace(definition, evidence="new", colors={0: "red", 1: "red", 2: "red"})
+    )
+    vitals_ids = {scale_id(key, scale) for key, scale in registry.items() if key[0] == VITALS}
+    assert len(vitals_ids) == 5
+    rows = list(catalog_rows())
+    assert all(row[-1] == 2 for row in rows if row[1:3] == point)

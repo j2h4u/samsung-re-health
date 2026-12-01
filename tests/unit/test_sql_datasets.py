@@ -467,7 +467,10 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
     assert result[0][0]["sleep_id"] == result[1][0]["sleep_id"]
     assert result[1][0]["duration_ms"] == 10
     assert result[1][0]["stage"] == 40003
-    assert selected[1].columns[-1].describe()["enum"][40003] == "deep"
+    assert (
+        next(c for c in selected[1].columns if c.name == "stage").describe()["enum"][40003]
+        == "deep"
+    )
     assert "secret-sleep" not in str(result)
     assert [row["activity_level"] for row in result[2]] == [1.5, 2.5]
     assert result[2][0]["end_time_ms"] == t + 10
@@ -485,9 +488,9 @@ def test_explicit_enum_is_a_typed_scalar(tmp_path):
     registry.write_text(json.dumps(data))
     cache.upsert_documents(manifest, [{"data": {"datauuid": "a", "start_time": t, "level": 2}}])
     dataset = sql_datasets(cache, path)["com_samsung_health_antioxidant_scalars"]
-    assert dataset.columns[-1].name == "level"
-    assert dataset.columns[-1].sql_type == "INTEGER"
-    assert dataset.columns[-1].describe()["enum"][2] == "adequate"
+    column = next(c for c in dataset.columns if c.name == "level")
+    assert column.sql_type == "INTEGER"
+    assert column.describe()["enum"][2] == "adequate"
     with dataset_rows(
         cache,
         (dataset,),
@@ -497,7 +500,12 @@ def test_explicit_enum_is_a_typed_scalar(tmp_path):
         deadline=time.monotonic() + 5,
         unreadable={},
     ) as rows:
-        assert list(rows[dataset.name])[0][-1] == 2
+        assert (
+            dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))[
+                "level"
+            ]
+            == 2
+        )
 
 
 def test_sql_only_fields_and_stress_event_interval(tmp_path):
