@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 
+from .cache_snapshot import projection_snapshot
 from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock, lock_is_held
 from .metric_forms import SCALAR_TIME_FIELDS
@@ -114,6 +115,9 @@ class HealthCache:
             if sidecar.exists():
                 os.chmod(sidecar, 0o600)
 
+    def projection_snapshot(self, *, deadline: float, timeout: float):
+        return projection_snapshot(self.path, deadline=deadline, timeout=timeout)
+
     def sync_lock(self):
         return SidecarLock(self.path.with_name(self.path.name + ".sync.lock"))
 
@@ -151,77 +155,91 @@ class HealthCache:
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("ATTACH DATABASE ? AS stage", (stage.resolve().as_uri() + "?mode=ro",))
                 db.execute("BEGIN IMMEDIATE")
-                mid = manifest.manifest_id
-                staged = db.execute(
-                    "SELECT * FROM stage.manifests WHERE manifest_id = ?", (mid,)
-                ).fetchone()
-                state = db.execute(
-                    "SELECT * FROM stage.sync_state WHERE manifest_id = ?", (mid,)
-                ).fetchone()
-                checkpoint = db.execute(
-                    "SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?", (mid,)
-                ).fetchone()
-                count = db.execute(
-                    "SELECT count(*) FROM stage.documents WHERE manifest_id = ?", (mid,)
-                ).fetchone()[0]
-                if (
-                    not staged
-                    or ManifestInfo(*staged) != manifest
-                    or not state
-                    or state["error"] is not None
-                    or state["schema_revision"] != manifest.schema_revision
-                    or state["record_count"] != count
-                    or not checkpoint
-                    or type(checkpoint["checkpoint"]) is not int
-                    or checkpoint["checkpoint"] < 0
-                    or checkpoint["schema_revision"] != manifest.schema_revision
-                    or db.execute(
-                        "SELECT 1 FROM stage.documents WHERE manifest_id = ? AND "
-                        "CASE WHEN json_valid(envelope_json) THEN "
-                        "coalesce(json_type(envelope_json, '$.data') != 'object', 1) ELSE 1 END LIMIT 1",
-                        (mid,),
-                    ).fetchone()
-                    or db.execute(
-                        "SELECT 1 FROM stage.sync_snapshots WHERE manifest_id = ?", (mid,)
-                    ).fetchone()
-                ):
-                    raise SamsungHealthCloudError("staged stream is incomplete or mismatched")
-                old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
-                live_checkpoint = db.execute(
-                    "SELECT * FROM sync_checkpoints WHERE manifest_id = ?", (mid,)
-                ).fetchone()
-                live_state = db.execute(
-                    "SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)
-                ).fetchone()
-                if (
-                    old
-                    and ManifestInfo(*old) == manifest
-                    and live_checkpoint
-                    and live_checkpoint["schema_revision"] == manifest.schema_revision
-                    and live_state
-                    and live_state["schema_revision"] == manifest.schema_revision
-                ):
+                staged = self._validate_staged_stream(db, manifest)
+                if self._stream_is_active(db, manifest):
                     return "already_active"
-                for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
-                    if db.execute(
-                        f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1", (mid,)
-                    ).fetchone():
-                        raise SamsungHealthCloudError(
-                            "live stream is not empty; publication requires a fresh stream"
-                        )
-                db.execute(
-                    "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms) "
-                    "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms "
-                    "FROM stage.sync_state WHERE manifest_id = ?",
-                    (mid,),
-                )
-                for table in ("documents", "sync_checkpoints"):
-                    db.execute(
-                        f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
-                        (mid,),
-                    )
-                db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
+                self._copy_staged_stream(db, manifest, staged)
                 return "published"
+
+    def _validate_staged_stream(
+        self, db: sqlite3.Connection, manifest: ManifestInfo
+    ) -> sqlite3.Row:
+        mid = manifest.manifest_id
+        staged = db.execute(
+            "SELECT * FROM stage.manifests WHERE manifest_id = ?", (mid,)
+        ).fetchone()
+        state = db.execute(
+            "SELECT * FROM stage.sync_state WHERE manifest_id = ?", (mid,)
+        ).fetchone()
+        checkpoint = db.execute(
+            "SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?", (mid,)
+        ).fetchone()
+        count = db.execute(
+            "SELECT count(*) FROM stage.documents WHERE manifest_id = ?", (mid,)
+        ).fetchone()[0]
+        if (
+            not staged
+            or ManifestInfo(*staged) != manifest
+            or not state
+            or state["error"] is not None
+            or state["schema_revision"] != manifest.schema_revision
+            or state["record_count"] != count
+            or not checkpoint
+            or type(checkpoint["checkpoint"]) is not int
+            or checkpoint["checkpoint"] < 0
+            or checkpoint["schema_revision"] != manifest.schema_revision
+            or db.execute(
+                "SELECT 1 FROM stage.documents WHERE manifest_id = ? AND "
+                "CASE WHEN json_valid(envelope_json) THEN "
+                "coalesce(json_type(envelope_json, '$.data') != 'object', 1) ELSE 1 END LIMIT 1",
+                (mid,),
+            ).fetchone()
+            or db.execute(
+                "SELECT 1 FROM stage.sync_snapshots WHERE manifest_id = ?", (mid,)
+            ).fetchone()
+        ):
+            raise SamsungHealthCloudError("staged stream is incomplete or mismatched")
+        return staged
+
+    def _stream_is_active(self, db: sqlite3.Connection, manifest: ManifestInfo) -> bool:
+        mid = manifest.manifest_id
+        old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
+        live_checkpoint = db.execute(
+            "SELECT * FROM sync_checkpoints WHERE manifest_id = ?", (mid,)
+        ).fetchone()
+        live_state = db.execute("SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)).fetchone()
+        return bool(
+            old
+            and ManifestInfo(*old) == manifest
+            and live_checkpoint
+            and live_checkpoint["schema_revision"] == manifest.schema_revision
+            and live_state
+            and live_state["schema_revision"] == manifest.schema_revision
+        )
+
+    def _copy_staged_stream(
+        self, db: sqlite3.Connection, manifest: ManifestInfo, staged: sqlite3.Row
+    ) -> None:
+        mid = manifest.manifest_id
+        for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
+            if db.execute(
+                f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1", (mid,)
+            ).fetchone():
+                raise SamsungHealthCloudError(
+                    "live stream is not empty; publication requires a fresh stream"
+                )
+        db.execute(
+            "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms) "
+            "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms "
+            "FROM stage.sync_state WHERE manifest_id = ?",
+            (mid,),
+        )
+        for table in ("documents", "sync_checkpoints"):
+            db.execute(
+                f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
+                (mid,),
+            )
+        db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
 
     document_id = staticmethod(document_id)
 
@@ -232,37 +250,8 @@ class HealthCache:
     def _upsert_documents(
         self, db: sqlite3.Connection, manifest_id: str, envelopes: Iterable[dict]
     ) -> int:
-        rows = []
         time_field = SCALAR_TIME_FIELDS.get(manifest_id)
-        for envelope in envelopes:
-            data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
-            start_time = (
-                data.get(time_field)
-                if time_field
-                else data.get("start_time", data.get("day_time", data.get("create_time")))
-            )
-            rows.append(
-                (
-                    manifest_id,
-                    self.document_id(envelope),
-                    start_time,
-                    data.get("end_time", start_time),
-                    data.get("create_time"),
-                    data.get("update_time", data.get("create_time")),
-                    json.dumps(
-                        envelope,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                        sort_keys=True,
-                    ),
-                    int(envelope.get("needToDecrypt") is True),
-                    int(isinstance(envelope.get("files"), list) and bool(envelope["files"])),
-                    int(
-                        isinstance(envelope.get("downloadUrls"), list)
-                        and bool(envelope["downloadUrls"])
-                    ),
-                )
-            )
+        rows = [self._document_row(manifest_id, envelope, time_field) for envelope in envelopes]
         if not rows:
             return 0
         before = db.total_changes
@@ -287,6 +276,31 @@ class HealthCache:
             rows,
         )
         return db.total_changes - before
+
+    def _document_row(self, manifest_id: str, envelope: dict, time_field: str | None) -> tuple:
+        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+        start_time = (
+            data.get(time_field)
+            if time_field
+            else data.get("start_time", data.get("day_time", data.get("create_time")))
+        )
+        return (
+            manifest_id,
+            self.document_id(envelope),
+            start_time,
+            data.get("end_time", start_time),
+            data.get("create_time"),
+            data.get("update_time", data.get("create_time")),
+            json.dumps(
+                envelope,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+            int(envelope.get("needToDecrypt") is True),
+            int(isinstance(envelope.get("files"), list) and bool(envelope["files"])),
+            int(isinstance(envelope.get("downloadUrls"), list) and bool(envelope["downloadUrls"])),
+        )
 
     def checkpoint(self, manifest_id: str, schema_revision: int | None = None) -> int | None:
         with self._connect() as db:
