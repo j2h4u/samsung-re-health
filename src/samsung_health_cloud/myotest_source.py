@@ -6,27 +6,14 @@ from .metric_forms import EXERCISE, _instant
 from .myotest import project_myotest_workout
 
 
-def iter_myotest_workouts(db, *, since_ms, until_ms, check_document, on_unreadable):
+def iter_myotest_workouts(snapshot, *, since_ms, until_ms, check_document, on_unreadable):
     """Yield complete projections from an existing SQLite snapshot."""
-    cursor = db.execute(
-        """
-        SELECT document_id, length(CAST(envelope_json AS BLOB))
-        FROM documents
-        WHERE manifest_id = ? AND start_time BETWEEN ? AND ?
-          AND CASE WHEN json_valid(envelope_json) THEN
-            CASE WHEN json_type(envelope_json, '$.data') = 'object' THEN
-              COALESCE(json_type(envelope_json, '$.data.additional_internal'), 'null') != 'null'
-            ELSE 1 END
-          ELSE 1 END
-        """,
-        (EXERCISE, since_ms, until_ms),
+    cursor = snapshot.document_candidates(
+        EXERCISE, since_ms=since_ms, until_ms=until_ms, selection="myotest"
     )
     for document_id, size in cursor:
         check_document(size)
-        envelope = db.execute(
-            "SELECT envelope_json FROM documents WHERE manifest_id = ? AND document_id = ?",
-            (EXERCISE, document_id),
-        ).fetchone()[0]
+        envelope = snapshot.envelope_json(EXERCISE, document_id)
         try:
             record = json.loads(envelope).get("data")
             if not isinstance(record, dict) or not _instant(record.get("start_time")):

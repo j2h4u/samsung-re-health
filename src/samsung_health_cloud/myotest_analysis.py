@@ -22,8 +22,6 @@ def analyze_myotest(
 
     def measurements():
         nonlocal unreadable, documents, size, rows
-        db = sqlite3.connect(cache.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
-        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
 
         def check_document(length):
             nonlocal documents, size
@@ -38,11 +36,10 @@ def analyze_myotest(
             nonlocal unreadable
             unreadable += 1
 
-        try:
-            db.execute("BEGIN")
-            db.execute("SELECT count(*) FROM manifests").fetchone()
+        def projected_measurements(snapshot):
+            nonlocal rows
             for _, start, points, summaries in iter_myotest_workouts(
-                db,
+                snapshot,
                 since_ms=since_ms,
                 until_ms=until_ms,
                 check_document=check_document,
@@ -70,12 +67,14 @@ def analyze_myotest(
                                 "workouts", summary.overall_category, summary.overall_status
                             ),
                         )
+
+        try:
+            with cache.projection_snapshot(deadline=deadline, timeout=1) as snapshot:
+                yield from projected_measurements(snapshot)
         except sqlite3.OperationalError as exc:
             if time.monotonic() >= deadline:
                 raise SamsungHealthCloudError("SQL projection deadline exceeded") from exc
             raise
-        finally:
-            db.close()
 
     buckets = grouped_analysis(
         measurements(),
