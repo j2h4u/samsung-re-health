@@ -15,7 +15,7 @@ from samsung_health_cloud.mcp_server import (
     list_registered_tools,
     main,
 )
-from samsung_health_cloud.serialization import redact_raw_records
+from samsung_health_cloud.record_output import redact_raw_records
 
 
 @pytest.mark.parametrize("mode", ["sync", "refresh", "refresh_env"])

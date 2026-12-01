@@ -3,9 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .record_output import redact_raw_records
-
-__all__ = ["envelope", "error_envelope", "format_output", "redact_raw_records", "redact_secrets"]
+__all__ = ["envelope", "error_envelope", "format_output", "redact_secrets"]
 
 _SECRET_KEYS = {
     "token",
