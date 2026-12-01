@@ -223,6 +223,27 @@ def discover(cache: Path, archive_dir: Path, source_dir: Path) -> list[str]:
     return sorted(names)
 
 
+def _read_registry(path: Path) -> set[str]:
+    if path.stat().st_size > _MAX_LISTING_BYTES:
+        raise SourceError("registry")
+    registry = json.loads(path.read_bytes())
+    if not isinstance(registry, dict) or not isinstance(registry.get("names"), list):
+        raise SourceError("registry")
+    saved: set[str] = set()
+    for name in registry["names"]:
+        if not _valid_name(name):
+            raise SourceError("registry")
+        _add_name(saved, name)
+    return saved
+
+
+def _source_report(saved: set[str], sources: dict[str, set[str]]) -> dict:
+    return {
+        "missing_from_registry": {key: sorted(value - saved) for key, value in sources.items()},
+        "account_presence": "unverified",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", required=True, type=Path)
@@ -232,25 +253,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.report_against:
-            if args.report_against.stat().st_size > _MAX_LISTING_BYTES:
-                raise SourceError("registry")
-            registry = json.loads(args.report_against.read_bytes())
-            if not isinstance(registry, dict) or not isinstance(registry.get("names"), list):
-                raise SourceError("registry")
-            saved: set[str] = set()
-            for name in registry["names"]:
-                if not _valid_name(name):
-                    raise SourceError("registry")
-                _add_name(saved, name)
+            saved = _read_registry(args.report_against)
             sources: dict[str, set[str]] = {key: set() for key in ("cache", "archive", "apk", "name_lists")}
             _read_cache(args.cache, sources["cache"])
             _read_archives(args.archive_dir, sources["archive"])
             _read_source_dir(args.source_dir, sources["apk"], suffix="apk")
             _read_source_dir(args.source_dir, sources["name_lists"], suffix="txt")
-            print(json.dumps({
-                "missing_from_registry": {key: sorted(value - saved) for key, value in sources.items()},
-                "account_presence": "unverified",
-            }))
+            print(json.dumps(_source_report(saved, sources)))
         else:
             print(json.dumps(discover(args.cache, args.archive_dir, args.source_dir)))
     except SourceError as exc:
