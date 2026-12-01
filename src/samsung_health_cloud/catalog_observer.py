@@ -29,14 +29,15 @@ _STATUSES = (
     "missing",
     "conflicting",
 )
+Catalog = dict[str, tuple[int, int]]
 
 
-def _catalog(data: str) -> dict[str, tuple[int, int]]:
+def parse_catalog(data: str) -> Catalog:
     try:
         if len(data) > 1024 * 1024:
             raise ValueError
         rows = json.loads(data)
-        if not isinstance(rows, list) or not 0 < len(rows) <= 1000:
+        if not isinstance(rows, list) or len(rows) > 1000:
             raise ValueError
         catalog = {}
         for row in rows:
@@ -63,13 +64,15 @@ def _catalog(data: str) -> dict[str, tuple[int, int]]:
             catalog[name] = (revision, version)
         return catalog
     except (ValueError, UnicodeError):
-        raise SamsungHealthCloudError("invalid or empty active catalogue input") from None
+        raise SamsungHealthCloudError("invalid active catalogue input") from None
 
 
-def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tuple[dict, dict]:
+def _classify(catalog: Catalog, resolution: Resolution) -> tuple[dict, dict]:
     counts = dict.fromkeys(_STATUSES, 0)
     actionable = {status: [] for status in _STATUSES if status != "unchanged"}
     for entry in resolution.entries:
+        if entry.name not in catalog:
+            continue
         status = entry.status
         if entry.manifest is not None:
             old_revision, old_version = catalog[entry.name]
@@ -97,16 +100,45 @@ def _classify(catalog: dict[str, tuple[int, int]], resolution: Resolution) -> tu
     return counts, actionable
 
 
+def _write_report(catalog: Catalog, resolution: Resolution) -> dict:
+    counts, actionable = _classify(catalog, resolution)
+    report = {
+        "checked_at": datetime.now(UTC).isoformat(),
+        "counts": counts,
+        "actionable": actionable,
+    }
+    print(json.dumps(report, sort_keys=True), flush=True)
+    return {
+        "schemas_checked": sum(counts.values()),
+        "changed": any(count for status, count in counts.items() if status != "unchanged"),
+    }
+
+
+def record_observation(catalog: Catalog, resolution: Resolution, run_id: str) -> None:
+    started = time.monotonic()
+    ops_journal.emit("catalog", "started", run_id=run_id)
+    fields = _write_report(catalog, resolution)
+    ops_journal.emit(
+        "catalog",
+        "finished",
+        run_id=run_id,
+        outcome="ok",
+        duration_ms=int((time.monotonic() - started) * 1000),
+        **fields,
+    )
+
+
 def observe(data: str, authorization_file: Path) -> int:
     run_id = ops_journal.new_run_id()
     started = time.monotonic()
     ops_journal.emit("catalog", "started", run_id=run_id)
-    report = {"checked_at": datetime.now(UTC).isoformat()}
     phase = "input"
     outcome = "error"
     fields = {}
     try:
-        catalog = _catalog(data)
+        catalog = parse_catalog(data)
+        if not catalog:
+            raise SamsungHealthCloudError("empty active catalogue input")
         phase = "authorization"
         authorization = read_manifest_authorization(authorization_file)
         phase = "resolver"
@@ -114,16 +146,10 @@ def observe(data: str, authorization_file: Path) -> int:
             resolution = ManifestResolver(
                 client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS
             ).resolve(list(catalog))
-        report["counts"], report["actionable"] = _classify(catalog, resolution)
-        fields = {
-            "schemas_checked": sum(report["counts"].values()),
-            "changed": any(
-                count for status, count in report["counts"].items() if status != "unchanged"
-            ),
-        }
+        fields = _write_report(catalog, resolution)
         outcome = "ok"
     except (SamsungHealthCloudError, ValueError):
-        report["error"] = phase
+        report = {"checked_at": datetime.now(UTC).isoformat(), "error": phase}
         print(json.dumps(report, sort_keys=True))
         return 1
     except KeyboardInterrupt:
@@ -138,7 +164,6 @@ def observe(data: str, authorization_file: Path) -> int:
             duration_ms=int((time.monotonic() - started) * 1000),
             **fields,
         )
-    print(json.dumps(report, sort_keys=True))
     return 0
 
 

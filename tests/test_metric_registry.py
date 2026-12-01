@@ -56,7 +56,7 @@ def test_discovers_inactive_and_parent_and_skips_unchanged():
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         resolver = ManifestResolver(client, authorization="secret", device_headers=HEADERS)
-        result = refresh(resolver, {A, B}, {})
+        result = refresh(resolver, resolver.resolve({A, B}), {})
         assert set(result["schemas"]) == {A, B, P}
         field = result["schemas"][B]["fields"][0]
         assert field["path"] == ["weight"] and field["type"] == "float"
@@ -68,7 +68,7 @@ def test_discovers_inactive_and_parent_and_skips_unchanged():
         assert result["schemas"][B]["titles"][0]["text"] == "Test"
         assert json.dumps(result["schemas"][B]).count("Weight in kg") == 1
         requests.clear()
-        second = refresh(resolver, {A}, result)
+        second = refresh(resolver, resolver.resolve(result["names"]), result)
         assert second["summary"]["unchanged"] == 3
         assert all(kind == "true" for kind, _ in requests)
         assert "secret-route" not in json.dumps(second)
@@ -91,7 +91,7 @@ def test_missing_conflicting_keep_old_and_bad_batch_does_not_mutate():
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         resolver = ManifestResolver(client, authorization="secret", device_headers=HEADERS)
-        result = refresh(resolver, {A, B}, old)
+        result = refresh(resolver, resolver.resolve({A, B}), old)
     assert result["statuses"] == {A: "conflicting", B: "missing"}
     assert result["schemas"] == old["schemas"]
 
@@ -103,9 +103,8 @@ def test_missing_conflicting_keep_old_and_bad_batch_does_not_mutate():
         return httpx.Response(200, json={"list": [row(A, data=xml(A)), row(B, data=xml(A))]})
 
     with httpx.Client(transport=httpx.MockTransport(bad)) as client, pytest.raises(ValueError):
-        refresh(
-            ManifestResolver(client, authorization="secret", device_headers=HEADERS), {A, B}, old
-        )
+        resolver = ManifestResolver(client, authorization="secret", device_headers=HEADERS)
+        refresh(resolver, resolver.resolve({A, B}), old)
     assert old["schemas"][A]["schema_revision"] == 0
 
 
@@ -125,6 +124,7 @@ def test_main_journals_lifecycle(tmp_path, monkeypatch, capsys, outcome):
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([A])))
     monkeypatch.setattr(metric_registry, "read_manifest_authorization", lambda path: "secret")
+    monkeypatch.setattr(ManifestResolver, "resolve", lambda self, names: None)
 
     def run_refresh(*args):
         if outcome == "error":

@@ -5,8 +5,12 @@ import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 
+import httpx
+import pytest
+
 from samsung_health_cloud import metadata_worker
 from samsung_health_cloud.child_process import JobProcess
+from samsung_health_cloud.schedule_store import ScheduleStore
 
 
 def _block():
@@ -26,152 +30,154 @@ def test_deadline_terminates_child():
     assert not process.process.is_alive()
 
 
-def test_independent_schedules_failure_and_restart(tmp_path, monkeypatch):
+def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(tmp_path, monkeypatch):
     started = []
 
     class Process:
         def __init__(self, target, args, timeout):
-            self.name = args[0]
-            started.append((self.name, timeout))
+            started.append(timeout)
 
         def start(self):
             pass
 
         def poll(self):
-            return "error" if self.name == "registry" else "success"
+            return "error"
 
         def close(self):
             pass
 
     monkeypatch.setattr(metadata_worker, "JobProcess", Process)
-    db = tmp_path / "schedule.db"
-    args = (db, tmp_path / "socket", tmp_path / "auth", tmp_path / "registry")
+    database = tmp_path / "schedule.db"
+    args = (database, tmp_path / "socket", tmp_path / "auth", tmp_path / "registry")
+    previous_slot = datetime(2026, 11, 30, 22, 5, tzinfo=UTC)
+    for job in ("catalog", "registry"):
+        ScheduleStore(database, job).admit(previous_slot, previous_slot)
+
     worker = metadata_worker.MetadataWorker(*args)
-    now = datetime(2026, 12, 1, 22, 6, tzinfo=UTC)
+    now = datetime(2026, 12, 1, 22, 5, tzinfo=UTC)
     worker.tick(now)
-    assert started == [("registry", 300), ("catalog", 90)]
     worker.tick(now)
-    assert worker.stores["registry"].status().latest.outcome == "error"
-    assert worker.stores["catalog"].status().latest.outcome == "success"
-    worker.tick(datetime(2026, 12, 1, 22, 10, tzinfo=UTC))
-    assert started == [("registry", 300), ("catalog", 90), ("catalog", 90)]
+    assert worker.store.status().latest.outcome == "error"
+    assert worker.store.status().handled_slot == now
     worker.close()
+
     restarted = metadata_worker.MetadataWorker(*args)
-    restarted.tick(datetime(2026, 12, 1, 22, 11, tzinfo=UTC))
-    assert started[-1] == ("catalog", 90)
-    assert len(started) == 4
+    restarted.tick(datetime(2026, 12, 1, 22, 10, tzinfo=UTC))
+    assert started == [300]
+    restarted.tick(datetime(2026, 12, 2, 22, 5, tzinfo=UTC))
+    assert started == [300, 300]
 
 
-def test_socket_input_uses_existing_operations(tmp_path, monkeypatch):
+@pytest.mark.parametrize("description_fails", [False, True])
+def test_worker_shares_resolution_and_reports_before_updating(
+    tmp_path, monkeypatch, capsys, description_fails
+):
+    active = "com.samsung.health.active"
+    new = "com.samsung.health.new"
+    cached = "com.samsung.health.cached"
+    parent = "com.samsung.health.parent"
+    inputs = {
+        "/names": [active, new],
+        "/manifests": [{"manifest_id": active, "schema_revision": 1, "manifest_version": 1}],
+    }
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            data = json.dumps(
-                ["com.samsung.health.steps"]
-                if self.path == "/names"
-                else [
-                    {
-                        "manifest_id": "com.samsung.health.steps",
-                        "schema_revision": 1,
-                        "manifest_version": 1,
-                    }
-                ]
-            ).encode()
+            data = json.dumps(inputs[self.path]).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
-    path = tmp_path / "source.sock"
-    server = socketserver.UnixStreamServer(str(path), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    observed = []
-
-    def operation(data, *args):
-        observed.append(json.loads(data))
-        return 0
-
-    monkeypatch.setattr(metadata_worker.metric_registry, "update", operation)
-    monkeypatch.setattr(metadata_worker.catalog_observer, "observe", operation)
-    try:
-        for job in ("registry", "catalog"):
-            assert (
-                metadata_worker._execute(job, path, tmp_path / "auth", tmp_path / "registry")
-                == "success"
-            )
-        assert observed == [
-            ["com.samsung.health.steps"],
-            [
-                {
-                    "manifest_id": "com.samsung.health.steps",
-                    "schema_revision": 1,
-                    "manifest_version": 1,
-                }
-            ],
-        ]
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
-
-
-def test_real_operations_receive_socket_payload_without_changing_stdin(tmp_path, monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            rows = (
-                ["com.samsung.health.steps"]
-                if self.path == "/names"
-                else [
-                    {
-                        "manifest_id": "com.samsung.health.steps",
-                        "schema_revision": 1,
-                        "manifest_version": 1,
-                    }
-                ]
-            )
-            data = json.dumps(rows).encode()
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(data)
-
-    path = tmp_path / "source.sock"
-    server = socketserver.UnixStreamServer(str(path), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    seen = []
-
-    class Resolver:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def resolve(self, names):
-            seen.append(names)
-            return SimpleNamespace(
-                entries=[SimpleNamespace(name=names[0], status="missing", manifest=None)]
-            )
-
-    for module in (metadata_worker.metric_registry, metadata_worker.catalog_observer):
-        monkeypatch.setattr(module, "read_manifest_authorization", lambda path: "synthetic")
-        monkeypatch.setattr(module, "ManifestResolver", Resolver)
-        monkeypatch.setattr(module.ops_journal, "emit", lambda *args, **kwargs: None)
-    original_stdin = sys.stdin
+    auth = tmp_path / "auth.env"
+    auth.write_text('SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION="synthetic"\n')
+    auth.chmod(0o600)
     output = tmp_path / "registry.json"
-    try:
-        for job in ("registry", "catalog"):
-            assert metadata_worker._execute(job, path, tmp_path / "auth", output) == "success"
-            assert sys.stdin is original_stdin
-        assert seen == [["com.samsung.health.steps"], ["com.samsung.health.steps"]]
-        assert json.loads(output.read_text())["names"] == ["com.samsung.health.steps"]
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    previous = {
+        "version": 1,
+        "names": [active, cached],
+        "schemas": {
+            cached: {"schema_revision": 2, "manifest_version": 2, "fields": []},
+        },
+    }
+    output.write_text(json.dumps(previous))
+    requests = []
+    events = []
+
+    def samsung(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
+        assert request.headers["Authorization"] == "synthetic"
+        mode = request.url.params["meta_only"]
+        names = json.loads(request.content)["manifest_ids"]
+        requests.append((mode, names))
+        if mode == "false":
+            assert events[-1][0] == ("catalog", "finished")
+            assert events[-1][1]["changed"] is True
+            if description_fails:
+                return httpx.Response(503)
+        rows = [
+            {
+                "manifest_id": name,
+                "manifest_cn": 2,
+                "manifest_ver": 2,
+                "push_id": "synthetic-route",
+                "parent": parent if name == new else None,
+                "data": (
+                    f'<manifest xmlns="http://schemas.samsung.com/2014/10/iot" '
+                    f'id="{name}" version="2"/>'
+                ),
+            }
+            for name in names
+        ]
+        return httpx.Response(200, json={"list": rows})
+
+    real_client = httpx.Client
+
+    def client(**kwargs):
+        kwargs.setdefault("transport", httpx.MockTransport(samsung))
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(
+        metadata_worker.metric_registry.ops_journal,
+        "emit",
+        lambda *args, **kwargs: events.append((args, kwargs)),
+    )
+    socket = tmp_path / "source.sock"
+    with socketserver.UnixStreamServer(str(socket), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = metadata_worker._execute(socket, auth, output)
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert requests == [
+        ("true", [active, cached, new]),
+        ("true", [parent]),
+        ("false", [active, new, parent]),
+    ]
+    report, update = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert report["counts"]["higher"] == 1
+    assert sum(report["counts"].values()) == 1
+    assert report["actionable"]["higher"][0]["name"] == active
+    assert [kind for kind, _ in events] == [
+        ("registry", "started"),
+        ("catalog", "started"),
+        ("catalog", "finished"),
+        ("registry", "finished"),
+    ]
+    assert len({fields["run_id"] for _, fields in events}) == 1
+    if description_fails:
+        assert result == "error"
+        assert update == {"error": "registry refresh failed"}
+        assert json.loads(output.read_text()) == previous
+    else:
+        assert result == "success"
+        assert update["updated"] == 3
+        assert set(json.loads(output.read_text())["schemas"]) == {active, cached, new, parent}

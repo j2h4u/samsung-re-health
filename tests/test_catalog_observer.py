@@ -105,7 +105,7 @@ def test_interruption_is_recorded(tmp_path, monkeypatch):
         catalog_observer.ops_journal, "emit", lambda *args, **kwargs: events.append((args, kwargs))
     )
     monkeypatch.setattr(
-        catalog_observer, "_catalog", lambda _data: (_ for _ in ()).throw(KeyboardInterrupt())
+        catalog_observer, "parse_catalog", lambda _data: (_ for _ in ()).throw(KeyboardInterrupt())
     )
     with pytest.raises(KeyboardInterrupt):
         catalog_observer.observe("[]", tmp_path / "auth")

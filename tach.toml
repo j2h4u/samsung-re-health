@@ -192,12 +192,19 @@ depends_on = [
 ]
 
 [[modules]]
-paths = [
-    "samsung_health_cloud.catalog_observer",
-    "samsung_health_cloud.metric_registry",
-]
+path = "samsung_health_cloud.catalog_observer"
 depends_on = [
     "samsung_health_cloud.catalog_credentials",
+    "samsung_health_cloud.exceptions",
+    "samsung_health_cloud.manifest_resolver",
+    "samsung_health_cloud.ops_journal",
+]
+
+[[modules]]
+path = "samsung_health_cloud.metric_registry"
+depends_on = [
+    "samsung_health_cloud.catalog_credentials",
+    "samsung_health_cloud.catalog_observer",
     "samsung_health_cloud.exceptions",
     "samsung_health_cloud.manifest_resolver",
     "samsung_health_cloud.ops_journal",
@@ -401,7 +408,6 @@ depends_on = [
 [[modules]]
 path = "samsung_health_cloud.metadata_worker"
 depends_on = [
-    "samsung_health_cloud.catalog_observer",
     "samsung_health_cloud.child_process",
     "samsung_health_cloud.file_lock",
     "samsung_health_cloud.metric_registry",

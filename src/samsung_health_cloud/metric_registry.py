@@ -14,13 +14,14 @@ from pathlib import Path
 
 import httpx
 
-from . import ops_journal
+from . import catalog_observer, ops_journal
 from .catalog_credentials import read_manifest_authorization
 from .exceptions import SamsungHealthCloudError
 from .manifest_resolver import (
     DEFAULT_DEVICE_HEADERS,
     MAX_MANIFEST_NAMES,
     ManifestResolver,
+    Resolution,
     valid_manifest_name,
 )
 
@@ -110,18 +111,14 @@ def _parse(xml: object, name: str, version: int) -> dict:
     }
 
 
-def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict:
+def refresh(resolver: ManifestResolver, resolution: Resolution, previous: dict) -> dict:
     schemas = dict(previous.get("schemas", {}))
-    names = seeds | _names(previous["names"]) if previous.get("names") else seeds.copy()
-    if len(names) > MAX_MANIFEST_NAMES:
-        raise ValueError("too many names")
+    names = {entry.name for entry in resolution.entries}
     statuses = {}
-    pending = set(names)
     resolved = {}
-    while pending:
-        entries = resolver.resolve(sorted(pending)).entries
+    while True:
         pending = set()
-        for entry in entries:
+        for entry in resolution.entries:
             statuses[entry.name] = entry.status
             if entry.manifest:
                 resolved[entry.name] = entry.manifest
@@ -131,6 +128,9 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
                     pending.add(parent)
         if len(names) > MAX_MANIFEST_NAMES:
             raise ValueError("too many names")
+        if not pending:
+            break
+        resolution = resolver.resolve(sorted(pending))
     changed = []
     for name, manifest in resolved.items():
         old = schemas.get(name)
@@ -196,7 +196,9 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
     }
 
 
-def update(data: str, authorization_file: Path, output_path: Path) -> int:
+def update(
+    data: str, authorization_file: Path, output_path: Path, *, catalog_data: str | None = None
+) -> int:
     run_id = ops_journal.new_run_id()
     started = time.monotonic()
     ops_journal.emit("registry", "started", run_id=run_id)
@@ -214,12 +216,20 @@ def update(data: str, authorization_file: Path, output_path: Path) -> int:
             or not isinstance(previous.get("schemas"), dict)
         ):
             raise ValueError("invalid registry")
+        if previous.get("names"):
+            names.update(_names(previous["names"]))
+        catalog = None if catalog_data is None else catalog_observer.parse_catalog(catalog_data)
+        if catalog is not None:
+            names.update(catalog)
         authorization = read_manifest_authorization(authorization_file)
         with httpx.Client(trust_env=False) as client:
             resolver = ManifestResolver(
                 client, authorization=authorization, device_headers=DEFAULT_DEVICE_HEADERS
             )
-            result = refresh(resolver, names, previous)
+            resolution = resolver.resolve(names)
+            if catalog is not None:
+                catalog_observer.record_observation(catalog, resolution, run_id)
+            result = refresh(resolver, resolution, previous)
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=output_path.parent, delete=False
         ) as output:

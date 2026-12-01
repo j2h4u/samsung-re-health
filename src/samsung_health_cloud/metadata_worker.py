@@ -1,4 +1,4 @@
-"""Run scheduled registry and catalogue observations from a private metadata source."""
+"""Run the daily metadata update from a private local source."""
 
 from __future__ import annotations
 
@@ -10,32 +10,31 @@ from pathlib import Path
 
 import httpx
 
-from . import catalog_observer, metric_registry
+from . import metric_registry
 from .child_process import JobProcess
 from .file_lock import SidecarLock
 from .schedule_policy import CalendarSchedule
 from .schedule_store import ScheduleStore
 
 
-def _execute(job: str, socket: Path, authorization: Path, output: Path) -> str:
-    endpoint = "/names" if job == "registry" else "/manifests"
+def _read_source(client: httpx.Client, endpoint: str) -> str:
+    with client.stream("GET", "http://localhost" + endpoint) as response:
+        response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_bytes():
+            body.extend(chunk)
+            if len(body) > 1024 * 1024:
+                raise ValueError("metadata input too large")
+    return body.decode("utf-8")
+
+
+def _execute(socket: Path, authorization: Path, output: Path) -> str:
     try:
         transport = httpx.HTTPTransport(uds=str(socket))
-        with (
-            httpx.Client(transport=transport, timeout=10, trust_env=False) as client,
-            client.stream("GET", "http://localhost" + endpoint) as response,
-        ):
-            response.raise_for_status()
-            body = bytearray()
-            for chunk in response.iter_bytes():
-                body.extend(chunk)
-                if len(body) > 1024 * 1024:
-                    raise ValueError("metadata input too large")
-        data = body.decode("utf-8")
-        if job == "registry":
-            result = metric_registry.update(data, authorization, output)
-        else:
-            result = catalog_observer.observe(data, authorization)
+        with httpx.Client(transport=transport, timeout=10, trust_env=False) as client:
+            names = _read_source(client, "/names")
+            catalog = _read_source(client, "/manifests")
+        result = metric_registry.update(names, authorization, output, catalog_data=catalog)
         return "success" if result == 0 else "error"
     except (httpx.HTTPError, OSError, UnicodeError, ValueError):
         return "error"
@@ -44,43 +43,39 @@ def _execute(job: str, socket: Path, authorization: Path, output: Path) -> str:
 class MetadataWorker:
     def __init__(self, database: Path, socket: Path, authorization: Path, output: Path):
         self.args = (socket, authorization, output)
-        self.jobs = {
-            "registry": (CalendarSchedule("Asia/Almaty", (clock_time(3, 5),)), 300),
-            "catalog": (CalendarSchedule("Asia/Almaty", (clock_time(3, 10),)), 90),
-        }
-        self.stores = {name: ScheduleStore(database, name) for name in self.jobs}
-        self.handled = {name: store.status().handled_slot for name, store in self.stores.items()}
-        self.running = {}
-        for store in self.stores.values():
-            store.recover()
+        self.schedule = CalendarSchedule("Asia/Almaty", (clock_time(3, 5),))
+        self.store = ScheduleStore(database, "registry")
+        self.handled = self.store.status().handled_slot
+        self.running = None
+        self.store.recover()
 
     def tick(self, now: datetime) -> None:
-        for name, (schedule, deadline) in self.jobs.items():
-            store = self.stores[name]
-            slot = schedule.latest_slot(now)
-            if self.handled[name] is None or slot > self.handled[name]:
-                store.admit(now, slot)
-                self.handled[name] = slot
-            if name in self.running:
-                run, process = self.running[name]
-                outcome = process.poll()
-                if outcome is not None:
-                    store.finish(run.id, outcome, now)
-                    del self.running[name]
-            if name not in self.running:
-                run = store.claim(now)
-                if run is not None:
-                    process = JobProcess(_execute, (name, *self.args), deadline)
-                    try:
-                        process.start()
-                    except Exception:  # noqa: BLE001 - isolate startup failures between jobs
-                        process.close()
-                        store.finish(run.id, "error", now)
-                    else:
-                        self.running[name] = (run, process)
+        slot = self.schedule.latest_slot(now)
+        if self.handled is None or slot > self.handled:
+            self.store.admit(now, slot)
+            self.handled = slot
+        if self.running is not None:
+            run, process = self.running
+            outcome = process.poll()
+            if outcome is None:
+                return
+            self.store.finish(run.id, outcome, now)
+            self.running = None
+        run = self.store.claim(now)
+        if run is None:
+            return
+        process = JobProcess(_execute, self.args, 300)
+        try:
+            process.start()
+        except Exception:  # noqa: BLE001 - keep supervising after child startup fails
+            process.close()
+            self.store.finish(run.id, "error", now)
+        else:
+            self.running = run, process
 
     def close(self) -> None:
-        for _, process in self.running.values():
+        if self.running is not None:
+            _, process = self.running
             process.close()
 
 
