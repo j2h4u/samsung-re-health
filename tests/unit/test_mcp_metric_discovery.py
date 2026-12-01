@@ -247,6 +247,18 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
         ("blood_pressure", {"systolic": 110, "diastolic": 70, "mean": 0}, {"mean"}, ("mmHg",) * 3),
         ("exercise", {"sweat_loss": 100}, set(), ("mL",)),
         (
+            "respiratory_rate",
+            {"average": 15, "lower_limit": 0, "upper_limit": 0},
+            {"lower_limit", "upper_limit"},
+            ("breaths/min",) * 3,
+        ),
+        (
+            "respiratory_rate",
+            {"average": 15, "lower_limit": 12, "upper_limit": 18},
+            set(),
+            ("breaths/min",) * 3,
+        ),
+        (
             "nutrition",
             {"protein": 12.5, "sodium": 180, "vitamin_c": 0},
             set(),
@@ -307,7 +319,18 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
             {
                 "version": 1,
                 "schemas": {
-                    mid: {"fields": [{"type": "float", "path": [field]} for field in values]},
+                    mid: {
+                        "fields": [
+                            {
+                                "type": "float",
+                                "path": [field],
+                                "attributes": {"unit": "percent"}
+                                if stream == "respiratory_rate"
+                                else {},
+                            }
+                            for field in values
+                        ]
+                    },
                 },
             }
         )
@@ -315,6 +338,9 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     cache.upsert_documents(
         mid, [{"data": {"start_time": 1704067200000, "day_time": 1704067200000, **values}}]
     )
+    if stream == "respiratory_rate" and missing:
+        raw = next(cache.iter_records(mid, since_ms=0, until_ms=1800000000000))
+        assert raw["lower_limit"] == raw["upper_limit"] == 0
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2024-01-01", "until": "2024-01-01"}
 
@@ -633,7 +659,61 @@ def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_pa
         assert field_selection_policy(other, "average", {other: declared}) == "invalid"
     assert (
         field_selection_policy(
-            manifest, "average", {manifest: {"fields": [{"path": ["average"], "type": "string"}]}}
+            "com.samsung.health.example_rate",
+            "average",
+            {
+                "com.samsung.health.example_rate": {
+                    "fields": [{"path": ["average"], "type": "string"}]
+                }
+            },
         )
         == "invalid"
     )
+
+
+def test_respiratory_outlier_flag_is_categorical(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.health.respiratory_rate"
+    table = "com_samsung_health_respiratory_rate_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": str(i),
+                    "start_time": 1704067200000 + i * 86400000,
+                    "is_outlier": flag,
+                }
+            }
+            for i, flag in enumerate((0, 1, 1))
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    window = {"since": "2024-01-01", "until": "2024-01-03"}
+    result = invoke_tool(
+        server,
+        "analyze",
+        {"health_type": manifest, "field": "is_outlier", "group_by": "month", **window},
+    )
+    assert result["ok"], result
+    bucket = result["data"]["buckets"][0]
+    assert "mean" not in bucket
+    categories = bucket["category_distributions"]["records"]["categories"]
+    assert [(item["label"], item["count"]) for item in categories] == [
+        ("not flagged", 1),
+        ("outlier", 2),
+    ]
+    sql = invoke_tool(
+        server,
+        "query",
+        {
+            "sql": f"SELECT is_outlier, is_outlier_category FROM {table} ORDER BY time_ms",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert sql["ok"], sql
+    assert sql["data"]["rows"] == [[0, "not flagged"], [1, "outlier"], [1, "outlier"]]

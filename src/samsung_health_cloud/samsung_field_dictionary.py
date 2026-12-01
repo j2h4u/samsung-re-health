@@ -114,6 +114,12 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    ("com.samsung.health.respiratory_rate", "is_outlier"): CategoryScale(
+        "samsung_respiratory_rate_outlier",
+        1,
+        {0: "not flagged", 1: "outlier"},
+        "Samsung Health Cloud metric registry",
+    ),
     (EXERCISE, "exercise_type"): CategoryScale(
         "samsung_exercise_type",
         1,

@@ -586,7 +586,7 @@ def field_detail(
         }
     if semantic:
         result["documented_semantics"] = semantic
-        result["unit"] = result["unit"] or semantic.get("unit")
+        result["unit"] = semantic.get("unit") or result["unit"]
     if nested_form:
         result["unit"] = result["unit"] or nested_form.unit
     if scale:
