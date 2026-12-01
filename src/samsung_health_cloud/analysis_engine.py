@@ -472,6 +472,258 @@ def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
     }
 
 
+def _sleep_baseline(
+    previous_source_records: list[dict], prior_stages: list[dict], asleep: float
+) -> dict:
+    asleep_by_id: dict[str, float] = defaultdict(float)
+    for row in prior_stages:
+        if isinstance(row.get("stage"), int) and row.get("stage") in {
+            40002,
+            40003,
+            40004,
+        }:
+            asleep_by_id[str(row.get("sleep_id"))] += (
+                max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
+            )
+    prior_asleep = []
+    prior_efficiency = []
+    for row in previous_source_records:
+        value = asleep_by_id.get(str(row.get("datauuid") or row.get("sleep_id")), 0)
+        bed = max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
+        if value:
+            prior_asleep.append(value)
+            if bed:
+                prior_efficiency.append(100 * value / bed)
+    return {
+        "source_records": len(previous_source_records),
+        "records_with_stages": len(prior_asleep),
+        "arithmetic_mean_stage_asleep_minutes": round(fmean(prior_asleep), 1)
+        if prior_asleep
+        else None,
+        "arithmetic_mean_derived_stage_efficiency_percent": round(fmean(prior_efficiency), 1)
+        if prior_efficiency
+        else None,
+        "difference_from_record_mean_asleep_minutes": round(asleep - fmean(prior_asleep), 1)
+        if prior_asleep
+        else None,
+    }
+
+
+def _sleep_field_coverage(source_record, stages, heart, oxygen_rows, snores):
+    sources = {
+        "com.samsung.health.sleep": [source_record],
+        "com.samsung.health.sleep_stage": stages,
+        "com.samsung.health.heart_rate": heart,
+        "com.samsung.health.oxygen_saturation": oxygen_rows,
+        "com.samsung.shealth.sleep_snoring": snores,
+    }
+    field_analysis = {
+        manifest: summarize_generic(manifest, rows) for manifest, rows in sources.items()
+    }
+    observed_field_count = sum(
+        item["coverage"]["observed_fields"] for item in field_analysis.values()
+    )
+    official_field_count = sum(
+        item["coverage"]["officially_documented_fields"] for item in field_analysis.values()
+    )
+    convention_field_count = sum(
+        item["coverage"]["official_schema_convention_fields"] for item in field_analysis.values()
+    )
+    apk_field_count = sum(
+        item["coverage"]["apk_documented_fields"] for item in field_analysis.values()
+    )
+    open_source_field_count = sum(
+        item["coverage"]["open_source_documented_fields"] for item in field_analysis.values()
+    )
+    coverage = {
+        "observed_fields": observed_field_count,
+        "analyzed_fields": observed_field_count,
+        "ignored_fields": [],
+        "coverage_percent": 100.0,
+        "officially_documented_fields": official_field_count,
+        "official_schema_convention_fields": convention_field_count,
+        "apk_documented_fields": apk_field_count,
+        "open_source_documented_fields": open_source_field_count,
+        "raw_observed_fields": observed_field_count
+        - official_field_count
+        - convention_field_count
+        - apk_field_count
+        - open_source_field_count,
+    }
+    return field_analysis, coverage
+
+
+def _summarize_sleep(
+    source_record,
+    stages,
+    heart,
+    heart_values,
+    oxygen_rows,
+    oxygen_values,
+    snores,
+    hypnogram,
+    baseline,
+    start,
+    end,
+    tz,
+):
+    asleep = hypnogram["asleep"]
+    in_bed = hypnogram["in_bed"]
+    field_analysis, coverage = _sleep_field_coverage(
+        source_record, stages, heart, oxygen_rows, snores
+    )
+    return {
+        "analysis": "sleep",
+        "available": True,
+        "start": datetime.fromtimestamp(start / 1000, TZ).isoformat(),
+        "end": datetime.fromtimestamp(end / 1000, TZ).isoformat(),
+        "time_in_bed_minutes": round(in_bed, 1),
+        "asleep_minutes": round(asleep, 1),
+        "reported_efficiency_percent": source_record.get("efficiency")
+        if isinstance(source_record.get("efficiency"), (int, float))
+        else None,
+        "derived_stage_coverage_percent": round(
+            100 * hypnogram["covered_stage_minutes"] / in_bed, 1
+        )
+        if in_bed
+        else None,
+        "stages_minutes": hypnogram["minutes"],
+        "stage_interval_validation": {
+            "invalid_stage_values": hypnogram["invalid_stage_values"],
+            "invalid_intervals": hypnogram["invalid_stage_intervals"],
+            "overlap_count": hypnogram["stage_interval_overlap_count"],
+        },
+        "stages_percent": {
+            key: round(100 * value / asleep, 1) if asleep else 0
+            for key, value in hypnogram["minutes"].items()
+            if key != "awake"
+        },
+        "awake_periods_detected": hypnogram["awake_periods"],
+        "rem_periods_detected": hypnogram["rem_periods"],
+        "heart_rate": (
+            {
+                "samples": len(heart_values),
+                "average_bpm": round(fmean(heart_values), 1),
+                "minimum_bpm": min(heart_values),
+                "maximum_bpm": max(heart_values),
+            }
+            if heart_values
+            else {"available": False}
+        ),
+        "oxygen": (
+            {
+                "samples": len(oxygen_values),
+                "average_percent": round(fmean(oxygen_values), 1),
+            }
+            if oxygen_values
+            else {"available": False}
+        ),
+        "snoring": {"source_records": len(snores)},
+        "baseline_previous_source_records": baseline,
+        "joins": {
+            "sleep_stages": {"join_kind": "sleep_id_when_available_plus_time_window"},
+            "heart_rate": {
+                "join_kind": "time_window_only",
+                "meaning": "temporally concomitant measurements",
+            },
+            "oxygen_saturation": {
+                "join_kind": "time_window_only",
+                "meaning": "temporally concomitant measurements",
+            },
+            "snoring": {
+                "join_kind": "time_window_only",
+                "meaning": "temporally concomitant source records",
+            },
+        },
+        "calculations": {
+            "start": {
+                "kind": "direct_account_field",
+                "field": "com.samsung.health.sleep.start_time",
+                "rendering": f"{getattr(tz, 'key', str(tz))} ISO-8601",
+            },
+            "end": {
+                "kind": "direct_account_field",
+                "field": "com.samsung.health.sleep.end_time",
+                "rendering": f"{getattr(tz, 'key', str(tz))} ISO-8601",
+            },
+            "time_in_bed_minutes": {
+                "kind": "derived_basic",
+                "formula": "max(0, end_time - start_time) / 60000",
+            },
+            "stages_minutes": {
+                "kind": "derived_basic",
+                "formula": "sum valid clipped stage interval durations / 60000 grouped by official stage enum",
+            },
+            "asleep_minutes": {
+                "kind": "derived_basic",
+                "formula": "light_minutes + deep_minutes + rem_minutes",
+            },
+            "reported_efficiency_percent": {
+                "kind": "direct_account_field",
+                "field": "com.samsung.health.sleep.efficiency",
+                "semantic_source": "apk_decompiled",
+            },
+            "derived_stage_coverage_percent": {
+                "kind": "derived_basic",
+                "formula": "100 * duration(union(clipped valid stage intervals)) / time_in_bed_minutes",
+                "not_equivalent_to": "Samsung sleep efficiency",
+            },
+            "stages_percent": {
+                "kind": "derived_basic",
+                "formula": "100 * stage_minutes / (light_minutes + deep_minutes + rem_minutes); awake excluded",
+            },
+            "stage_interval_validation": {
+                "kind": "derived_validation",
+                "formula": "count unknown stage values, invalid intervals, and overlaps after clipping to source-record window",
+            },
+            "awake_periods_detected": {
+                "kind": "derived_basic",
+                "formula": "count starts of contiguous official AWAKE blocks, including the first interval",
+                "not_equivalent_to": "number of conscious awakenings",
+            },
+            "rem_periods_detected": {
+                "kind": "derived_basic",
+                "formula": "count starts of contiguous official REM blocks, including the first interval",
+            },
+            "heart_rate.samples": {
+                "kind": "derived_basic",
+                "formula": "count numeric heart_rate values in time window",
+            },
+            "heart_rate.average_bpm": {
+                "kind": "derived_basic",
+                "formula": "arithmetic mean of numeric heart_rate values in time window",
+            },
+            "heart_rate.minimum_bpm": {
+                "kind": "derived_basic",
+                "formula": "minimum of numeric heart_rate values in time window",
+            },
+            "heart_rate.maximum_bpm": {
+                "kind": "derived_basic",
+                "formula": "maximum of numeric heart_rate values in time window",
+            },
+            "oxygen.samples": {
+                "kind": "derived_basic",
+                "formula": "count numeric spo2 values in time window",
+            },
+            "oxygen.average_percent": {
+                "kind": "derived_basic",
+                "formula": "arithmetic mean of numeric spo2 values in time window",
+            },
+            "snoring.source_records": {
+                "kind": "derived_basic",
+                "formula": "count snoring source records overlapping the time window",
+            },
+            "baseline_previous_source_records": {
+                "kind": "derived_basic",
+                "formula": "up to seven prior sleep source records ordered by end_time; nested means are arithmetic and differences subtract those means",
+            },
+        },
+        "field_analysis": field_analysis,
+        "coverage": coverage,
+        "medical_notice": "Analyse descriptive, sans valeur diagnostique.",
+    }
+
+
 class HealthAnalysisEngine:
     def __init__(self, cache: HealthCache, *, timezone: str | ZoneInfo = "UTC"):
         self.cache = cache
@@ -519,7 +771,6 @@ class HealthAnalysisEngine:
         ]
         hypnogram = reconcile_sleep_stages(start, end, stages)
         asleep = hypnogram["asleep"]
-        in_bed = hypnogram["in_bed"]
 
         heart = self.cache.records("com.samsung.health.heart_rate", since_ms=start, until_ms=end)
         heart_values = [
@@ -551,231 +802,22 @@ class HealthAnalysisEngine:
                 since_ms=baseline_start,
                 until_ms=baseline_end,
             )
-            asleep_by_id: dict[str, float] = defaultdict(float)
-            for row in prior_stages:
-                if isinstance(row.get("stage"), int) and row.get("stage") in {
-                    40002,
-                    40003,
-                    40004,
-                }:
-                    asleep_by_id[str(row.get("sleep_id"))] += (
-                        max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
-                    )
-            prior_asleep = []
-            prior_efficiency = []
-            for row in previous_source_records:
-                value = asleep_by_id.get(str(row.get("datauuid") or row.get("sleep_id")), 0)
-                bed = max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
-                if value:
-                    prior_asleep.append(value)
-                    if bed:
-                        prior_efficiency.append(100 * value / bed)
-            baseline = {
-                "source_records": len(previous_source_records),
-                "records_with_stages": len(prior_asleep),
-                "arithmetic_mean_stage_asleep_minutes": round(fmean(prior_asleep), 1)
-                if prior_asleep
-                else None,
-                "arithmetic_mean_derived_stage_efficiency_percent": round(
-                    fmean(prior_efficiency), 1
-                )
-                if prior_efficiency
-                else None,
-                "difference_from_record_mean_asleep_minutes": round(asleep - fmean(prior_asleep), 1)
-                if prior_asleep
-                else None,
-            }
+            baseline = _sleep_baseline(previous_source_records, prior_stages, asleep)
 
-        sources = {
-            "com.samsung.health.sleep": [source_record],
-            "com.samsung.health.sleep_stage": stages,
-            "com.samsung.health.heart_rate": heart,
-            "com.samsung.health.oxygen_saturation": oxygen_rows,
-            "com.samsung.shealth.sleep_snoring": snores,
-        }
-        field_analysis = {
-            manifest: summarize_generic(manifest, rows) for manifest, rows in sources.items()
-        }
-        observed_field_count = sum(
-            item["coverage"]["observed_fields"] for item in field_analysis.values()
+        return _summarize_sleep(
+            source_record,
+            stages,
+            heart,
+            heart_values,
+            oxygen_rows,
+            oxygen_values,
+            snores,
+            hypnogram,
+            baseline,
+            start,
+            end,
+            self.tz,
         )
-        official_field_count = sum(
-            item["coverage"]["officially_documented_fields"] for item in field_analysis.values()
-        )
-        convention_field_count = sum(
-            item["coverage"]["official_schema_convention_fields"]
-            for item in field_analysis.values()
-        )
-        apk_field_count = sum(
-            item["coverage"]["apk_documented_fields"] for item in field_analysis.values()
-        )
-        open_source_field_count = sum(
-            item["coverage"]["open_source_documented_fields"] for item in field_analysis.values()
-        )
-        return {
-            "analysis": "sleep",
-            "available": True,
-            "start": datetime.fromtimestamp(start / 1000, TZ).isoformat(),
-            "end": datetime.fromtimestamp(end / 1000, TZ).isoformat(),
-            "time_in_bed_minutes": round(in_bed, 1),
-            "asleep_minutes": round(asleep, 1),
-            "reported_efficiency_percent": source_record.get("efficiency")
-            if isinstance(source_record.get("efficiency"), (int, float))
-            else None,
-            "derived_stage_coverage_percent": round(
-                100 * hypnogram["covered_stage_minutes"] / in_bed, 1
-            )
-            if in_bed
-            else None,
-            "stages_minutes": hypnogram["minutes"],
-            "stage_interval_validation": {
-                "invalid_stage_values": hypnogram["invalid_stage_values"],
-                "invalid_intervals": hypnogram["invalid_stage_intervals"],
-                "overlap_count": hypnogram["stage_interval_overlap_count"],
-            },
-            "stages_percent": {
-                key: round(100 * value / asleep, 1) if asleep else 0
-                for key, value in hypnogram["minutes"].items()
-                if key != "awake"
-            },
-            "awake_periods_detected": hypnogram["awake_periods"],
-            "rem_periods_detected": hypnogram["rem_periods"],
-            "heart_rate": (
-                {
-                    "samples": len(heart_values),
-                    "average_bpm": round(fmean(heart_values), 1),
-                    "minimum_bpm": min(heart_values),
-                    "maximum_bpm": max(heart_values),
-                }
-                if heart_values
-                else {"available": False}
-            ),
-            "oxygen": (
-                {
-                    "samples": len(oxygen_values),
-                    "average_percent": round(fmean(oxygen_values), 1),
-                }
-                if oxygen_values
-                else {"available": False}
-            ),
-            "snoring": {"source_records": len(snores)},
-            "baseline_previous_source_records": baseline,
-            "joins": {
-                "sleep_stages": {"join_kind": "sleep_id_when_available_plus_time_window"},
-                "heart_rate": {
-                    "join_kind": "time_window_only",
-                    "meaning": "temporally concomitant measurements",
-                },
-                "oxygen_saturation": {
-                    "join_kind": "time_window_only",
-                    "meaning": "temporally concomitant measurements",
-                },
-                "snoring": {
-                    "join_kind": "time_window_only",
-                    "meaning": "temporally concomitant source records",
-                },
-            },
-            "calculations": {
-                "start": {
-                    "kind": "direct_account_field",
-                    "field": "com.samsung.health.sleep.start_time",
-                    "rendering": f"{getattr(self.tz, 'key', str(self.tz))} ISO-8601",
-                },
-                "end": {
-                    "kind": "direct_account_field",
-                    "field": "com.samsung.health.sleep.end_time",
-                    "rendering": f"{getattr(self.tz, 'key', str(self.tz))} ISO-8601",
-                },
-                "time_in_bed_minutes": {
-                    "kind": "derived_basic",
-                    "formula": "max(0, end_time - start_time) / 60000",
-                },
-                "stages_minutes": {
-                    "kind": "derived_basic",
-                    "formula": "sum valid clipped stage interval durations / 60000 grouped by official stage enum",
-                },
-                "asleep_minutes": {
-                    "kind": "derived_basic",
-                    "formula": "light_minutes + deep_minutes + rem_minutes",
-                },
-                "reported_efficiency_percent": {
-                    "kind": "direct_account_field",
-                    "field": "com.samsung.health.sleep.efficiency",
-                    "semantic_source": "apk_decompiled",
-                },
-                "derived_stage_coverage_percent": {
-                    "kind": "derived_basic",
-                    "formula": "100 * duration(union(clipped valid stage intervals)) / time_in_bed_minutes",
-                    "not_equivalent_to": "Samsung sleep efficiency",
-                },
-                "stages_percent": {
-                    "kind": "derived_basic",
-                    "formula": "100 * stage_minutes / (light_minutes + deep_minutes + rem_minutes); awake excluded",
-                },
-                "stage_interval_validation": {
-                    "kind": "derived_validation",
-                    "formula": "count unknown stage values, invalid intervals, and overlaps after clipping to source-record window",
-                },
-                "awake_periods_detected": {
-                    "kind": "derived_basic",
-                    "formula": "count starts of contiguous official AWAKE blocks, including the first interval",
-                    "not_equivalent_to": "number of conscious awakenings",
-                },
-                "rem_periods_detected": {
-                    "kind": "derived_basic",
-                    "formula": "count starts of contiguous official REM blocks, including the first interval",
-                },
-                "heart_rate.samples": {
-                    "kind": "derived_basic",
-                    "formula": "count numeric heart_rate values in time window",
-                },
-                "heart_rate.average_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "arithmetic mean of numeric heart_rate values in time window",
-                },
-                "heart_rate.minimum_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "minimum of numeric heart_rate values in time window",
-                },
-                "heart_rate.maximum_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "maximum of numeric heart_rate values in time window",
-                },
-                "oxygen.samples": {
-                    "kind": "derived_basic",
-                    "formula": "count numeric spo2 values in time window",
-                },
-                "oxygen.average_percent": {
-                    "kind": "derived_basic",
-                    "formula": "arithmetic mean of numeric spo2 values in time window",
-                },
-                "snoring.source_records": {
-                    "kind": "derived_basic",
-                    "formula": "count snoring source records overlapping the time window",
-                },
-                "baseline_previous_source_records": {
-                    "kind": "derived_basic",
-                    "formula": "up to seven prior sleep source records ordered by end_time; nested means are arithmetic and differences subtract those means",
-                },
-            },
-            "field_analysis": field_analysis,
-            "coverage": {
-                "observed_fields": observed_field_count,
-                "analyzed_fields": observed_field_count,
-                "ignored_fields": [],
-                "coverage_percent": 100.0,
-                "officially_documented_fields": official_field_count,
-                "official_schema_convention_fields": convention_field_count,
-                "apk_documented_fields": apk_field_count,
-                "open_source_documented_fields": open_source_field_count,
-                "raw_observed_fields": observed_field_count
-                - official_field_count
-                - convention_field_count
-                - apk_field_count
-                - open_source_field_count,
-            },
-            "medical_notice": "Analyse descriptive, sans valeur diagnostique.",
-        }
 
     def _activity_period(self, since_ms: int, until_ms: int) -> dict:
         rows = self.cache.records(

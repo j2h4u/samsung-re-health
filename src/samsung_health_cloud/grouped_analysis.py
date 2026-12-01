@@ -45,19 +45,7 @@ def utc_date_bounds(since_ms, until_ms, timezone):
     return start, end
 
 
-def grouped_analysis(
-    measurements,
-    *,
-    since_ms,
-    until_ms,
-    group_by,
-    timezone,
-    include_total=False,
-    category_scales=None,
-    include_numeric=True,
-):
-    """Aggregate finite measurements into local calendar buckets."""
-    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
+def _bucket_starts(since_ms, until_ms, group_by, tz):
     first = datetime.fromtimestamp(since_ms / 1000, tz).date()
     last = datetime.fromtimestamp(until_ms / 1000, tz).date()
     first_day = first
@@ -83,6 +71,23 @@ def grouped_analysis(
         else:
             current = current.replace(year=current.year + 1)
     starts.append(current)
+    return first_day, last, starts
+
+
+def grouped_analysis(
+    measurements,
+    *,
+    since_ms,
+    until_ms,
+    group_by,
+    timezone,
+    include_total=False,
+    category_scales=None,
+    include_numeric=True,
+):
+    """Aggregate finite measurements into local calendar buckets."""
+    tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
+    first_day, last, starts = _bucket_starts(since_ms, until_ms, group_by, tz)
     indices = {start: index for index, start in enumerate(starts[:-1])}
     totals = [[0, Decimal(0), None, None, 0] for _ in starts[:-1]]
     distributions = [{scope: Counter() for scope in (category_scales or {})} for _ in starts[:-1]]
