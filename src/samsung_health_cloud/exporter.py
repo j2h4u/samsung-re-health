@@ -102,16 +102,9 @@ class JsonlExporter:
         self._validate_pages(page_dir, page_index, page_hashes)
 
         if state["complete"] is True:
-            if output_path.is_symlink():
-                raise SamsungHealthCloudError("export output must not be a symlink")
-            final_hash = state.get("final_sha256")
-            if not isinstance(final_hash, str) or len(final_hash) != 64:
-                raise SamsungHealthCloudError("export checkpoint is missing final integrity data")
-            if not output_path.exists() or self._sha256_file(output_path) != final_hash:
-                rebuilt_hash = self._assemble(page_dir, output_path, page_index, page_hashes)
-                state["final_sha256"] = rebuilt_hash
-                self._save_json(state_path, state)
-            return ExportResult(output_path, record_count, page_index)
+            return self._restore_complete_export(
+                output_path, page_dir, state_path, state, page_index, record_count, page_hashes
+            )
 
         start_page_token = state.get("next_page_token")
         for payload in data_client.iter_pages(
@@ -157,6 +150,27 @@ class JsonlExporter:
         self._validate_pages(page_dir, page_index, page_hashes)
         state["final_sha256"] = self._assemble(page_dir, output_path, page_index, page_hashes)
         self._save_json(state_path, state)
+        return ExportResult(output_path, record_count, page_index)
+
+    def _restore_complete_export(
+        self,
+        output_path: Path,
+        page_dir: Path,
+        state_path: Path,
+        state: dict[str, Any],
+        page_index: int,
+        record_count: int,
+        page_hashes: list[str],
+    ) -> ExportResult:
+        if output_path.is_symlink():
+            raise SamsungHealthCloudError("export output must not be a symlink")
+        final_hash = state.get("final_sha256")
+        if not isinstance(final_hash, str) or len(final_hash) != 64:
+            raise SamsungHealthCloudError("export checkpoint is missing final integrity data")
+        if not output_path.exists() or self._sha256_file(output_path) != final_hash:
+            rebuilt_hash = self._assemble(page_dir, output_path, page_index, page_hashes)
+            state["final_sha256"] = rebuilt_hash
+            self._save_json(state_path, state)
         return ExportResult(output_path, record_count, page_index)
 
     @staticmethod

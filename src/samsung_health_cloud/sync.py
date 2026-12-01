@@ -103,6 +103,20 @@ class CacheSynchronizer:
             result["fetched_records"] += len(events.documents)
             result["event_pages"] += 1
 
+    def _sync_stream(self, manifest: ManifestInfo, result: dict) -> None:
+        checkpoint = self.cache.checkpoint(manifest.manifest_id, manifest.schema_revision)
+        if checkpoint is None:
+            checkpoint = self._bootstrap(manifest, result)
+            result["bootstrapped_manifests"] += 1
+        self._pull_changes(manifest, checkpoint, result)
+        self.cache.mark_synced(
+            manifest.manifest_id,
+            schema_revision=manifest.schema_revision,
+            synced_at=self.now_ms(),
+            record_count=self.cache.total_records(manifest.manifest_id),
+        )
+        result["synced_manifests"] += 1
+
     def _sync(
         self,
         manifests: Iterable[ManifestInfo],
@@ -152,20 +166,7 @@ class CacheSynchronizer:
                     stream_outcome = "skipped"
                     continue
                 try:
-                    checkpoint = self.cache.checkpoint(
-                        manifest.manifest_id, manifest.schema_revision
-                    )
-                    if checkpoint is None:
-                        checkpoint = self._bootstrap(manifest, result)
-                        result["bootstrapped_manifests"] += 1
-                    self._pull_changes(manifest, checkpoint, result)
-                    self.cache.mark_synced(
-                        manifest.manifest_id,
-                        schema_revision=manifest.schema_revision,
-                        synced_at=self.now_ms(),
-                        record_count=self.cache.total_records(manifest.manifest_id),
-                    )
-                    result["synced_manifests"] += 1
+                    self._sync_stream(manifest, result)
                     stream_outcome = "ok"
                 except SamsungHealthCloudError as exc:
                     if "HTTP 404" in str(exc):
