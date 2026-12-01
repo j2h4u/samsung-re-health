@@ -14,7 +14,7 @@ from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
 from .metric_definitions import field_selection_policy, load_registry
 from .metric_discovery import discover, measurement_forms
-from .serialization import project_numeric_fields, redact_raw_records
+from .record_output import project_numeric_fields, redact_raw_records
 from .state import StateStore
 
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")

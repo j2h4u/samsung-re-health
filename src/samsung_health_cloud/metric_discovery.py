@@ -25,6 +25,7 @@ from .metric_forms import (
     VITALS,
     metric_form,
 )
+from .record_output import is_visible_record_field
 from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
@@ -36,7 +37,6 @@ from .samsung_field_dictionary import (
 )
 from .scale_catalog import scales
 from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VALUES, SEMANTICS
-from .serialization import is_visible_record_field
 
 GROUPS = {
     "Activity": [
