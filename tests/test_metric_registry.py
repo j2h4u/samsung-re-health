@@ -27,6 +27,7 @@ def test_discovers_inactive_and_parent_and_skips_unchanged():
     def handler(request):
         if request.method == "GET":
             return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
+        assert request.headers["Authorization"] == "secret"
         names = json.loads(request.content)["manifest_ids"]
         requests.append((request.url.params["meta_only"], names))
         if request.url.params["meta_only"] == "true":

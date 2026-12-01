@@ -18,9 +18,8 @@ from . import ops_journal
 from .catalog_observer import _authorization
 from .catalog_refresh import _DEVICE_HEADERS
 from .exceptions import SamsungHealthCloudError
-from .manifest_resolver import _API, _MAX_NAMES, _NAME, ManifestResolver
+from .manifest_resolver import _MAX_NAMES, _NAME, ManifestResolver
 
-_FULL = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only=false"
 _BATCH = 10
 _MAX_XML = 512 * 1024
 _NAMESPACE = "http://schemas.samsung.com/2014/10/iot"
@@ -106,8 +105,7 @@ def refresh(resolver: ManifestResolver, seeds: set[str], previous: dict) -> dict
             changed.append(name)
     for offset in range(0, len(changed), _BATCH):
         batch = changed[offset:offset + _BATCH]
-        payload = resolver._request("POST", _FULL, headers={"Authorization": resolver._authorization}, body={"manifest_ids": batch})
-        rows = payload.get("list")
+        rows = resolver.full_manifests(batch)
         if not isinstance(rows, list) or len(rows) != len(batch):
             raise ValueError("incomplete manifest batch")
         found = set()

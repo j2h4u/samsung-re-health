@@ -14,7 +14,7 @@ from .exceptions import SamsungHealthCloudError
 
 _ERS = "https://ers.samsungcloud.com/ers/v1/endpoints"
 _API = "https://api.samsungcloud.com"
-_METADATA = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only=true"
+_MANIFESTS = f"{_API}/shealth/v1/manifest/get?app_id=1y90e30264&meta_only="
 _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
 _DEVICE_HEADERS = frozenset({"x-sc-device-model", "x-sc-os-type", "x-sc-os-version", "x-sc-network-mcc", "x-sc-network-mnc", "x-sc-device-csc", "x-sc-device-cc"})
 _MAX_NAMES = 1000
@@ -106,6 +106,14 @@ class ManifestResolver:
         except (httpx.HTTPError, ValueError, UnicodeError):
             raise SamsungHealthCloudError("metadata service request failed") from None
 
+    def full_manifests(self, names: list[str]) -> object:
+        """Fetch full manifest rows using the resolver's authenticated connection."""
+        payload = self._request(
+            "POST", _MANIFESTS + "false",
+            headers={"Authorization": self._authorization}, body={"manifest_ids": names},
+        )
+        return payload.get("list")
+
     def resolve(self, names: list[str] | tuple[str, ...] | set[str]) -> Resolution:
         if not names or len(names) > _MAX_NAMES or any(
             not isinstance(name, str) or len(name) > 255 or _NAME.fullmatch(name) is None
@@ -119,7 +127,7 @@ class ManifestResolver:
         entries = []
         for offset in range(0, len(requested), _BATCH):
             batch = requested[offset:offset + _BATCH]
-            payload = self._request("POST", _METADATA, headers={"Authorization": self._authorization}, body={"manifest_ids": batch})
+            payload = self._request("POST", _MANIFESTS + "true", headers={"Authorization": self._authorization}, body={"manifest_ids": batch})
             rows = payload.get("list")
             if not isinstance(rows, list):
                 raise SamsungHealthCloudError("metadata response contains no manifests")

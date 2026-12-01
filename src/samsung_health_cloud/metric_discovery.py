@@ -500,6 +500,25 @@ def field_detail(
     return result
 
 
+def _field_presence(cache, schemas: dict, manifest_id: str, field: str) -> tuple[bool, bool]:
+    policy = field_selection_policy(manifest_id, field, schemas)
+    missing_value = SCALAR_MISSING_VALUES.get((manifest_id, field))
+    numeric_present = policy != "invalid" and cache.has_field_value(
+        manifest_id, field, numeric=True, missing_value=missing_value
+    )
+    selectable = policy == "declared" or (policy == "observed" and numeric_present)
+    present = (
+        numeric_present
+        if selectable
+        else (
+            False
+            if (manifest_id, field) in FORMS
+            else cache.has_field_value(manifest_id, field)
+        )
+    )
+    return present, selectable
+
+
 def discover(
     cache,
     cache_path: Path,
@@ -541,21 +560,7 @@ def discover(
             "registry": status,
         }
     if field:
-        policy = field_selection_policy(manifest_id, field, schemas)
-        missing_value = SCALAR_MISSING_VALUES.get((manifest_id, field))
-        numeric_present = policy != "invalid" and cache.has_field_value(
-            manifest_id, field, numeric=True, missing_value=missing_value
-        )
-        selectable = policy == "declared" or (policy == "observed" and numeric_present)
-        present = (
-            numeric_present
-            if selectable
-            else (
-                False
-                if (manifest_id, field) in FORMS
-                else cache.has_field_value(manifest_id, field)
-            )
-        )
+        present, selectable = _field_presence(cache, schemas, manifest_id, field)
         active = manifest_id in {item.manifest_id for item in cache.load()}
         detail = field_detail(
             schemas,
