@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+from .cache import HealthCache
 from .child_process import JobProcess
 from .cloud_operations import synchronize
 from .config import HealthConfig
@@ -65,7 +66,10 @@ class _Server(socketserver.UnixStreamServer):
 def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> None:
     verify_directory_security(directory)
     socket_path = directory / "request.sock"
-    with SidecarLock(directory / "owner.lock"):
+    with (
+        SidecarLock(directory / "owner.lock"),
+        HealthCache(HealthConfig().cache_path).hold_wal_sidecars(),
+    ):
         store = ScheduleStore(directory / "schedule.sqlite3", job="sync")
         store.recover()
         handled_slot = store.status().handled_slot
