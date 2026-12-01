@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from conftest import seed_published_catalog
+
 from samsung_health_cloud import (
     DeviceProfile,
     HealthConfig,
@@ -9,7 +11,6 @@ from samsung_health_cloud import (
     SamsungHealthLocalClient,
     __version__,
 )
-from conftest import seed_published_catalog
 
 
 def test_package_exports():

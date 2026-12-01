@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from conftest import seed_published_catalog
 
 from samsung_health_cloud import (
     HealthConfig,
@@ -9,7 +10,6 @@ from samsung_health_cloud import (
     UsageError,
 )
 from samsung_health_cloud.cache import HealthCache
-from conftest import seed_published_catalog
 
 
 def test_local_client_analyze_sleep(tmp_path: Path):

@@ -7,11 +7,16 @@ import pytest
 from samsung_health_cloud.cache import HealthCache
 
 NAMES = [
-    "com.samsung.health.sleep", "com.samsung.health.sleep_stage",
-    "com.samsung.health.heart_rate", "com.samsung.health.oxygen_saturation",
-    "com.samsung.shealth.step_daily_trend", "com.samsung.health.exercise",
-    "com.samsung.health.weight", "com.samsung.health.blood_glucose",
-    "com.samsung.health.blood_pressure", "com.samsung.health.water_intake",
+    "com.samsung.health.sleep",
+    "com.samsung.health.sleep_stage",
+    "com.samsung.health.heart_rate",
+    "com.samsung.health.oxygen_saturation",
+    "com.samsung.shealth.step_daily_trend",
+    "com.samsung.health.exercise",
+    "com.samsung.health.weight",
+    "com.samsung.health.blood_glucose",
+    "com.samsung.health.blood_pressure",
+    "com.samsung.health.water_intake",
 ]
 
 
