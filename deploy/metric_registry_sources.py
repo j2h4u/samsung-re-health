@@ -6,8 +6,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import selectors
+import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 import zipfile
 from contextlib import closing
 from pathlib import Path
@@ -17,13 +21,15 @@ _NAME = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+\Z")
 _ARCHIVE_NAME = re.compile(
     r"(com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+)\.\d{8,20}\.csv\Z"
 )
-_ARCHIVE_FILE = re.compile(r"samsunghealth_.*\.zip\Z", re.IGNORECASE)
+_ARCHIVE_FILE = re.compile(r"samsunghealth_.*\.(?:zip|7z)\Z", re.IGNORECASE)
 _MAX_NAMES = 1000
 _MAX_APKS = 1000
 _MAX_ARCHIVE_MEMBERS = 250_000
 _MAX_APK_MEMBERS = 50_000
 _MAX_XML_BYTES = 16 * 1024 * 1024
 _MAX_TEXT_BYTES = 1024 * 1024
+_MAX_LISTING_BYTES = 64 * 1024 * 1024
+_MAX_LISTING_SECONDS = 60
 
 
 class SourceError(Exception):
@@ -60,6 +66,47 @@ def _read_cache(path: Path, names: set[str]) -> None:
         raise SourceError("cache") from exc
 
 
+def _seven_zip_names(archive: Path):
+    executable = shutil.which("7zz") or shutil.which("7za")
+    if not executable:
+        raise SourceError("archive")
+    process = subprocess.Popen(
+        [executable, "l", "-slt", "-ba", "-p-", "--", str(archive)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + _MAX_LISTING_SECONDS
+    total = 0
+    pending = b""
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0 or not selector.select(timeout):
+                    raise SourceError("archive")
+                chunk = process.stdout.read1(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_LISTING_BYTES:
+                    raise SourceError("archive")
+                pending += chunk
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                if len(pending) > _MAX_TEXT_BYTES:
+                    raise SourceError("archive")
+                for line in lines:
+                    if line.startswith(b"Path = "):
+                        yield line[7:].decode("utf-8")
+            if pending or process.wait(timeout=max(0, deadline - time.monotonic())):
+                raise SourceError("archive")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        process.stdout.close()
+
+
 def _read_archives(directory: Path, names: set[str]) -> None:
     if not directory.exists():
         return
@@ -70,6 +117,14 @@ def _read_archives(directory: Path, names: set[str]) -> None:
         if len(archives) > _MAX_APKS:
             raise SourceError("archive")
         for archive in archives:
+            if archive.suffix.lower() == ".7z":
+                for count, filename in enumerate(_seven_zip_names(archive), 1):
+                    if count > _MAX_ARCHIVE_MEMBERS:
+                        raise SourceError("archive")
+                    match = _ARCHIVE_NAME.fullmatch(Path(filename).name)
+                    if match:
+                        _add_name(names, match.group(1))
+                continue
             with zipfile.ZipFile(archive) as zipped:
                 members = zipped.infolist()
                 if len(members) > _MAX_ARCHIVE_MEMBERS:
@@ -78,7 +133,7 @@ def _read_archives(directory: Path, names: set[str]) -> None:
                     match = _ARCHIVE_NAME.fullmatch(Path(member.filename).name)
                     if match:
                         _add_name(names, match.group(1))
-    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+    except (OSError, UnicodeError, zipfile.BadZipFile, RuntimeError, subprocess.TimeoutExpired) as exc:
         raise SourceError("archive") from exc
 
 
@@ -109,13 +164,13 @@ def _xml_root_id(data: bytes) -> str | None:
     return root_id
 
 
-def _read_source_dir(directory: Path, names: set[str]) -> None:
+def _read_source_dir(directory: Path, names: set[str], *, suffix: str | None = None) -> None:
     if not directory.exists():
         return
     try:
         if not directory.is_dir():
             raise SourceError("source")
-        apks = sorted(directory.glob("*.apk"))
+        apks = sorted(directory.glob("*.apk")) if suffix in (None, "apk") else []
         if len(apks) > _MAX_APKS:
             raise SourceError("source")
         for apk in apks:
@@ -141,7 +196,7 @@ def _read_source_dir(directory: Path, names: set[str]) -> None:
                     if not _valid_name(root_id):
                         raise SourceError("source")
                     _add_name(names, root_id)
-        for path in sorted(directory.glob("*.txt")):
+        for path in sorted(directory.glob("*.txt")) if suffix in (None, "txt") else []:
             if path.stat().st_size > _MAX_TEXT_BYTES:
                 raise SourceError("source")
             with path.open("rb") as stream:
@@ -173,11 +228,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache", required=True, type=Path)
     parser.add_argument("--archive-dir", required=True, type=Path)
     parser.add_argument("--source-dir", required=True, type=Path)
+    parser.add_argument("--report-against", type=Path, metavar="REGISTRY")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(discover(args.cache, args.archive_dir, args.source_dir)))
+        if args.report_against:
+            if args.report_against.stat().st_size > _MAX_LISTING_BYTES:
+                raise SourceError("registry")
+            registry = json.loads(args.report_against.read_bytes())
+            if not isinstance(registry, dict) or not isinstance(registry.get("names"), list):
+                raise SourceError("registry")
+            saved: set[str] = set()
+            for name in registry["names"]:
+                if not _valid_name(name):
+                    raise SourceError("registry")
+                _add_name(saved, name)
+            sources: dict[str, set[str]] = {key: set() for key in ("cache", "archive", "apk", "name_lists")}
+            _read_cache(args.cache, sources["cache"])
+            _read_archives(args.archive_dir, sources["archive"])
+            _read_source_dir(args.source_dir, sources["apk"], suffix="apk")
+            _read_source_dir(args.source_dir, sources["name_lists"], suffix="txt")
+            print(json.dumps({
+                "missing_from_registry": {key: sorted(value - saved) for key, value in sources.items()},
+                "account_presence": "unverified",
+            }))
+        else:
+            print(json.dumps(discover(args.cache, args.archive_dir, args.source_dir)))
     except SourceError as exc:
         print(str(exc), file=sys.stderr)
+        return 2
+    except (OSError, UnicodeError, ValueError):
+        print("invalid registry", file=sys.stderr)
         return 2
     return 0
 

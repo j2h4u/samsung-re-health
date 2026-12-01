@@ -152,3 +152,49 @@ def test_cli_emits_only_sorted_json_names(tmp_path: Path) -> None:
     )
     assert json.loads(result.stdout) == ["com.samsung.health.steps"]
     assert result.stderr == ""
+
+
+def test_7z_archive_names_only_and_member_limit(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    binary = shutil.which("7zz") or shutil.which("7za")
+    if not binary:
+        pytest.skip("7zip is not installed")
+    source = tmp_path / "com.samsung.health.steps.20260508123456.csv"
+    source.write_text("private rows")
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    subprocess.run([binary, "a", str(archives / "samsunghealth_export.7z"), str(source)],
+                   check=True, stdout=subprocess.DEVNULL)
+    source.unlink()
+    assert discover(tmp_path / "none", archives, tmp_path / "none") == ["com.samsung.health.steps"]
+    monkeypatch.setattr(registry_sources, "_MAX_ARCHIVE_MEMBERS", 0)
+    with pytest.raises(SourceError, match="invalid archive source"):
+        discover(tmp_path / "none", archives, tmp_path / "none")
+
+
+def test_7z_failure_is_sanitized(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    (archives / "samsunghealth_private.7z").write_text("private content")
+    with pytest.raises(SourceError, match="invalid archive source") as error:
+        discover(tmp_path / "none", archives, tmp_path / "none")
+    assert "private" not in str(error.value)
+
+
+def test_report_compares_sources_and_marks_account_unverified(tmp_path: Path) -> None:
+    source_dir = tmp_path / "sources"
+    source_dir.mkdir()
+    _write_apk(source_dir / "test.apk", ("assets/datamanifest/a.xml", '<manifest id="com.samsung.health.a"/>'))
+    (source_dir / "names.txt").write_text("com.samsung.health.b\n")
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"names": ["com.samsung.health.b"]}))
+    result = subprocess.run(
+        [sys.executable, str(Path(registry_sources.__file__)), "--cache", str(tmp_path / "none"),
+         "--archive-dir", str(tmp_path / "none"), "--source-dir", str(source_dir),
+         "--report-against", str(registry)], capture_output=True, text=True, check=True,
+    )
+    report = json.loads(result.stdout)
+    assert report["missing_from_registry"]["apk"] == ["com.samsung.health.a"]
+    assert report["missing_from_registry"]["name_lists"] == []
+    assert report["account_presence"] == "unverified"
