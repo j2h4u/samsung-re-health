@@ -12,6 +12,117 @@ WEIGHT = "com.samsung.health.weight"
 SCORE = "com.samsung.shealth.vitality_score"
 
 
+def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (SCORE,))
+    units = {
+        **{
+            base + suffix: unit
+            for base, unit in (
+                ("mvpa_time", "ms"),
+                ("mvpa_impulse", "bpm"),
+                ("activity_balance", "ratio"),
+            )
+            for suffix in (
+                "",
+                "_range_min",
+                "_range_max",
+                "_optimal_range_min",
+                "_optimal_range_max",
+            )
+        },
+        **{
+            field: None
+            for field in (
+                "activity_balance_short_term_activity",
+                "activity_balance_long_term_activity",
+                "active_time_scale",
+                "mvpa_time_scale",
+                "mvpa_impulse_scale",
+                "activity_balance_scale",
+            )
+        },
+    }
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    SCORE: {
+                        "fields": [
+                            {"path": [field], "type": "float"} for field in (*units, "total_score")
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    cache.upsert_documents(
+        SCORE,
+        [
+            {"data": {"datauuid": "one", "day_time": 1704067200000, **dict.fromkeys(units, 0)}},
+            {
+                "data": {
+                    "datauuid": "two",
+                    "day_time": 1704153600000,
+                    "total_score": 1,
+                    **dict.fromkeys(units, None),
+                }
+            },
+        ],
+    )
+    server = create_mcp_server(
+        HealthConfig(cache_path=path, timezone="America/Los_Angeles"), allow_records=True
+    )
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    inventory = call("inventory", {"manifest_id": SCORE})
+    table = next(
+        t
+        for t in inventory["sql_tables"]
+        if t["name"] == "com_samsung_shealth_vitality_score_scalars"
+    )
+    columns = {c["name"]: c for c in table["columns"]}
+    for field, unit in units.items():
+        detail = call("inventory", {"manifest_id": SCORE, "field": field})
+        result = call(
+            "analyze",
+            {
+                "health_type": SCORE,
+                "field": field,
+                "group_by": "day",
+                "since": "2024-01-01",
+                "until": "2024-01-02",
+            },
+        )
+        assert detail["unit"] == columns[field]["unit"] == result["unit"] == unit
+        assert (
+            detail["unit_status"]
+            == columns[field]["unit_status"]
+            == result["unit_status"]
+            == ("known" if unit else "unknown")
+        )
+        assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0), (0, None)]
+    rows = call(
+        "query",
+        {
+            "sql": "SELECT day, mvpa_time FROM com_samsung_shealth_vitality_score_scalars ORDER BY day",
+            "tables": [table["name"]],
+            "since": "2024-01-01",
+            "until": "2024-01-02",
+        },
+    )["rows"]
+    assert rows == [["2024-01-01", 0], ["2024-01-02", None]]
+
+
 def test_discovery_and_selected_records(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)

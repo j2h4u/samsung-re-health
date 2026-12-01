@@ -63,6 +63,12 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   Search `Energy Score` in `inventory` to find the total and the four component scores. For calendar analysis, use the `com.samsung.shealth.vitality_score` manifest with `sleep_score`, `activity_score`, `shr_score` (sleeping heart rate score), or `shrv_score` (sleeping heart rate variability score). The same fields are in `com_samsung_shealth_vitality_score_scalars` and use Samsung's calendar date. The component values are scores.
 
+  The same daily table includes the duration of moderate to vigorous activity (`mvpa_time`, milliseconds), the activity intensity shown by Samsung in bpm (`mvpa_impulse`), and the ratio of short-term to long-term activity (`activity_balance`). Each has the bounds provided by Samsung. The original values keep their source units and precision.
+
+  `com.samsung.shealth.calories_burned` exposes daily active calories, resting calories, the thermic effect of food, and Samsung's exercise calories when present. Each field uses kcal and keeps the value provided by Samsung.
+
+  `com.samsung.shealth.alerted_heart_rate` exposes alert intervals, thresholds and the original high or low alert code in SQL. The `binning_data.heart_rate`, `binning_data.heart_rate_min` and `binning_data.heart_rate_max` forms support calendar analysis and SQL using the timestamp of each measurement.
+
   The `com.samsung.shealth.sleep_combined` manifest offers sleep cycle count (`sleep_cycle`), awake time percentage (`movement_awakening`), deep sleep percentage (`physical_recovery`), and REM sleep consistency percentage (`mental_recovery`). Use these fields in `inventory`, `analyze`, or the `com_samsung_shealth_sleep_combined_scalars` SQL table. The record is grouped by the start of the session in the configured timezone.
 
   The blood pressure manifest exposes `systolic`, `diastolic` and `mean` in mmHg. A zero in the source `mean` field is treated as missing. Exercise `sweat_loss` is in mL. Oxygen saturation session `min` and `max` are percentages, and `low_duration` is time below 90% in seconds. Skin temperature `baseline`, `lower_bound`, `upper_bound`, `min` and `max` are in °C.

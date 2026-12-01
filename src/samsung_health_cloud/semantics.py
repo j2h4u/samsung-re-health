@@ -229,6 +229,75 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ),
         )
     },
+    **{
+        (ENERGY_SCORE, field + suffix): {
+            "meaning": meaning + label,
+            "unit": unit,
+            "provenance": {
+                "status": "apk_decompiled",
+                "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1",
+                "apk_version": "7.1.4.003",
+                "caveat": "The app displays the time in minutes and labels activity intensity in bpm; its calculation is not documented.",
+            },
+        }
+        for field, meaning, unit in (
+            ("mvpa_time", "Moderate to vigorous activity time", "ms"),
+            ("mvpa_impulse", "Samsung activity intensity labeled bpm", "bpm"),
+        )
+        for suffix, label in (
+            ("", ""),
+            ("_range_min", " range minimum"),
+            ("_range_max", " range maximum"),
+            ("_optimal_range_min", " optimal range minimum"),
+            ("_optimal_range_max", " optimal range maximum"),
+        )
+    },
+    **{
+        (ENERGY_SCORE, "activity_balance" + suffix): {
+            "meaning": "Samsung activity balance ratio" + label,
+            "unit": "ratio",
+            "provenance": {
+                "status": "observed_local_payload",
+                "source": "Activity balance agrees with short-term divided by long-term activity in 604 observed records; bounds share the chart scale.",
+            },
+        }
+        for suffix, label in (
+            ("", ""),
+            ("_range_min", " range minimum"),
+            ("_range_max", " range maximum"),
+            ("_optimal_range_min", " optimal range minimum"),
+            ("_optimal_range_max", " optimal range maximum"),
+        )
+    },
+    **{
+        (ENERGY_SCORE, field): _registry(meaning)
+        for field, meaning in (
+            (
+                "activity_balance_short_term_activity",
+                "Short-term activity used in Samsung activity balance; unit unknown",
+            ),
+            (
+                "activity_balance_long_term_activity",
+                "Long-term activity used in Samsung activity balance; unit unknown",
+            ),
+        )
+    },
+    **{
+        (ENERGY_SCORE, f"{field}_scale"): {
+            "meaning": f"Samsung {label} chart scale parameter; measurement unit unknown",
+            "provenance": {
+                "status": "apk_decompiled",
+                "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1 chart rendering",
+                "apk_version": "7.1.4.003",
+            },
+        }
+        for field, label in (
+            ("active_time", "active time"),
+            ("mvpa_time", "MVPA time"),
+            ("mvpa_impulse", "MVPA intensity"),
+            ("activity_balance", "activity balance"),
+        )
+    },
     (EXERCISE_MAX_HEART_RATE, "at_heart_rate"): _registry(
         "Exercise aerobic threshold heart rate", unit="bpm"
     ),

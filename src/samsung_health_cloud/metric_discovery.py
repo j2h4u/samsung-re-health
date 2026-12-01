@@ -171,6 +171,20 @@ def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
         return "invalid"
     if unit:
         return "declared"
+    if (
+        manifest_id == ENERGY_SCORE
+        and numeric_type
+        and field
+        in {
+            "activity_balance_short_term_activity",
+            "activity_balance_long_term_activity",
+            "active_time_scale",
+            "mvpa_time_scale",
+            "mvpa_impulse_scale",
+            "activity_balance_scale",
+        }
+    ):
+        return "observed"
     if (manifest_id, field) == (
         "com.samsung.shealth.tracker.floors_day_summary",
         "floor_count",
