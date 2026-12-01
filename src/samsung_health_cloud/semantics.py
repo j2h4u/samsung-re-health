@@ -159,6 +159,11 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ("run_time", "Samsung daily running time", "ms"),
             ("floor_count", "Samsung daily floor count", "count"),
             ("move_hourly_count", "Samsung daily move hourly count", "count"),
+            ("exercise_time_target", "Samsung daily exercise time goal", "min"),
+            ("exercise_calorie_target", "Samsung daily exercise calorie goal", "kcal"),
+            ("dynamic_active_time_target", "Samsung daily dynamic active time goal", "min"),
+            ("floors_target", "Samsung daily floors goal", "count"),
+            ("move_hourly_target", "Samsung daily move hourly goal", "count"),
         )
     },
     ("com.samsung.shealth.activity.day_summary", "longest_active_time"): {

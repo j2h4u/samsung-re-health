@@ -1016,6 +1016,11 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
         "longest_active_time": "ms",
         "floor_count": "count",
         "move_hourly_count": "count",
+        "exercise_time_target": "min",
+        "exercise_calorie_target": "kcal",
+        "dynamic_active_time_target": "min",
+        "floors_target": "count",
+        "move_hourly_target": "count",
     }
     with cache._connect() as db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
@@ -1055,7 +1060,7 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
     ) as rows:
         row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
     assert row["day"] == "2024-01-01"
-    assert [row[field] for field in units] == list(range(5))
+    assert [row[field] for field in units] == list(range(len(units)))
     with SamsungHealthLocalClient(config) as client:
         for index, (field, unit) in enumerate(units.items()):
             result = client.analyze(
