@@ -17,9 +17,11 @@ def events(monkeypatch):
     return recorded
 
 
-def test_tool_and_refresh_events_are_private_and_correlated(events):
+def test_tool_and_refresh_events_are_private_and_correlated(events, monkeypatch):
+    from samsung_health_cloud.mcp_server import SamsungHealthMcpServer
+
+    monkeypatch.setattr(SamsungHealthMcpServer, "_tool_status", lambda self: {"private": "secret"})
     server = create_mcp_server()
-    server._tools["status"]["handler"] = lambda: {"private": "secret"}
     assert invoke_tool(server, "status", {})["ok"]
     assert events[-1][1]["outcome"] == "ok"
     assert "secret" not in str(events)
