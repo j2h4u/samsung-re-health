@@ -56,3 +56,17 @@ def test_admission_race_catchup_recovery_and_outcomes(tmp_path):
     other.finish(timed_out.id, "timeout", now)
     assert other.status().latest.outcome == "timeout"
     assert other.status().last_success is None
+
+
+def test_budget_exhaustion_is_a_distinct_outcome(tmp_path):
+    from datetime import UTC, datetime
+
+    from samsung_health_cloud.schedule_store import ScheduleStore
+
+    store = ScheduleStore(tmp_path / "state.sqlite3")
+    now = datetime.now(UTC)
+    run = store.admit(now)
+    store.claim(now)
+    store.finish(run.id, "budget_exhausted", now)
+    assert store.status().latest.outcome == "budget_exhausted"
+    assert store.status().last_success is None

@@ -128,7 +128,7 @@ class ScheduleStore:
                 raise ValueError("run is not running")
 
     def finish(self, run_id: str, outcome: str, now: datetime) -> Run:
-        if outcome not in {"success", "partial", "error", "timeout"}:
+        if outcome not in {"success", "partial", "error", "timeout", "budget_exhausted"}:
             raise ValueError("invalid outcome")
         finished = _stamp(now)
         with self._connect() as db:
