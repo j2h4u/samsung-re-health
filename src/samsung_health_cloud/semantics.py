@@ -18,6 +18,7 @@ SLEEP_STAGE = "https://developer.samsung.com/health/android/data/api-reference/c
 HEART_RATE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.HeartRate.html"
 OXYGEN = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.OxygenSaturation.html"
 EXERCISE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Exercise.html"
+NUTRITION_SOURCE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Nutrition.html"
 STEPS = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.StepDailyTrend.html"
 WEIGHT = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Weight.html"
 
@@ -238,6 +239,7 @@ SEMANTICS: dict[tuple[str, str], dict] = {
     **{
         (NUTRITION, field): _registry(meaning, unit=unit)
         for field, meaning, unit in (
+            ("total_fat", "Total fat intake", "g"),
             ("carbohydrate", "Carbohydrate intake", "g"),
             ("protein", "Protein intake", "g"),
             ("dietary_fiber", "Dietary fiber intake", "g"),
@@ -257,6 +259,7 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ("vitamin_d", "Vitamin D as a share of recommended daily intake", "percent"),
         )
     },
+    (NUTRITION, "calorie"): _official("Calories consumed", NUTRITION_SOURCE, unit="kcal"),
     ("com.samsung.shealth.breathing", "cycle"): _registry(
         "Number of cycles in the breathing exercise", unit="count"
     ),
@@ -302,7 +305,16 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
         for field, label in ENERGY_SCORE_COMPONENTS.items()
     },
+    (ENERGY_SCORE, "total_score"): _registry("Samsung Energy Score", unit="score"),
     (SLEEP_COMBINED, "sleep_cycle"): _registry("Number of sleep cycles", unit="count"),
+    **{
+        (SLEEP_COMBINED, field): _registry(meaning, unit="min")
+        for field, meaning in (
+            ("sleep_duration", "Total sleep recording time"),
+            ("total_rem_duration", "Total REM sleep duration"),
+            ("total_light_duration", "Total light sleep duration"),
+        )
+    },
     (SLEEP_COMBINED, "movement_awakening"): _registry(
         "Percentage of the sleep session spent awake", unit="percent"
     ),

@@ -1,6 +1,6 @@
 import pytest
 
-from samsung_health_cloud.metric_discovery import field_selection_policy
+from samsung_health_cloud.metric_discovery import field_detail, field_selection_policy
 from samsung_health_cloud.semantics import field_semantics
 
 
@@ -14,6 +14,11 @@ from samsung_health_cloud.semantics import field_semantics
         ("com.samsung.shealth.vitality.nap_data", "score_before", "score"),
         ("com.samsung.shealth.vitality.nap_data", "score_after", "score"),
         ("com.samsung.health.antioxidant", "antioxidant", "score"),
+        ("com.samsung.health.nutrition", "total_fat", "g"),
+        ("com.samsung.shealth.vitality_score", "total_score", "score"),
+        ("com.samsung.shealth.sleep_combined", "sleep_duration", "min"),
+        ("com.samsung.shealth.sleep_combined", "total_rem_duration", "min"),
+        ("com.samsung.shealth.sleep_combined", "total_light_duration", "min"),
     ],
 )
 def test_registry_units_are_exact_and_selectable(manifest, field, unit):
@@ -29,6 +34,17 @@ def test_antioxidant_level_is_an_enum_without_a_unit():
     assert semantic["enum"] == {0: "very_low", 1: "low", 2: "adequate"}
     assert semantic["enum_exhaustive"] is True
     assert "unit" not in semantic
+    detail = field_detail(
+        {"com.samsung.health.antioxidant": {"fields": [{"path": ["level"], "type": "int"}]}},
+        "com.samsung.health.antioxidant",
+        "level",
+        False,
+        False,
+        True,
+        True,
+        False,
+    )
+    assert detail["unit"] is None and detail["unit_status"] == "not_applicable"
 
 
 def test_activity_level_is_an_enum_without_a_unit():

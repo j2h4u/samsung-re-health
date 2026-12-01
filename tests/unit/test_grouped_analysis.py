@@ -104,6 +104,7 @@ def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     }
     result = invoke_tool(server, "analyze", args)
     assert result["ok"] is True
+    assert result["data"]["unit"] == "kg"
     assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [70, None, 74]
     assert invoke_tool(server, "analyze", {**args, "field": "datauuid"})["ok"] is False
     assert invoke_tool(server, "analyze", {**args, "period": "week"})["ok"] is False
@@ -150,6 +151,7 @@ def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
             group_by="day",
         )
     assert result["unreadable_records"] == 3
+    assert result["unit"] == "bpm"
     assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 72)]
 
 

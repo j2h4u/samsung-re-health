@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from .cache import HealthCache
 from .exceptions import SamsungHealthCloudError
 from .grouped_analysis import utc_date_bounds
-from .metric_discovery import field_selection_policy, load_registry
+from .metric_discovery import field_selection_policy, load_registry, metric_unit
 from .metric_forms import (
     DESCRIBED_FORMS,
     EXERCISE,
@@ -380,9 +380,7 @@ def sql_datasets(
                 and scale is None
             ):
                 continue
-            unit = SEMANTICS.get((mid, field), {}).get("unit") or item.get("attributes", {}).get(
-                "unit"
-            )
+            unit = metric_unit(mid, field, item)
             fields.extend(_category_columns(mid, field, field))
             fields.append(
                 SqlColumn(

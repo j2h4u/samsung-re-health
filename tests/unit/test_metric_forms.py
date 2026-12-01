@@ -181,6 +181,7 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
         "field": "binning_data.score",
         "time_basis": "instant",
         "provenance": "observed_local_payload",
+        "unit": "score",
     }
     assert detail["local"]["available"] is None
     assert detail["grouped_analysis_supported"] is True

@@ -19,7 +19,7 @@ from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import CategoryObservation, grouped_analysis, utc_date_bounds
-from .metric_discovery import field_selection_policy, load_registry
+from .metric_discovery import field_selection_policy, load_registry, metric_unit
 from .metric_forms import UnreadableMeasurementPayload, _number, iter_measurements, metric_form
 from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
 from .scsp import ScspIdentity
@@ -255,8 +255,8 @@ class SamsungHealthLocalClient:
             include_numeric = scale is None or isinstance(scale, ScoreCategoryScale)
             missing_value = SCALAR_MISSING_VALUES.get((manifest, field))
 
+            schemas, _ = load_registry(self.config.cache_path)
             if form.shape == "scalar" and scale is None:
-                schemas, _ = load_registry(self.config.cache_path)
                 policy = field_selection_policy(manifest, field, schemas)
                 if policy == "invalid" or (
                     policy == "observed"
@@ -318,6 +318,18 @@ class SamsungHealthLocalClient:
             result = {
                 "manifest_id": manifest,
                 "field": field,
+                "unit": metric_unit(
+                    manifest,
+                    field,
+                    next(
+                        (
+                            item
+                            for item in schemas.get(manifest, {}).get("fields", [])
+                            if item.get("path") == field.split(".")
+                        ),
+                        None,
+                    ),
+                ),
                 "group_by": group_by,
                 "timezone": str(self.config.timezone),
                 "since": since,

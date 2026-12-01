@@ -52,14 +52,30 @@ DAILY = {
 }
 AGES = "com.samsung.health.advanced_glycation_endproduct"
 
-# These paths are supported by observed payload shapes, not inferred from names.
+# Paths are supported by observed payload shapes; units follow documented measurements.
+_SERIES_UNITS = {
+    STRESS: "score",
+    HRV: "ms",
+    "com.samsung.health.heart_rate": "bpm",
+    "com.samsung.health.oxygen_saturation": "percent",
+    "com.samsung.health.skin_temperature": "°C",
+    "com.samsung.health.respiratory_rate": "breaths/min",
+}
+_EXERCISE_UNITS = {
+    "heart_rate": "bpm",
+    "speed": "m/s",
+    "distance": "m",
+    "cadence": "count/min",
+    "calorie": "kcal",
+    "percent_of_vo2max": "percent",
+}
 FORMS = {
     (manifest, f"{source}.{key}"): MetricForm(
         f"{source}.{key}",
         "points" if source == "live_data" else "intervals",
         source,
         key,
-        unit="ms" if manifest == HRV else None,
+        unit=_EXERCISE_UNITS.get(key) if manifest == EXERCISE else _SERIES_UNITS.get(manifest),
     )
     for manifest, source, keys in (
         (STRESS, "binning_data", ("score", "score_min", "score_max")),

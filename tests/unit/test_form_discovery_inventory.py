@@ -1,11 +1,61 @@
 import json
 
+import pytest
 from conftest import seed_published_catalog
 
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 from samsung_health_cloud.metric_discovery import field_detail, field_selection_policy
+from samsung_health_cloud.metric_forms import FORMS
+from samsung_health_cloud.sql_datasets import sql_datasets
+
+
+@pytest.mark.parametrize(
+    "manifest,field,unit",
+    [
+        ("com.samsung.health.exercise", "live_data.speed", "m/s"),
+        ("com.samsung.health.exercise", "live_data.cadence", "count/min"),
+        ("com.samsung.health.exercise", "live_data.calorie", "kcal"),
+        ("com.samsung.health.exercise", "live_data.percent_of_vo2max", "percent"),
+        ("com.samsung.health.exercise", "location_data.altitude", None),
+        ("com.samsung.health.heart_rate", "binning_data.heart_rate", "bpm"),
+        ("com.samsung.health.hrv", "binning_data.rmssd", "ms"),
+        ("com.samsung.health.oxygen_saturation", "binning.spo2", "percent"),
+        ("com.samsung.health.skin_temperature", "binning_data.mean", "°C"),
+        ("com.samsung.health.respiratory_rate", "binning_data.respiratory_rate", "breaths/min"),
+        ("com.samsung.shealth.stress", "binning_data.score", "score"),
+    ],
+)
+def test_nested_units_agree_across_inventory_sql_and_analysis(tmp_path, manifest, field, unit):
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    forms = invoke_tool(server, "inventory", {"manifest_id": manifest})["data"]["measurement_forms"]
+    form = next(item for item in forms if item["field"] == field)
+    tables = sql_datasets(cache, path, manifest_id=manifest).values()
+    column = next(
+        column for table in tables for column in table.columns if column.source_path == field
+    )
+    result = invoke_tool(
+        server,
+        "analyze",
+        {
+            "health_type": manifest,
+            "field": field,
+            "since": "2024-01-01",
+            "until": "2024-01-01",
+            "group_by": "day",
+        },
+    )
+    assert result["ok"]
+    assert detail["unit"] == form.get("unit") == column.unit == result["data"]["unit"] == unit
+    assert detail["unit_status"] == ("known" if unit else "unknown")
+    assert FORMS[manifest, field].unit == unit
 
 
 def test_forms_are_discoverable_without_registry_or_payload_decode(tmp_path):
@@ -21,6 +71,7 @@ def test_forms_are_discoverable_without_registry_or_payload_decode(tmp_path):
         "time_basis": "instant",
         "provenance": "observed_local_payload",
         "grouped_analysis_supported": True,
+        "unit": "bpm",
     }
     detail = invoke_tool(
         server, "inventory", {"manifest_id": result["manifest_id"], "field": form["field"]}

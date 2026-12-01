@@ -22,6 +22,7 @@ from .samsung_field_dictionary import (
     CATEGORY_SCALES,
     MYOTEST_OVERALL,
     MYOTEST_SCORE,
+    CategoryScale,
     myotest_field,
     myotest_field_path,
     myotest_value_fields,
@@ -289,6 +290,17 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
     return {"registry": status, "group_source": GROUP_SOURCE, "groups": groups}
 
 
+def metric_unit(manifest_id: str, field: str, declared: dict | None = None) -> str | None:
+    form = FORMS.get((manifest_id, field)) or DESCRIBED_FORMS.get((manifest_id, field))
+    if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
+        return "count"
+    return (
+        SEMANTICS.get((manifest_id, field), {}).get("unit")
+        or (form.unit if form else None)
+        or (declared or {}).get("attributes", {}).get("unit")
+    )
+
+
 def search(schemas: dict, status: str, query: str, limit: int, offset: int, local=None) -> dict:
     needle = normalize(query)
     if not needle:
@@ -349,13 +361,7 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                             "manifest_id": name,
                             "field": path,
                             "description": descriptions[0].get("text") if descriptions else None,
-                            "unit": item.get("attributes", {}).get("unit")
-                            or semantic.get("unit")
-                            or getattr(
-                                FORMS.get((name, path)) or DESCRIBED_FORMS.get((name, path)),
-                                "unit",
-                                None,
-                            ),
+                            "unit": metric_unit(name, path, item),
                             **({"display_name": f"Energy Score: {component}"} if component else {}),
                         },
                     )
@@ -521,7 +527,7 @@ def field_detail(
         "provenance": schema.get("provenance"),
         "description": match.get("descriptions", []),
         "type": match.get("type"),
-        "unit": match.get("attributes", {}).get("unit"),
+        "unit": metric_unit(manifest_id, field, match),
         "formula": match.get("formula"),
         "local": {
             "available": present,
@@ -610,8 +616,6 @@ def field_detail(
                 "category_column": "score_category",
                 "workout_rating_table": "running_dynamics_ratings",
             }
-    if (manifest_id, field) == ("com.samsung.shealth.tracker.floors_day_summary", "floor_count"):
-        result["unit"] = result["unit"] or "count"
     if pilot:
         result["formula"] = {
             "expression": "body fat mass / total body mass * 100",
@@ -627,6 +631,14 @@ def field_detail(
             "formula": "Samsung does not document the full formula",
             "source": ENERGY_SOURCE,
         }
+    if definition or (manifest_id, field) in FORMS or selectable or "enum" in semantic or scale:
+        result["unit_status"] = (
+            "known"
+            if result["unit"] is not None
+            else "not_applicable"
+            if "enum" in semantic or isinstance(scale, CategoryScale)
+            else "unknown"
+        )
     return result
 
 
