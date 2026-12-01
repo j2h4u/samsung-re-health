@@ -119,6 +119,11 @@ FOOD_INFO = "com.samsung.health.food_info"
 FOOD_INTAKE = "com.samsung.health.food_intake"
 FOOD_INFO_SOURCE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.FoodInfo.html"
 FOOD_INTAKE_SOURCE = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.FoodIntake.html"
+FOOD_SERVING_BASIS = {
+    "status": "apk_decompiled",
+    "source": "Samsung Health NutritionDataTypeHandler.updateDataPoint and getAmount; FoodDishEntity and its Food Info writer",
+    "apk_version": "7.1.4.003",
+}
 EXERCISE_MAX_HEART_RATE = "com.samsung.shealth.exercise.max_heart_rate"
 VITALS_MEASUREMENTS = {
     "shr": ("sleeping heart rate", "bpm"),
@@ -194,9 +199,11 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         },
     },
     **{
-        (FOOD_INFO, field): _official(
-            f"Food information: {label}; see serving fields", FOOD_INFO_SOURCE, unit=unit
-        )
+        (FOOD_INFO, field): {
+            "meaning": f"Food information per recorded serving: {label}",
+            "unit": unit,
+            "provenance": FOOD_SERVING_BASIS,
+        }
         for field, label, unit in (
             *(
                 (field, field.replace("_", " "), "g")
@@ -235,9 +242,6 @@ SEMANTICS: dict[tuple[str, str], dict] = {
     (FOOD_INFO, "default_number_of_serving_unit"): _registry(
         "Default number of serving units", unit="count"
     ),
-    (FOOD_INFO, "added_sugar"): _registry(
-        "Food information: added sugar; see serving fields", unit="g"
-    ),
     (FOOD_INFO, "metric_serving_amount"): _official(
         "Serving quantity; its unit is supplied in metric_serving_unit", FOOD_INFO_SOURCE
     ),
@@ -247,10 +251,14 @@ SEMANTICS: dict[tuple[str, str], dict] = {
     (FOOD_INTAKE, "amount"): _official(
         "Entered food quantity; its unit is supplied in unit", FOOD_INTAKE_SOURCE
     ),
-    (FOOD_INTAKE, "unit"): _official(
-        "Quantity unit code: 120001 default serving, 120002 gram, 120003 ounce, 120004 kilocalorie, -1 undefined; other codes are unknown",
-        FOOD_INTAKE_SOURCE,
-    ),
+    (FOOD_INTAKE, "unit"): {
+        "meaning": "Quantity unit code: 120001 default serving, 120002 gram, 120003 ounce, 120004 kilocalorie, 120005 millilitre, -1 undefined; other codes are unknown",
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "Samsung Health TrackerFoodDetailItem.p uses tracker_food_ml for 120005; other documented codes are in HealthConstants.FoodIntake",
+            "apk_version": "7.1.4.003",
+        },
+    },
     (FOOD_INTAKE, "calorie"): _official(
         "Total calories of the meal", FOOD_INTAKE_SOURCE, unit="kcal"
     ),
