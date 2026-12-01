@@ -272,6 +272,131 @@ def _period_week(day: date, tz: ZoneInfo | None = None) -> tuple[int, int]:
     return period_bounds("week", day, tz=tz)
 
 
+def summarize_activity(rows: list[dict]) -> dict:
+    observed_days = {int(row.get("day_time", row.get("start_time", 0))) for row in rows}
+    by_day: dict[int, dict] = {}
+    for row in rows:
+        day = int(row.get("day_time", row.get("start_time", 0)))
+        if row.get("source_type") != -2:
+            continue
+        current = by_day.get(day)
+        if current is None or int(row.get("update_time", 0)) >= int(current.get("update_time", 0)):
+            by_day[day] = row
+    return {
+        "days_with_data": len(by_day),
+        "days_without_authoritative_all_sources": len(observed_days - set(by_day)),
+        "distance_km": round(
+            sum(float(row.get("distance", 0)) for row in by_day.values()) / 1000, 3
+        ),
+        "steps": int(sum(float(row.get("count", 0)) for row in by_day.values())),
+        "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in by_day.values()), 1),
+        "calculations": {
+            "daily_selection": {
+                "kind": "official_aggregation_selection",
+                "rule": "source_type == -2 only",
+                "meaning": "Samsung all-sources deduplicated daily record",
+            },
+            "period_totals": {
+                "kind": "derived_basic",
+                "formula": "sum selected daily all-sources records",
+            },
+        },
+        "field_analysis": summarize_generic("com.samsung.shealth.step_daily_trend", rows),
+    }
+
+
+def compare_activity(current: dict, previous: dict) -> dict:
+    diff = current["distance_km"] - previous["distance_km"]
+    return {
+        "previous_distance_km": previous["distance_km"],
+        "previous_days_with_data": previous["days_with_data"],
+        "difference_km": round(diff, 3),
+        "change_percent": round(100 * diff / previous["distance_km"], 1)
+        if previous["distance_km"]
+        else None,
+        "more_than_previous": diff > 0,
+    }
+
+
+def summarize_exercise(rows: list[dict]) -> dict:
+    weighted = [
+        (
+            float(row["mean_heart_rate"]),
+            float(
+                row.get(
+                    "duration",
+                    max(1, row.get("end_time", 0) - row.get("start_time", 0)),
+                )
+            ),
+        )
+        for row in rows
+        if isinstance(row.get("mean_heart_rate"), (int, float))
+    ]
+    total_weight = sum(weight for _, weight in weighted)
+    mins = [
+        float(row["min_heart_rate"])
+        for row in rows
+        if isinstance(row.get("min_heart_rate"), (int, float))
+    ]
+    maxs = [
+        float(row["max_heart_rate"])
+        for row in rows
+        if isinstance(row.get("max_heart_rate"), (int, float))
+    ]
+    return {
+        "analysis": "exercise",
+        "events": len(rows),
+        "duration_minutes": round(sum(float(row.get("duration", 0)) for row in rows) / 60_000, 1),
+        "distance_km": round(sum(float(row.get("distance", 0)) for row in rows) / 1000, 3),
+        "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in rows), 1),
+        "heart_rate": (
+            {
+                "events_with_heart_rate": len(weighted),
+                "duration_weighted_mean_bpm": round(
+                    sum(value * weight for value, weight in weighted) / total_weight,
+                    1,
+                ),
+                "minimum_bpm": min(mins) if mins else None,
+                "maximum_bpm": max(maxs) if maxs else None,
+            }
+            if weighted and total_weight
+            else {"available": False}
+        ),
+        "calculations": {
+            "events": {
+                "kind": "derived_basic",
+                "formula": "count exercise source records in interval",
+            },
+            "duration_minutes": {
+                "kind": "derived_basic",
+                "formula": "sum(duration) / 60000",
+            },
+            "distance_km": {
+                "kind": "derived_basic",
+                "formula": "sum(distance) / 1000",
+            },
+            "calories_kcal": {"kind": "derived_basic", "formula": "sum(calorie)"},
+            "heart_rate.events_with_heart_rate": {
+                "kind": "derived_basic",
+                "formula": "count source records with numeric mean_heart_rate",
+            },
+            "heart_rate.duration_weighted_mean_bpm": {
+                "kind": "derived_basic",
+                "formula": "sum(mean_heart_rate * duration) / sum(duration)",
+            },
+            "heart_rate.minimum_bpm": {
+                "kind": "derived_basic",
+                "formula": "minimum of numeric min_heart_rate source fields",
+            },
+            "heart_rate.maximum_bpm": {
+                "kind": "derived_basic",
+                "formula": "maximum of numeric max_heart_rate source fields",
+            },
+        },
+        "field_analysis": summarize_generic("com.samsung.health.exercise", rows),
+    }
+
+
 class HealthAnalysisEngine:
     def __init__(self, cache: HealthCache, *, timezone: str | ZoneInfo = "UTC"):
         self.cache = cache
@@ -637,38 +762,7 @@ class HealthAnalysisEngine:
         rows = self.cache.records(
             "com.samsung.shealth.step_daily_trend", since_ms=since_ms, until_ms=until_ms
         )
-        observed_days = {int(row.get("day_time", row.get("start_time", 0))) for row in rows}
-        by_day: dict[int, dict] = {}
-        for row in rows:
-            day = int(row.get("day_time", row.get("start_time", 0)))
-            if row.get("source_type") != -2:
-                continue
-            current = by_day.get(day)
-            if current is None or int(row.get("update_time", 0)) >= int(
-                current.get("update_time", 0)
-            ):
-                by_day[day] = row
-        return {
-            "days_with_data": len(by_day),
-            "days_without_authoritative_all_sources": len(observed_days - set(by_day)),
-            "distance_km": round(
-                sum(float(row.get("distance", 0)) for row in by_day.values()) / 1000, 3
-            ),
-            "steps": int(sum(float(row.get("count", 0)) for row in by_day.values())),
-            "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in by_day.values()), 1),
-            "calculations": {
-                "daily_selection": {
-                    "kind": "official_aggregation_selection",
-                    "rule": "source_type == -2 only",
-                    "meaning": "Samsung all-sources deduplicated daily record",
-                },
-                "period_totals": {
-                    "kind": "derived_basic",
-                    "formula": "sum selected daily all-sources records",
-                },
-            },
-            "field_analysis": summarize_generic("com.samsung.shealth.step_daily_trend", rows),
-        }
+        return summarize_activity(rows)
 
     def activity_interval(
         self, since_ms: int, until_ms: int, *, compare_previous: bool = False
@@ -682,16 +776,7 @@ class HealthAnalysisEngine:
         if compare_previous:
             width = until_ms - since_ms + 1
             previous = self._activity_period(since_ms - width, until_ms - width)
-            diff = result["distance_km"] - previous["distance_km"]
-            result["comparison"] = {
-                "previous_distance_km": previous["distance_km"],
-                "previous_days_with_data": previous["days_with_data"],
-                "difference_km": round(diff, 3),
-                "change_percent": round(100 * diff / previous["distance_km"], 1)
-                if previous["distance_km"]
-                else None,
-                "more_than_previous": diff > 0,
-            }
+            result["comparison"] = compare_activity(result, previous)
             result["calculations"]["comparison"] = {
                 "kind": "derived_basic",
                 "formula": "current period minus immediately preceding equal-width period; percent = 100 * difference / previous",
@@ -708,81 +793,4 @@ class HealthAnalysisEngine:
         rows = self.cache.records(
             "com.samsung.health.exercise", since_ms=since_ms, until_ms=until_ms
         )
-        weighted = [
-            (
-                float(row["mean_heart_rate"]),
-                float(
-                    row.get(
-                        "duration",
-                        max(1, row.get("end_time", 0) - row.get("start_time", 0)),
-                    )
-                ),
-            )
-            for row in rows
-            if isinstance(row.get("mean_heart_rate"), (int, float))
-        ]
-        total_weight = sum(weight for _, weight in weighted)
-        mins = [
-            float(row["min_heart_rate"])
-            for row in rows
-            if isinstance(row.get("min_heart_rate"), (int, float))
-        ]
-        maxs = [
-            float(row["max_heart_rate"])
-            for row in rows
-            if isinstance(row.get("max_heart_rate"), (int, float))
-        ]
-        return {
-            "analysis": "exercise",
-            "events": len(rows),
-            "duration_minutes": round(
-                sum(float(row.get("duration", 0)) for row in rows) / 60_000, 1
-            ),
-            "distance_km": round(sum(float(row.get("distance", 0)) for row in rows) / 1000, 3),
-            "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in rows), 1),
-            "heart_rate": (
-                {
-                    "events_with_heart_rate": len(weighted),
-                    "duration_weighted_mean_bpm": round(
-                        sum(value * weight for value, weight in weighted) / total_weight,
-                        1,
-                    ),
-                    "minimum_bpm": min(mins) if mins else None,
-                    "maximum_bpm": max(maxs) if maxs else None,
-                }
-                if weighted and total_weight
-                else {"available": False}
-            ),
-            "calculations": {
-                "events": {
-                    "kind": "derived_basic",
-                    "formula": "count exercise source records in interval",
-                },
-                "duration_minutes": {
-                    "kind": "derived_basic",
-                    "formula": "sum(duration) / 60000",
-                },
-                "distance_km": {
-                    "kind": "derived_basic",
-                    "formula": "sum(distance) / 1000",
-                },
-                "calories_kcal": {"kind": "derived_basic", "formula": "sum(calorie)"},
-                "heart_rate.events_with_heart_rate": {
-                    "kind": "derived_basic",
-                    "formula": "count source records with numeric mean_heart_rate",
-                },
-                "heart_rate.duration_weighted_mean_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "sum(mean_heart_rate * duration) / sum(duration)",
-                },
-                "heart_rate.minimum_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "minimum of numeric min_heart_rate source fields",
-                },
-                "heart_rate.maximum_bpm": {
-                    "kind": "derived_basic",
-                    "formula": "maximum of numeric max_heart_rate source fields",
-                },
-            },
-            "field_analysis": summarize_generic("com.samsung.health.exercise", rows),
-        }
+        return summarize_exercise(rows)

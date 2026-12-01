@@ -480,3 +480,15 @@ def test_exercise_analysis_weights_average_heart_rate_by_duration(tmp_path: Path
         == "sum(mean_heart_rate * duration) / sum(duration)"
     )
     assert report["field_analysis"]["coverage"]["ignored_fields"] == []
+
+
+def test_activity_comparison_with_no_previous_distance():
+    from samsung_health_cloud.analysis_engine import compare_activity
+
+    assert compare_activity({"distance_km": 2.0}, {"distance_km": 0, "days_with_data": 1}) == {
+        "previous_distance_km": 0,
+        "previous_days_with_data": 1,
+        "difference_km": 2.0,
+        "change_percent": None,
+        "more_than_previous": True,
+    }

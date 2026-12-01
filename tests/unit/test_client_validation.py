@@ -1,10 +1,10 @@
 from pathlib import Path
 
 import pytest
+from conftest import seed_published_catalog
 
 from samsung_health_cloud import HealthConfig, SamsungHealthClient, SamsungHealthLocalClient
 from samsung_health_cloud.exceptions import UsageError
-from conftest import seed_published_catalog
 
 
 def test_read_data_argument_validation(tmp_path: Path):
@@ -51,3 +51,19 @@ def test_analyze_argument_validation(tmp_path: Path):
     # Multiple selectors
     with pytest.raises(UsageError, match="mutually exclusive"):
         client.analyze("activity", period="week", latest=True)
+
+
+def test_grouped_validation_precedes_other_selectors_and_catalog_lookup(tmp_path: Path):
+    client = SamsungHealthLocalClient(HealthConfig(cache_path=tmp_path / "cache.sqlite3"))
+    with pytest.raises(UsageError, match="grouped analysis requires"):
+        client.analyze("unknown", field="weight", period="bad", compare="bad")
+    with pytest.raises(UsageError, match="grouped analysis does not accept"):
+        client.analyze(
+            "unknown",
+            field="weight",
+            group_by="day",
+            since="2024-01-01",
+            until="2024-01-01",
+            period="bad",
+            compare="bad",
+        )
