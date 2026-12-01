@@ -13,8 +13,6 @@ from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
 from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
-from .metric_definitions import field_selection_policy, load_registry
-from .record_output import project_numeric_fields, redact_raw_records
 from .state import StateStore
 
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
@@ -211,76 +209,19 @@ class SamsungHealthMcpServer:
             or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
         ):
             raise UsageError("invalid manifest_id parameter")
-        clamped_limit = limit
-        clamped_offset = offset
-        with (
-            SamsungHealthLocalClient(config=self.config) as client,
-            client.cache.publication_lock(),
-        ):
-            types = client.types(manifest_id)
-            selected, resolved = self._approved_record_fields(client, types, field, fields)
-            records = client.read_data(
-                manifest_id=manifest_id,
+        from .local_records import read_records
+
+        with SamsungHealthLocalClient(config=self.config) as client:
+            return read_records(
+                client,
+                manifest_id,
                 since=since,
                 until=until,
-                limit=clamped_limit,
-                offset=clamped_offset,
-                envelope=False,
+                limit=limit,
+                offset=offset,
+                field=field,
+                fields=fields,
             )
-            is_hrv = len(types) == 1 and types[0]["manifest_id"] == "com.samsung.health.hrv"
-            clean_records = (
-                [
-                    project_numeric_fields(record, selected, manifest_id=resolved)
-                    for record in records
-                ]
-                if selected is not None
-                else redact_raw_records(records, hrv=is_hrv)
-            )
-            return {
-                "manifest_id": manifest_id,
-                "count": len(clean_records),
-                "offset": clamped_offset,
-                "limit": clamped_limit,
-                "next_offset": clamped_offset + len(clean_records)
-                if len(clean_records) == clamped_limit
-                else None,
-                "records": clean_records,
-            }
-
-    def _approved_record_fields(
-        self,
-        client: SamsungHealthLocalClient,
-        types: list[dict[str, Any]],
-        field: str | None,
-        fields: list[str] | None,
-    ) -> tuple[list[str] | None, str | None]:
-        if field is not None and fields is not None:
-            raise UsageError("choose field or fields, not both")
-        selected = [field] if field is not None else fields
-        resolved = None
-        if selected is not None:
-            if (
-                not isinstance(selected, list)
-                or not 1 <= len(selected) <= 50
-                or any(not isinstance(item, str) for item in selected)
-                or len(set(selected)) != len(selected)
-            ):
-                raise UsageError("fields must contain 1 to 50 distinct field names")
-            schemas, _ = load_registry(self.config.cache_path)
-            if len(types) != 1:
-                raise UsageError("field selection is not approved for this manifest and field")
-            resolved = types[0]["manifest_id"]
-            policies = {item: field_selection_policy(resolved, item, schemas) for item in selected}
-            if "invalid" in policies.values():
-                raise UsageError("field selection is not approved for this manifest and field")
-            observed = client.cache.numeric_fields(
-                resolved, [item for item, policy in policies.items() if policy == "observed"]
-            )
-            if any(
-                policy == "observed" and item not in observed for item, policy in policies.items()
-            ):
-                raise UsageError("field selection is not approved for this manifest and field")
-        return selected, resolved
 
     def _tool_sync(
         self,

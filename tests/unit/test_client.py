@@ -104,6 +104,20 @@ def test_local_client_read_data(tmp_path: Path):
         records = client.read_data("weight", limit=10)
         assert len(records) == 1
         assert records[0]["weight"] == 70.5
+        from samsung_health_cloud.local_records import read_records
+
+        projected = read_records(
+            client,
+            "weight",
+            since=None,
+            until=None,
+            limit=10,
+            offset=0,
+            field="weight",
+            fields=None,
+        )
+        assert projected["count"] == 1
+        assert projected["records"][0]["weight"] == 70.5
 
 
 def test_local_client_summary(tmp_path: Path):

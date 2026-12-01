@@ -20,6 +20,7 @@ from .credentials import load_master_credentials
 from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
+from .local_records import cached_records
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
@@ -221,20 +222,14 @@ class SamsungHealthLocalClient:
 
         since_val = since_ms or 0
         until_val = until_ms if until_ms is not None else 9_223_372_036_854_775_807
-        if envelope:
-            return self._cache.envelopes(
-                resolved.manifest_id,
-                since_ms=since_val,
-                until_ms=until_val,
-                limit=limit,
-                offset=offset,
-            )
-        return self._cache.records(
+        return cached_records(
+            self._cache,
             resolved.manifest_id,
             since_ms=since_val,
             until_ms=until_val,
             limit=limit,
             offset=offset,
+            envelope=envelope,
         )
 
 

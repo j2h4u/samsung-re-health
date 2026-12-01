@@ -475,17 +475,19 @@ def _cached_data(args: argparse.Namespace, cache: HealthCache, manifest: Manifes
         if args.until
         else 9_223_372_036_854_775_807
     )
-    if args.envelope:
-        rows = cache.envelopes(
-            manifest.manifest_id,
-            since_ms=query_since,
-            until_ms=query_until,
-            limit=args.limit,
-            offset=args.offset,
-        )
-    else:
-        raw_rows = cache.records(manifest.manifest_id, since_ms=query_since, until_ms=query_until)
-        rows = raw_rows[args.offset : args.offset + args.limit]
+    from .local_records import cached_records
+
+    rows = cached_records(
+        cache,
+        manifest.manifest_id,
+        since_ms=query_since,
+        until_ms=query_until,
+        limit=args.limit if args.envelope else -1,
+        offset=args.offset if args.envelope else 0,
+        envelope=args.envelope,
+    )
+    if not args.envelope:
+        rows = rows[args.offset : args.offset + args.limit]
     return {
         "manifest_id": manifest.manifest_id,
         "offset": args.offset,
