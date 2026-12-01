@@ -427,9 +427,7 @@ def sql_datasets(
                 ("com.samsung.health.food_intake", "unit"),
             }:
                 fields.append(
-                    SqlColumn(
-                        field, "TEXT", field, meaning="Source unit for the associated quantity"
-                    )
+                    SqlColumn(field, "TEXT", field, meaning=SEMANTICS[mid, field]["meaning"])
                 )
                 continue
             if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
