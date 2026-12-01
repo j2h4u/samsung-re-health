@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .auth import SamsungHealthCloudError, _validate_response_url, safe_http_call
+from .auth import SamsungHealthCloudError, validate_response_url, safe_http_call
 from .exceptions import DownloadBudgetExceeded
 from .models import DeviceProfile
 from .scsp import APP_VERSION
@@ -187,7 +187,7 @@ class CloudDataClient:
         )
         parsed_base = urlparse(self.base_url)
         expected_host = (parsed_base.hostname or "api.samsungcloud.com").lower()
-        _validate_response_url(
+        validate_response_url(
             response,
             expected_host=expected_host,
             expected_path=f"/data/v3/{manifest_id}/{endpoint}",
