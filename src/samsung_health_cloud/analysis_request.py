@@ -3,7 +3,7 @@
 import time
 from datetime import datetime
 
-from .analysis_engine import period_bounds
+from .analysis_engine import MAX_MS, period_bounds
 from .analysis_measurements import observations
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
@@ -192,6 +192,33 @@ def analyze_measurement_field(
     return result
 
 
+def exercise_previous_bounds(
+    since_ms, until_ms, *, period=None, today=None, timezone=None, bounded=True
+):
+    if period:
+        return period_bounds(period, today, offset=-1, tz=timezone)
+    if not bounded:
+        raise UsageError("exercise comparison requires a bounded interval")
+    width = until_ms - since_ms + 1
+    return since_ms - width, until_ms - width
+
+
+def analyze_exercise(
+    engine, since_ms, until_ms, *, compare, period=None, today=None, timezone=None, bounded=True
+):
+    previous = (
+        exercise_previous_bounds(
+            since_ms, until_ms, period=period, today=today, timezone=timezone, bounded=bounded
+        )
+        if compare == "previous"
+        else None
+    )
+    result = engine.exercise(since_ms, until_ms)
+    if previous is not None:
+        result["comparison"] = {"previous_period": engine.exercise(*previous)}
+    return result
+
+
 def analyze_health(
     engine,
     catalog_store,
@@ -258,22 +285,22 @@ def analyze_health(
     if norm_type in ("exercise", "com.samsung.health.exercise"):
         if latest:
             raise UsageError("exercise analysis does not support --latest")
-        if all_history:
-            return engine.exercise(since_ms=0, until_ms=9_223_372_036_854_775_807)
-        if since or until:
-            return engine.exercise(
-                since_ms=since_ms or 0,
-                until_ms=until_ms or 9_223_372_036_854_775_807,
-            )
-        sel_period = period or "week"
-        s, u = period_bounds(sel_period, today, tz=config.timezone)
-        res = engine.exercise(since_ms=s, until_ms=u)
-        if compare == "previous":
-            prev_s, prev_u = period_bounds(sel_period, today, offset=-1, tz=config.timezone)
-            prev_res = engine.exercise(since_ms=prev_s, until_ms=prev_u)
-            res["comparison"] = {"previous_period": prev_res}
-        return res
-
+        sel_period = None if all_history or since or until else period or "week"
+        if sel_period:
+            s, u = period_bounds(sel_period, today, tz=config.timezone)
+        else:
+            s = since_ms if since_ms is not None else 0
+            u = until_ms if until_ms is not None else MAX_MS
+        return analyze_exercise(
+            engine,
+            s,
+            u,
+            compare=compare,
+            period=sel_period,
+            today=today,
+            timezone=config.timezone,
+            bounded=bool(since and until),
+        )
     # Generic manifest analysis
     resolved = resolve_manifest(catalog_store.load(), health_type)
     if compare:

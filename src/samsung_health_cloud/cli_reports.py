@@ -5,9 +5,11 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
+from .analysis_request import analyze_exercise, exercise_previous_bounds
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog import ManifestInfo
+from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .semantics import field_semantics
 from .universal import resolve_manifest
@@ -75,7 +77,22 @@ def _validate_analysis_options(args: argparse.Namespace, query: str) -> None:
 def validate_analysis_args(args: argparse.Namespace) -> None:
     query = getattr(args, "query", "").lower().replace("-", "_")
     _validate_analysis_options(args, query)
-    _analysis_bounds(args)
+    since_ms, until_ms = _analysis_bounds(args)
+    if query in {"exercise", "workout"} and args.compare == "previous":
+        period = None if args.all_history or args.since or args.until else args.period or "week"
+        tz = getattr(args, "timezone", None) or "UTC"
+        tz = ZoneInfo(tz) if isinstance(tz, str) else tz
+        try:
+            exercise_previous_bounds(
+                since_ms,
+                until_ms,
+                period=period,
+                today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
+                timezone=tz,
+                bounded=bool(args.since and args.until),
+            )
+        except UsageError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
@@ -118,18 +135,21 @@ def analysis_report(
         return result
     since_ms, until_ms = _analysis_bounds(args)
     if query in {"exercise", "workout"}:
-        return _exercise_report(engine, args, since_ms, until_ms)
+        period = None if args.all_history or args.since or args.until else args.period or "week"
+        result = analyze_exercise(
+            engine,
+            since_ms,
+            until_ms,
+            compare=args.compare,
+            period=period,
+            today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
+            timezone=tz,
+            bounded=bool(args.since and args.until),
+        )
+        if "comparison" in result:
+            result["comparison_previous"] = result.pop("comparison")["previous_period"]
+        return result
     return _generic_report(engine, args, manifests, since_ms, until_ms)
-
-
-def _exercise_report(
-    engine: HealthAnalysisEngine, args: argparse.Namespace, since_ms: int, until_ms: int
-) -> dict:
-    result = engine.exercise(since_ms, until_ms)
-    if args.compare == "previous" and since_ms > 0 and until_ms < MAX_MS:
-        width = until_ms - since_ms + 1
-        result["comparison_previous"] = engine.exercise(since_ms - width, until_ms - width)
-    return result
 
 
 def _generic_report(
