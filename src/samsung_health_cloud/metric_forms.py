@@ -253,6 +253,8 @@ def measurement_payload(record: dict, form: MetricForm):
         ):
             return []
         payload = payload.get(form.collection_path)
+        if payload is None and form.field == HOURLY_MOVEMENT:
+            return None
     if not isinstance(payload, list):
         raise UnreadableMeasurementPayload
     return payload

@@ -177,9 +177,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
             else None
             for form in forms
         )
-        missing_hourly = (
-            forms[0].field == HOURLY_MOVEMENT and item.get(forms[0].value_key) is None
-        )
+        missing_hourly = forms[0].field == HOURLY_MOVEMENT and item.get(forms[0].value_key) is None
         if category_fields or missing_hourly or any(v is not None for v in projected):
             prefix = (
                 record_id,

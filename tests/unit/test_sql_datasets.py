@@ -1110,7 +1110,14 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
                         ]
                     },
                 }
-            }
+            },
+            {
+                "data": {
+                    "datauuid": "without_hourly_data",
+                    "day_time": instant,
+                    "extra_data": {"mActivityList": []},
+                }
+            },
         ],
     )
     config = HealthConfig(cache_path=path, timezone="Asia/Almaty")
@@ -1124,6 +1131,7 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
     )
     assert next(c for c in table.columns if c.source_path == field).sql_type == "INTEGER"
     assert detail["local"]["available"] is None
+    unreadable = {}
     with dataset_rows(
         cache,
         (table,),
@@ -1131,7 +1139,7 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
         until_ms=instant + 3000,
         timezone=ZoneInfo("Asia/Almaty"),
         deadline=time.monotonic() + 5,
-        unreadable={},
+        unreadable=unreadable,
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1158,6 +1166,7 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
             until="2024-01-01T18:00:03Z",
         )
     assert result["unit"] == "boolean" and result["unit_status"] == "known"
+    assert not unreadable and "unreadable_records" not in result
     assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0), (1, 1)]
     assert [(b["count"], b["mean"]) for b in empty["buckets"]] == [(0, None)]
 
