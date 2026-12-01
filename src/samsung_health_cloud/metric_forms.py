@@ -35,6 +35,7 @@ SLEEP_COACHING_SESSION = "com.samsung.shealth.program.sleep_coaching.session"
 SLEEP_COACHING_MISSION = "com.samsung.shealth.program.sleep_coaching.mission"
 HEART_HEALTH_SCORE = "com.samsung.shealth.heart_health_score"
 VITALS = "com.samsung.shealth.vitals.daily"
+ALERTED_HEART_RATE = "com.samsung.shealth.alerted_heart_rate"
 SCALAR_TIME_FIELDS = {
     CARDIO_DAILY: "time",
     FITNESS_INDEX: "create_time",
@@ -179,7 +180,7 @@ DESCRIBED_FORMS[("com.samsung.health.movement", _field)] = MetricForm(
 )
 for _value in ("heart_rate", "heart_rate_min", "heart_rate_max"):
     _field = f"binning_data.{_value}"
-    DESCRIBED_FORMS[("com.samsung.shealth.alerted_heart_rate", _field)] = MetricForm(
+    FORMS[(ALERTED_HEART_RATE, _field)] = MetricForm(
         _field, "intervals", "binning_data", _value, time_field="start_time", unit="bpm"
     )
 

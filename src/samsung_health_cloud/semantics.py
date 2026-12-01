@@ -141,6 +141,23 @@ ENERGY_SCORE_COMPONENTS = {
 
 SEMANTICS: dict[tuple[str, str], dict] = {
     **{
+        ("com.samsung.shealth.alerted_heart_rate", field): _registry(meaning, unit="bpm")
+        for field, meaning in (
+            ("threshold", "Samsung alert threshold"),
+            ("heart_rate", "Samsung alert interval mean heart rate"),
+            ("min", "Samsung alert interval minimum heart rate"),
+            ("max", "Samsung alert interval maximum heart rate"),
+        )
+    },
+    **{
+        ("com.samsung.shealth.calories_burned", field): _registry(meaning, unit="kcal")
+        for field, meaning in (
+            ("active_calorie", "Samsung calories burned during active time, BMR applied"),
+            ("rest_calorie", "Samsung calories burned during rest time, BMR applied"),
+            ("tef_calorie", "Samsung thermic effect of food"),
+        )
+    },
+    **{
         ("com.samsung.health.respiratory_rate", field): _registry(meaning, unit="breaths/min")
         for field, meaning in (
             ("average", "Average respiratory rate"),

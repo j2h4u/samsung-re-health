@@ -20,7 +20,13 @@ from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .grouped_analysis import CategoryObservation, grouped_analysis, utc_date_bounds
 from .metric_discovery import field_selection_policy, load_registry, metric_unit, metric_unit_status
-from .metric_forms import UnreadableMeasurementPayload, _number, iter_measurements, metric_form
+from .metric_forms import (
+    ALERTED_HEART_RATE,
+    UnreadableMeasurementPayload,
+    _number,
+    iter_measurements,
+    metric_form,
+)
 from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
 from .scsp import ScspIdentity
 from .semantics import SCALAR_MISSING_VALUES
@@ -266,7 +272,12 @@ class SamsungHealthLocalClient:
             cache_start, cache_end = start, end
             if form.time_basis != "instant":
                 cache_start, cache_end = utc_date_bounds(start, end, self.config.timezone)
-            records = self._cache.iter_records(manifest, since_ms=cache_start, until_ms=cache_end)
+            records = self._cache.iter_records(
+                manifest,
+                since_ms=cache_start,
+                until_ms=cache_end,
+                scan_all=manifest == ALERTED_HEART_RATE and form.shape != "scalar",
+            )
             unreadable_records = 0
             read_ns = 0
             records_processed = 0

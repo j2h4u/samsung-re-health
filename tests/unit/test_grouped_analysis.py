@@ -213,3 +213,84 @@ def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field,
     )
     assert result["ok"], result
     assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [42]
+
+
+def test_alert_points_outside_parent_are_analyzed(tmp_path):
+    import base64
+    import gzip
+    import json
+
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
+    from samsung_health_cloud.cache import HealthCache
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    manifest = "com.samsung.shealth.alerted_heart_rate"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    parent = ms("2024-01-01T12:00:00")
+    point = ms("2024-01-03T12:00:00")
+    payload = base64.b64encode(
+        gzip.compress(json.dumps([{"start_time": point, "heart_rate": 72}]).encode())
+    ).decode()
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "alert",
+                    "start_time": parent,
+                    "end_time": parent + 1,
+                    "binning_data": payload,
+                }
+            }
+        ],
+    )
+    with SamsungHealthLocalClient(HealthConfig(cache_path=path, timezone="Europe/Paris")) as client:
+        result = client.analyze(
+            manifest,
+            field="binning_data.heart_rate",
+            since="2024-01-03",
+            until="2024-01-03",
+            group_by="day",
+        )
+    assert result["unit"] == "bpm"
+    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 72)]
+
+
+def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
+    import json
+
+    from conftest import seed_published_catalog
+
+    from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
+    from samsung_health_cloud.cache import HealthCache
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    manifest = "com.samsung.shealth.calories_burned"
+    cache = HealthCache(path)
+    with cache._connect() as db:
+        db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    registry.parent.mkdir(exist_ok=True)
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {manifest: {"fields": [{"path": ["active_calorie"], "type": "float"}]}},
+            }
+        )
+    )
+    cache.upsert_documents(
+        manifest, [{"data": {"datauuid": "c", "day_time": 1704067200000, "active_calorie": 0}}]
+    )
+    with SamsungHealthLocalClient(HealthConfig(cache_path=path, timezone="Europe/Paris")) as client:
+        result = client.analyze(
+            manifest, field="active_calorie", since="2024-01-01", until="2024-01-01", group_by="day"
+        )
+    assert result["unit"] == "kcal"
+    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]

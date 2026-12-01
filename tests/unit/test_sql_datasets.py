@@ -877,3 +877,119 @@ def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
     assert row["saved_at_ms"] == t and row["distance"] == 1234 and row["duration"] == 5000
     assert row["altitude_gain"] == 20 and row["altitude_loss"] is None and row["mean_grade"] == 3
     assert "private" not in str(row) and "secret" not in str(row)
+
+
+def test_alerted_heart_rate_intervals_and_outside_points(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.alerted_heart_rate"
+    t = 1704067200000
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "alert",
+                    "start_time": t,
+                    "end_time": t + 10,
+                    "threshold": 100,
+                    "heart_rate": 110,
+                    "min": 105,
+                    "max": 120,
+                    "tag_id": 21314,
+                    "binning_data": packed(
+                        [
+                            {
+                                "start_time": t + 100,
+                                "end_time": t + 110,
+                                "heart_rate": 112,
+                                "heart_rate_min": 108,
+                                "heart_rate_max": 120,
+                            }
+                        ]
+                    ),
+                }
+            }
+        ],
+    )
+    datasets = sql_datasets(cache, path)
+    interval = datasets["com_samsung_shealth_alerted_heart_rate_intervals"]
+    points = next(d for d in datasets.values() if d.manifest_id == manifest and d.forms)
+    with dataset_rows(
+        cache,
+        (interval,),
+        since_ms=t + 5,
+        until_ms=t + 5,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in interval.columns), next(rows[interval.name]), strict=True))
+    assert (row["threshold"], row["heart_rate"], row["min"], row["max"], row["alert_type"]) == (
+        100,
+        110,
+        105,
+        120,
+        21314,
+    )
+    with dataset_rows(
+        cache,
+        (points,),
+        since_ms=t + 100,
+        until_ms=t + 100,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in points.columns), next(rows[points.name]), strict=True))
+    assert (row["time_ms"], row["end_time_ms"], row["heart_rate"]) == (t + 100, t + 110, 112)
+
+
+def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.calories_burned"
+    day = 1704067200000
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = json.loads(registry.read_text())
+    data["schemas"][manifest] = {
+        "fields": [
+            {"path": [field], "type": "float"}
+            for field in ("active_calorie", "rest_calorie", "tef_calorie")
+        ]
+    }
+    registry.write_text(json.dumps(data))
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "calories",
+                    "day_time": day,
+                    "active_calorie": 0,
+                    "rest_calorie": 100,
+                    "tef_calorie": 10,
+                }
+            }
+        ],
+    )
+    table = sql_datasets(cache, path)["com_samsung_shealth_calories_burned_scalars"]
+    assert all(c.unit == "kcal" for c in table.columns[2:])
+    with dataset_rows(
+        cache,
+        (table,),
+        since_ms=day,
+        until_ms=day + 86399999,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
+    assert (row["day"], row["active_calorie"], row["rest_calorie"], row["tef_calorie"]) == (
+        "2024-01-01",
+        0,
+        100,
+        10,
+    )

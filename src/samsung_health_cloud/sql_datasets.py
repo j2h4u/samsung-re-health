@@ -24,6 +24,7 @@ from .metric_discovery import (
     unit_status,
 )
 from .metric_forms import (
+    ALERTED_HEART_RATE,
     DESCRIBED_FORMS,
     EXERCISE,
     FITNESS_MISSION,
@@ -370,7 +371,7 @@ def sql_datasets(
                 cols += (SqlColumn("workout_id", "TEXT"),)
             cols += tuple(SqlColumn(*column) for column in spec.columns)
             result[name] = SqlDataset(mid, name, cols, "relative", "relative")
-        if mid in (_SLEEP, _SLEEP_STAGE, _ALERTED_STRESS):
+        if mid in (_SLEEP, _SLEEP_STAGE, _ALERTED_STRESS, ALERTED_HEART_RATE):
             name = prefix + "_intervals"
             cols = (
                 SqlColumn("record_id", "TEXT"),
@@ -379,8 +380,18 @@ def sql_datasets(
                 SqlColumn("duration_ms", "INTEGER", unit="ms"),
                 SqlColumn("day", "TEXT"),
             )
-            if mid != _ALERTED_STRESS:
+            if mid not in (_ALERTED_STRESS, ALERTED_HEART_RATE):
                 cols += (SqlColumn("sleep_id", "TEXT"),)
+            if mid == ALERTED_HEART_RATE:
+                cols += tuple(
+                    SqlColumn(field, "REAL", field, "bpm")
+                    for field in ("threshold", "heart_rate", "min", "max")
+                )
+                cols += (
+                    SqlColumn(
+                        "alert_type", "INTEGER", "tag_id", enum={21314: "high", 21315: "low"}
+                    ),
+                )
             if mid == _SLEEP_STAGE:
                 cols += (
                     SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
@@ -431,6 +442,7 @@ def sql_datasets(
                         SLEEP_COMBINED,
                         EXERCISE_MAX_HEART_RATE,
                         VITALS,
+                        "com.samsung.shealth.calories_burned",
                         "com.samsung.shealth.exercise.hr_zone",
                     )
                     or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
@@ -663,14 +675,22 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone):
         or start > until_ms
     ):
         return None
-    if dataset.manifest_id == _ALERTED_STRESS:
-        return (
+    if dataset.manifest_id in (_ALERTED_STRESS, ALERTED_HEART_RATE):
+        row = (
             record_id,
             start,
             end,
             end - start,
             datetime.fromtimestamp(start / 1000, timezone).date().isoformat(),
         )
+        if dataset.manifest_id == ALERTED_HEART_RATE:
+            row += tuple(
+                v if _number(v := record.get(field)) else None
+                for field in ("threshold", "heart_rate", "min", "max")
+            )
+            tag = record.get("tag_id")
+            row += (tag if type(tag) is int else None,)
+        return row
     sleep_id = record_id
     if dataset.manifest_id == _SLEEP_STAGE:
         parent = record.get("sleep_id")
@@ -896,7 +916,12 @@ def dataset_rows(
                     for row in points if dataset.name == "running_dynamics_points" else ratings:
                         yield (record_id, start_time, day, record_id, *row)
                 return
-            if condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
+            if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms:
+                cursor = db.execute(
+                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ?",
+                    (dataset.manifest_id,),
+                )
+            elif condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
                 cursor = db.execute(
                     "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
                     + condition,

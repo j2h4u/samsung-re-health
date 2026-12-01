@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from contextlib import ExitStack
 from pathlib import Path
@@ -13,6 +14,7 @@ from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock, lock_is_held
 from .metric_forms import SCALAR_TIME_FIELDS
 from .models import ManifestInfo
+from .projection_limits import DEADLINE_SECONDS, MAX_BYTES, MAX_DOCUMENTS
 
 
 class HealthCache:
@@ -391,14 +393,23 @@ class HealthCache:
             records.append(data if isinstance(data, dict) else {})
         return records
 
-    def iter_records(self, manifest_id: str, *, since_ms: int, until_ms: int):
+    def iter_records(self, manifest_id: str, *, since_ms: int, until_ms: int, scan_all=False):
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT envelope_json FROM documents WHERE manifest_id = ? "
-                "AND end_time >= ? AND start_time <= ?",
-                (manifest_id, since_ms, until_ms),
-            )
-            for row in rows:
+            sql = "SELECT envelope_json FROM documents WHERE manifest_id = ?"
+            params = (manifest_id,)
+            if not scan_all:
+                sql += " AND end_time >= ? AND start_time <= ?"
+                params += (since_ms, until_ms)
+            rows = db.execute(sql, params)
+            size = 0
+            deadline = time.monotonic() + DEADLINE_SECONDS
+            for count, row in enumerate(rows, 1):
+                if scan_all:
+                    size += len(row["envelope_json"].encode())
+                    if count > MAX_DOCUMENTS or size > MAX_BYTES or time.monotonic() >= deadline:
+                        raise SamsungHealthCloudError(
+                            "Measurement projection input budget exceeded"
+                        )
                 data = json.loads(row["envelope_json"]).get("data")
                 yield data if isinstance(data, dict) else {}
 
