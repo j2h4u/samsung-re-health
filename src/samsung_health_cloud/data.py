@@ -60,6 +60,48 @@ def _validate_endpoint_url(url: str) -> str:
     return url
 
 
+def _data_request(
+    *,
+    manifest_id: str,
+    schema_revision: int,
+    limit: int,
+    page_token: str | None,
+    e2ee_state: str,
+    start_time: int | None,
+    end_time: int | None,
+    checkpoint: int | None,
+) -> tuple[str, dict[str, str]]:
+    if not _MANIFEST_PATTERN.fullmatch(manifest_id):
+        raise ValueError("invalid Samsung Health manifest id")
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+    if schema_revision < 0:
+        raise ValueError("schema revision must be non-negative")
+    if e2ee_state not in _E2EE_HEADERS:
+        raise ValueError("invalid E2EE state")
+    if (start_time is not None and start_time < 0) or (end_time is not None and end_time < 0):
+        raise ValueError("time bounds must be non-negative")
+    if start_time is not None and end_time is not None and start_time > end_time:
+        raise ValueError("start time must not be after end time")
+    params: dict[str, str] = {
+        "schemaRevision": str(schema_revision),
+        "limit": str(limit),
+    }
+    if page_token:
+        params["pageToken"] = page_token
+    if start_time is not None:
+        params["start_time"] = str(start_time)
+    if end_time is not None:
+        params["end_time"] = str(end_time)
+
+    if checkpoint is not None:
+        if not isinstance(checkpoint, int) or isinstance(checkpoint, bool) or checkpoint < 0:
+            raise ValueError("checkpoint must be a non-negative integer")
+        params = {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
+    endpoint = "events" if checkpoint is not None else "documents"
+    return endpoint, params
+
+
 class CloudDataClient:
     """Strictly GET-only client for fetching documents from Samsung Cloud data endpoints."""
 
@@ -116,34 +158,16 @@ class CloudDataClient:
         end_time: int | None = None,
         checkpoint: int | None = None,
     ) -> dict[str, Any]:
-        if not _MANIFEST_PATTERN.fullmatch(manifest_id):
-            raise ValueError("invalid Samsung Health manifest id")
-        if not 1 <= limit <= 1000:
-            raise ValueError("limit must be between 1 and 1000")
-        if schema_revision < 0:
-            raise ValueError("schema revision must be non-negative")
-        if e2ee_state not in _E2EE_HEADERS:
-            raise ValueError("invalid E2EE state")
-        if (start_time is not None and start_time < 0) or (end_time is not None and end_time < 0):
-            raise ValueError("time bounds must be non-negative")
-        if start_time is not None and end_time is not None and start_time > end_time:
-            raise ValueError("start time must not be after end time")
-        params: dict[str, str] = {
-            "schemaRevision": str(schema_revision),
-            "limit": str(limit),
-        }
-        if page_token:
-            params["pageToken"] = page_token
-        if start_time is not None:
-            params["start_time"] = str(start_time)
-        if end_time is not None:
-            params["end_time"] = str(end_time)
-
-        if checkpoint is not None:
-            if not isinstance(checkpoint, int) or isinstance(checkpoint, bool) or checkpoint < 0:
-                raise ValueError("checkpoint must be a non-negative integer")
-            params = {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
-        endpoint = "events" if checkpoint is not None else "documents"
+        endpoint, params = _data_request(
+            manifest_id=manifest_id,
+            schema_revision=schema_revision,
+            limit=limit,
+            page_token=page_token,
+            e2ee_state=e2ee_state,
+            start_time=start_time,
+            end_time=end_time,
+            checkpoint=checkpoint,
+        )
         target_url = f"{self.base_url}/data/v3/{manifest_id}/{endpoint}"
         _validate_endpoint_url(target_url)
 
