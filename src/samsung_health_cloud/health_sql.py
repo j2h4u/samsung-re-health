@@ -63,6 +63,9 @@ def query(config: HealthConfig, *, sql: str, tables: list[str], since: str, unti
                     timezone=config.timezone,
                     deadline=deadline,
                     unreadable=unreadable,
+                    ages_dataset=datasets.get(
+                        "com_samsung_health_advanced_glycation_endproduct_scalars"
+                    ),
                 )
             )
         result = execute_sql(

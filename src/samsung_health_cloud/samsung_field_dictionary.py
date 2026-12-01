@@ -3,7 +3,15 @@
 from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
-from .metric_forms import EXERCISE, STRESS, VITALS, _number
+from .metric_forms import AGES, EXERCISE, STRESS, VITALS, _number
+from .metric_scales import (
+    AGES_CODES,
+    AGES_DARK,
+    AGES_LABELS,
+    AGES_LABELS_RU,
+    AGES_LIGHT,
+    STRESS_VARIANT,
+)
 
 
 class Category(NamedTuple):
@@ -70,6 +78,9 @@ class ScoreCategoryScale:
         return self.upper_inclusive or upper == next(reversed(self.labels))
 
     def decode(self, score) -> Category:
+        if self.name == "samsung_stress_display":
+            label, _, status = STRESS_VARIANT.classify(score)
+            return Category(label, status)
         if score is None:
             return Category(None, "missing")
         if _number(score) and score >= 0:
@@ -102,6 +113,28 @@ class ScoreCategoryScale:
         }
 
 
+@dataclass(frozen=True)
+class AgesScale:
+    name: str = "samsung_ages_display"
+    revision: int = 1
+    labels = dict(enumerate(AGES_LABELS))
+
+    def describe(self):
+        return {
+            "name": self.name,
+            "revision": self.revision,
+            "source_kind": "derived_from_score_or_chart_percent",
+            "evidence": "Samsung Health Android 7.1.4.003",
+            "ordered_categories": [
+                dict(code=code, label=label, label_ru=ru, color_light=light, color_dark=dark)
+                for code, label, ru, light, dark in zip(
+                    AGES_CODES, AGES_LABELS, AGES_LABELS_RU, AGES_LIGHT, AGES_DARK, strict=True
+                )
+            ],
+            "note": "Thresholds vary by record; see metric_scale_categories.",
+        }
+
+
 MYOTEST_SCORE = "additional_internal.Myotest.*.chart_data.score"
 MYOTEST_OVERALL = "additional_internal.Myotest.*.overall_score"
 _MYOTEST_SCALE = CategoryScale(
@@ -114,6 +147,7 @@ _MYOTEST_SCALE = CategoryScale(
     invalid_codes=(3,),
 )
 CATEGORY_SCALES = {
+    (AGES, "score"): AgesScale(),
     ("com.samsung.health.food_intake", "meal_type"): CategoryScale(
         "samsung_meal_type",
         1,
@@ -191,8 +225,8 @@ CATEGORY_SCALES = {
     (STRESS, "binning_data.score"): ScoreCategoryScale(
         "samsung_stress_display",
         1,
-        {10: "Relaxed", 20: "Low", 80: "Moderate", 100: "High"},
-        {10: "blue", 20: "green", 80: "yellow", 100: "orange"},
+        dict(zip((*STRESS_VARIANT.thresholds, 100), STRESS_VARIANT.labels, strict=True)),
+        dict(zip((*STRESS_VARIANT.thresholds, 100), STRESS_VARIANT.light, strict=True)),
         "Samsung Health Android 7.1.4.003, StressLevel and tracker display",
     ),
     (EXERCISE, MYOTEST_SCORE): _MYOTEST_SCALE,

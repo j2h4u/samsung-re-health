@@ -27,7 +27,8 @@ from .metric_forms import (
     iter_measurements,
     metric_form,
 )
-from .samsung_field_dictionary import CATEGORY_SCALES, ScoreCategoryScale
+from .metric_scales import resolve_ages
+from .samsung_field_dictionary import CATEGORY_SCALES, AgesScale, ScoreCategoryScale
 from .scsp import ScspIdentity
 from .semantics import SCALAR_MISSING_VALUES
 from .service import SamsungHealthService
@@ -258,7 +259,7 @@ class SamsungHealthLocalClient:
                 raise UsageError("unsupported measurement field")
             scale = CATEGORY_SCALES.get((manifest, field))
             scope = "records" if form.shape == "scalar" else "points"
-            include_numeric = scale is None or isinstance(scale, ScoreCategoryScale)
+            include_numeric = scale is None or isinstance(scale, (ScoreCategoryScale, AgesScale))
             missing_value = SCALAR_MISSING_VALUES.get((manifest, field))
 
             schemas, _ = load_registry(self.config.cache_path)
@@ -301,7 +302,11 @@ class SamsungHealthLocalClient:
                             record, form, include_unrated=scale is not None
                         ):
                             if scale is not None:
-                                yield instant, CategoryObservation(scope, *scale.decode(value))
+                                if isinstance(scale, AgesScale):
+                                    label, _, status, _ = resolve_ages(record)
+                                else:
+                                    label, status = scale.decode(value)
+                                yield instant, CategoryObservation(scope, label, status)
                             if include_numeric and _number(value) and value != missing_value:
                                 yield instant, value
                     except UnreadableMeasurementPayload:

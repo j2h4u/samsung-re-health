@@ -654,6 +654,26 @@ def field_detail(
         scope = "workouts" if overall else "points" if nested_form else "records"
         result["category_scales"] = {scope: scale.describe()}
         result["grouped_analysis_supported"] = bool(active and allow_records)
+    if (
+        (manifest_id, field)
+        in (
+            ("com.samsung.health.advanced_glycation_endproduct", "score"),
+            ("com.samsung.shealth.stress", "binning_data.score"),
+        )
+        and allow_records
+        and active
+    ):
+        result["sql"] = {
+            "table": "stress_points"
+            if "stress" in manifest_id
+            else "com_samsung_health_advanced_glycation_endproduct_scalars",
+            "column": "score",
+            "category_column": "score_category",
+            "status_column": "score_status",
+            "scale_id_column": "score_scale_id",
+            "category_code_column": "score_category_code",
+            "category_table": "metric_scale_categories",
+        }
     if definition:
         data_type = next(
             data_type

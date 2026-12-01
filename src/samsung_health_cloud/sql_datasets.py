@@ -24,6 +24,7 @@ from .metric_discovery import (
     unit_status,
 )
 from .metric_forms import (
+    AGES,
     ALERTED_HEART_RATE,
     DESCRIBED_FORMS,
     EXERCISE,
@@ -34,12 +35,14 @@ from .metric_forms import (
     SCALAR_TIME_FIELDS,
     SLEEP_COACHING_MISSION,
     SLEEP_COACHING_SESSION,
+    STRESS,
     VITALS,
     _instant,
     _number,
     measurement_payload,
     metric_form,
 )
+from .metric_scales import STRESS_VARIANT, resolve_ages
 from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .relative_rows import RELATIVE_TABLES, relative_rows
@@ -128,7 +131,8 @@ class SqlDataset:
     def describe(self) -> dict:
         return {
             "name": self.name,
-            "manifest_id": self.manifest_id,
+            "manifest_id": None if self.source == "scale_categories" else self.manifest_id,
+            **({"manifest_ids": [AGES, STRESS]} if self.source == "scale_categories" else {}),
             "time_basis": self.time_axis,
             "time_axis": self.time_axis,
             "columns": [column.describe() for column in self.columns],
@@ -330,6 +334,12 @@ def _category_columns(manifest, field, column_name):
     scale = CATEGORY_SCALES.get((manifest, field))
     if scale is None:
         return ()
+    extra = ()
+    if (manifest, field) in ((AGES, "score"), (STRESS, "binning_data.score")):
+        extra = (
+            SqlColumn(column_name + "_scale_id", "TEXT", field, category_part="scale_id"),
+            SqlColumn(column_name + "_category_code", "TEXT", field, category_part="code"),
+        )
     return (
         SqlColumn(
             column_name + "_category",
@@ -345,7 +355,7 @@ def _category_columns(manifest, field, column_name):
             meaning="rated, missing, unknown or invalid",
             category_part="status",
         ),
-    )
+    ) + extra
 
 
 def sql_datasets(
@@ -549,6 +559,43 @@ def sql_datasets(
                 for form in forms:
                     cols.extend(_category_columns(mid, form.field, form.value_key))
             result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+    if names & {AGES, STRESS}:
+        columns = (
+            "scale_id",
+            "manifest_id",
+            "field",
+            "input_basis",
+            "category_code",
+            "label",
+            "label_ru",
+            "lower_bound",
+            "upper_bound",
+            "lower_inclusive",
+            "upper_inclusive",
+            "unit",
+            "source",
+            "revision",
+            "color_light",
+            "color_dark",
+        )
+        types = ("TEXT",) * 7 + (
+            "REAL",
+            "REAL",
+            "INTEGER",
+            "INTEGER",
+            "TEXT",
+            "TEXT",
+            "INTEGER",
+            "TEXT",
+            "TEXT",
+        )
+        result["metric_scale_categories"] = SqlDataset(
+            AGES,
+            "metric_scale_categories",
+            tuple(SqlColumn(name, kind) for name, kind in zip(columns, types, strict=True)),
+            "none",
+            "scale_categories",
+        )
     for name, dataset in result.items():
         non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
         result[name] = replace(
@@ -567,7 +614,7 @@ def _opaque(mid: str, document_id: str) -> str:
     return hashlib.sha256((mid + "\0" + document_id).encode()).hexdigest()
 
 
-def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
+def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone, ages_result=None):
     basis = dataset.time_axis
     raw_time = record.get(
         SCALAR_TIME_FIELDS.get(dataset.manifest_id, "start_time")
@@ -602,7 +649,18 @@ def _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone):
         if value == SCALAR_MISSING_VALUES.get(key):
             value = None
         if col.category_part:
-            values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
+            if key == (AGES, "score"):
+                label, code, status, variant = ages_result
+                values.append(
+                    {
+                        "label": label,
+                        "status": status,
+                        "code": code,
+                        "scale_id": variant.scale_id if variant else None,
+                    }[col.category_part]
+                )
+            else:
+                values.append(getattr(CATEGORY_SCALES[key].decode(value), col.category_part))
         elif key == ("com.samsung.health.food_info", "metric_serving_unit"):
             values.append(value if value in ("g", "ml") else None)
         elif key == ("com.samsung.health.food_intake", "unit"):
@@ -693,9 +751,14 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone):
                     if isinstance(exercise_id, str) and exercise_id
                     else None,
                 )
-            categories = tuple(
-                part for key, scale in category_fields for part in scale.decode(item.get(key))
-            )
+            categories = ()
+            for key, scale in category_fields:
+                value = item.get(key)
+                if dataset.manifest_id == STRESS and key == "score":
+                    label, code, status = STRESS_VARIANT.classify(value)
+                    categories += (label, status, STRESS_VARIANT.scale_id, code)
+                else:
+                    categories += tuple(scale.decode(value))
             yield (*prefix, *projected, *categories)
 
 
@@ -901,6 +964,7 @@ def dataset_rows(
     timezone: ZoneInfo,
     deadline: float,
     unreadable: dict[str, int],
+    ages_dataset: SqlDataset | None = None,
 ):
     """Stream selected tables from one read-only snapshot, within shared input budgets."""
     db = sqlite3.connect(
@@ -923,7 +987,14 @@ def dataset_rows(
             if count > MAX_DOCUMENTS or size > MAX_BYTES:
                 raise SamsungHealthCloudError("SQL projection input budget exceeded")
 
-        def rows(dataset):
+        variants = (
+            {STRESS_VARIANT.scale_id: STRESS_VARIANT}
+            if STRESS in {d.manifest_id for d in datasets}
+            or any(d.name == "metric_scale_categories" for d in datasets)
+            else {}
+        )
+
+        def raw_rows(dataset):
             start, end = (
                 utc_date_bounds(since_ms, until_ms, timezone)
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
@@ -1014,8 +1085,14 @@ def dataset_rows(
                         if row is not None:
                             yield row
                     elif dataset.source is None:
-                        row = _scalar_row(dataset, record, record_id, since_ms, until_ms, timezone)
+                        ages_result = resolve_ages(record) if dataset.manifest_id == AGES else None
+                        row = _scalar_row(
+                            dataset, record, record_id, since_ms, until_ms, timezone, ages_result
+                        )
                         if row is not None:
+                            if ages_result is not None and ages_result[3] is not None:
+                                variant = ages_result[3]
+                                variants[variant.scale_id] = variant
                             yield row
                     else:
                         yield from _nested_rows(
@@ -1023,6 +1100,28 @@ def dataset_rows(
                         )
                 except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
                     unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+        ages_name = "com_samsung_health_advanced_glycation_endproduct_scalars"
+        age_dataset = next((d for d in datasets if d.name == ages_name), None)
+        if age_dataset is None and any(d.name == "metric_scale_categories" for d in datasets):
+            age_dataset = ages_dataset
+        age_rows = None
+
+        def prepare_ages():
+            nonlocal age_rows
+            if age_rows is None:
+                age_rows = list(raw_rows(age_dataset)) if age_dataset else []
+
+        def rows(dataset):
+            if dataset.name == "metric_scale_categories":
+                prepare_ages()
+                return (row for variant in variants.values() for row in variant.rows())
+            if dataset.name == ages_name and any(
+                d.name == "metric_scale_categories" for d in datasets
+            ):
+                prepare_ages()
+                return iter(age_rows)
+            return raw_rows(dataset)
 
         yield {dataset.name: rows(dataset) for dataset in datasets}
     except sqlite3.OperationalError as exc:
