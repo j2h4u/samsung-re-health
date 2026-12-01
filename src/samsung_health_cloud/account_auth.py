@@ -22,8 +22,8 @@ from .account_storage import (
 from .capture_redirect import is_expected_redirect_uri
 from .constants import AUTH_CLIENT_ID, ENTRY_POINT_URL, REDIRECT_URI
 from .credentials import (
-    _validate_master_state_v1,
     load_master_credentials,
+    validate_master_state_v1,
 )
 from .crypto import code_challenge, decrypt_auth_value, encrypt_svc_param, random_urlsafe
 from .exceptions import AuthenticationError, SamsungHealthCloudError
@@ -269,7 +269,7 @@ class AccountBootstrap:
         created = None
         if self.master_path.exists():
             current = read_json(self.master_path)
-            _validate_master_state_v1(current)
+            validate_master_state_v1(current)
             created = float(current["created_at"])
         if consume is not None:
             consume()
@@ -312,7 +312,7 @@ class AccountBootstrap:
             "installation": {"physical_address": device_id},
             "identity": {"auth_server_url": auth_server, "userauth_token": token},
         }
-        _validate_master_state_v1(master_state)
+        validate_master_state_v1(master_state)
         write_json(self.master_path, master_state)
         secure_unlink(self.pending_path)
         return self.public_status()

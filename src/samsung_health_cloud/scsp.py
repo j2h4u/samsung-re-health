@@ -8,8 +8,8 @@ import httpx
 from .auth import (
     HEALTH_CLIENT_ID,
     SamsungHealthCloudError,
-    _validate_response_url,
     safe_http_call,
+    validate_response_url,
 )
 from .models import DeviceProfile
 
@@ -63,7 +63,7 @@ class ScspIdentity:
                 follow_redirects=False,
             ),
         )
-        _validate_response_url(
+        validate_response_url(
             response,
             expected_host="play.samsungcloud.com",
             expected_path="/identity/v1/register",
@@ -86,7 +86,7 @@ class ScspIdentity:
                 follow_redirects=False,
             ),
         )
-        _validate_response_url(
+        validate_response_url(
             response,
             expected_host="play.samsungcloud.com",
             expected_path="/identity/v1/tokens",

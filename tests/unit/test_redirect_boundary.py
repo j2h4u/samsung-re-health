@@ -6,8 +6,8 @@ import pytest
 from samsung_health_cloud.auth import (
     HealthAuth,
     SamsungHealthCloudError,
-    _validate_response_url,
     safe_http_call,
+    validate_response_url,
 )
 from samsung_health_cloud.data import CloudDataClient
 from samsung_health_cloud.models import DeviceProfile
@@ -225,7 +225,7 @@ def test_validate_response_url_rejects_userinfo_query_and_fragment() -> None:
     for url in urls:
         response = httpx.Response(200, request=httpx.Request("GET", url))
         with pytest.raises(SamsungHealthCloudError, match="userinfo|query mismatch|fragment"):
-            _validate_response_url(
+            validate_response_url(
                 response,
                 expected_host="account.samsung.com",
                 expected_path="/auth/oauth2/token",
@@ -238,7 +238,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     req = httpx.Request("GET", "http://account.samsung.com/auth/oauth2/token")
     resp = httpx.Response(200, request=req)
     with pytest.raises(SamsungHealthCloudError, match="untrusted|scheme|authority"):
-        _validate_response_url(
+        validate_response_url(
             resp,
             expected_host="account.samsung.com",
             expected_path="/auth/oauth2/token",
@@ -249,7 +249,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     req = httpx.Request("GET", "https://evil-samsungosp.com/auth/oauth2/token")
     resp = httpx.Response(200, request=req)
     with pytest.raises(SamsungHealthCloudError, match="untrusted|authority"):
-        _validate_response_url(
+        validate_response_url(
             resp,
             expected_host="samsungosp.com",
             expected_path="/auth/oauth2/token",
@@ -260,7 +260,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     req = httpx.Request("GET", "https://account.samsung.com:8443/auth/oauth2/token")
     resp = httpx.Response(200, request=req)
     with pytest.raises(SamsungHealthCloudError, match="port"):
-        _validate_response_url(
+        validate_response_url(
             resp,
             expected_host="account.samsung.com",
             expected_path="/auth/oauth2/token",
@@ -271,7 +271,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     req = httpx.Request("GET", "https://account.samsung.com/attacker/oauth2/token")
     resp = httpx.Response(200, request=req)
     with pytest.raises(SamsungHealthCloudError, match="path"):
-        _validate_response_url(
+        validate_response_url(
             resp,
             expected_host="account.samsung.com",
             expected_path="/auth/oauth2/token",

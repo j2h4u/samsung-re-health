@@ -31,7 +31,7 @@ def safe_http_call(operation: str, call: Callable[[], httpx.Response]) -> httpx.
     return response
 
 
-def _validate_response_url(
+def validate_response_url(
     response: httpx.Response,
     *,
     expected_host: str,
@@ -151,7 +151,7 @@ class HealthAuth:
                 follow_redirects=False,
             ),
         )
-        _validate_response_url(
+        validate_response_url(
             response,
             expected_host=host,
             expected_path="/auth/oauth2/v2/authorize",
@@ -182,7 +182,7 @@ class HealthAuth:
                 follow_redirects=False,
             ),
         )
-        _validate_response_url(
+        validate_response_url(
             response,
             expected_host=host,
             expected_path="/auth/oauth2/token",

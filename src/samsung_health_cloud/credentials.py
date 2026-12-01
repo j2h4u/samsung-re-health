@@ -18,6 +18,7 @@ __all__ = [
     "legacy_find_state_path",
     "load_master_credentials",
     "resolve_master_state_path",
+    "validate_master_state_v1",
 ]
 
 ALLOWED_AUTH_HOST_SUFFIXES = ("samsungosp.com", "samsungcloud.com", "samsung.com")
@@ -64,7 +65,7 @@ def _validate_legacy_auth_url(url: str) -> str:
     return f"https://{hostname}"
 
 
-def _validate_master_state_v1(payload: dict) -> MasterCredentials:
+def validate_master_state_v1(payload: dict) -> MasterCredentials:
     expected_top_keys = {
         "schema",
         "schema_version",
@@ -187,7 +188,7 @@ def load_master_credentials(path: Path) -> MasterCredentials:
         payload.get("schema") == "io.github.charlesbel.samsung-account.master"
         or "schema_version" in payload
     ):
-        return _validate_master_state_v1(payload)
+        return validate_master_state_v1(payload)
 
     # Legacy fallback format
     tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else {}
