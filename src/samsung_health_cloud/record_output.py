@@ -193,5 +193,3 @@ def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> l
             cleaned["hrv_intervals"] = _hrv_intervals(record["binning_data"])
         redacted_list.append(cleaned)
     return redacted_list
-
-

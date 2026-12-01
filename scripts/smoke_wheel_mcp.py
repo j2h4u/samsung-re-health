@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import json
 import os
-import selectors
+import queue
 import subprocess
 import sys
 import tempfile
-import time
+import threading
 from pathlib import Path
 
 
@@ -20,22 +20,27 @@ def _send_json(proc: subprocess.Popen, msg: dict) -> None:
     proc.stdin.flush()
 
 
-def _recv_json(proc: subprocess.Popen, timeout: float = 5.0) -> dict:
+def _responses(proc: subprocess.Popen) -> queue.Queue:
     assert proc.stdout is not None
-    deadline = time.monotonic() + timeout
-    line = bytearray()
-    with selectors.DefaultSelector() as selector:
-        selector.register(proc.stdout, selectors.EVENT_READ)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
-                raise TimeoutError("timed out waiting for MCP server JSON-RPC response")
-            char = os.read(proc.stdout.fileno(), 1)
-            if not char:
-                raise EOFError("MCP server closed stdout before responding")
-            if char == b"\n":
-                return json.loads(line)
-            line.extend(char)
+    responses: queue.Queue = queue.Queue()
+
+    def read_responses() -> None:
+        for line in proc.stdout:
+            responses.put(line)
+        responses.put(None)
+
+    threading.Thread(target=read_responses, daemon=True).start()
+    return responses
+
+
+def _recv_json(responses: queue.Queue, timeout: float = 5.0) -> dict:
+    try:
+        line = responses.get(timeout=timeout)
+    except queue.Empty as exc:
+        raise TimeoutError("timed out waiting for MCP server JSON-RPC response") from exc
+    if line is None:
+        raise EOFError("MCP server closed stdout before responding")
+    return json.loads(line)
 
 
 def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: bool = False) -> None:
@@ -52,6 +57,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
         env=env,
     )
 
+    responses = _responses(proc)
     try:
         # 1. Initialize protocol handshake
         init_req = {
@@ -65,7 +71,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             },
         }
         _send_json(proc, init_req)
-        init_resp = _recv_json(proc)
+        init_resp = _recv_json(responses)
         assert init_resp.get("jsonrpc") == "2.0", f"invalid jsonrpc: {init_resp}"
         assert init_resp.get("id") == 1, f"invalid id: {init_resp}"
         result = init_resp.get("result", {})
@@ -89,7 +95,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "params": {},
         }
         _send_json(proc, tools_req)
-        tools_resp = _recv_json(proc)
+        tools_resp = _recv_json(responses)
         assert tools_resp.get("id") == 2, f"invalid tools response id: {tools_resp}"
         tools = tools_resp.get("result", {}).get("tools", [])
         # Verify closed schemas and annotations
@@ -135,7 +141,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "params": {"name": "types", "arguments": {}},
         }
         _send_json(proc, call_types)
-        types_resp = _recv_json(proc)
+        types_resp = _recv_json(responses)
         assert types_resp.get("id") == 3
         types_result = types_resp.get("result", {})
         assert types_result.get("isError") is False
@@ -157,7 +163,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "params": {"name": "status", "arguments": {}},
         }
         _send_json(proc, call_status)
-        status_resp = _recv_json(proc)
+        status_resp = _recv_json(responses)
         assert status_resp.get("id") == 4
         status_result = status_resp.get("result", {})
         assert status_result.get("isError") is False
@@ -174,7 +180,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             "params": {"name": "sync_status", "arguments": {}},
         }
         _send_json(proc, call_sync_status)
-        sync_status_resp = _recv_json(proc)
+        sync_status_resp = _recv_json(responses)
         assert sync_status_resp.get("id") == 6
         sync_status_result = sync_status_resp.get("result", {})
         assert sync_status_result.get("isError") is False
@@ -203,7 +209,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
             },
         }
         _send_json(proc, bad_call)
-        bad_resp = _recv_json(proc)
+        bad_resp = _recv_json(responses)
         assert bad_resp.get("id") == 5
         bad_result = bad_resp.get("result", {})
         assert bad_result.get("isError") is True

@@ -21,6 +21,7 @@ _SECRET_KEYS = {
     "download_urls",
 }
 
+
 def redact_secrets(data: Any) -> Any:
     if isinstance(data, dict):
         result: dict[str, Any] = {}
