@@ -19,7 +19,11 @@ from .schedule_store import ScheduleStore
 
 def _run_child(run_id):
     result = synchronize(HealthConfig(), all_types=True, max_download_mib=512, run_id=run_id)
-    return "partial" if result["failed_manifests"] else "success"
+    if any(error["error"] == "download budget exhausted" for error in result["errors"]):
+        return "budget_exhausted"
+    if result["failed_manifests"]:
+        return "partial" if result["synced_manifests"] or result["skipped_fresh"] else "error"
+    return "success"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -65,6 +69,7 @@ def serve(directory: Path, *, timeout: float = 1200) -> None:
     with SidecarLock(directory / "owner.lock"):
         store = ScheduleStore(directory / "schedule.sqlite3", job="sync")
         store.recover()
+        handled_slot = store.status().handled_slot
         socket_path.unlink(missing_ok=True)
         schedule = CalendarSchedule("Asia/Almaty", tuple(clock_time(hour, minute) for hour in range(24) for minute in (20, 50)))
         server = _Server(str(socket_path), _Handler)
@@ -75,7 +80,10 @@ def serve(directory: Path, *, timeout: float = 1200) -> None:
         try:
             while True:
                 now = datetime.now(UTC)
-                store.admit(now, slot=schedule.latest_slot(now))
+                slot = schedule.latest_slot(now)
+                if handled_slot is None or slot > handled_slot:
+                    store.admit(now, slot=slot)
+                    handled_slot = slot
                 if process is None:
                     run = store.claim(now)
                     if run is not None:

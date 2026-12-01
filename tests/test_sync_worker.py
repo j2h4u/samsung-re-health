@@ -1,4 +1,5 @@
 import multiprocessing
+import signal
 import time
 from pathlib import Path
 
@@ -7,8 +8,9 @@ from samsung_health_cloud.sync_control import request
 
 
 def _slow_sync(*args, **kwargs):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     time.sleep(30)
-    return {"failed_manifests": 0}
+    return {"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}
 
 
 def _serve(path):
@@ -29,6 +31,10 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path):
         first = request(path, "POST", "/sync")
         second = request(path, "POST", "/sync")
         assert first["run_id"] == second["run_id"]
+        time.sleep(1)
+        start = time.monotonic()
+        assert request(path, "GET", "/sync/status")["active"]["id"] == first["run_id"]
+        assert time.monotonic() - start < 1
         while time.monotonic() < deadline:
             status = request(path, "GET", "/sync/status")
             if status["latest"]:
@@ -88,3 +94,16 @@ def test_restart_recovers_same_run(tmp_path):
         if second is not None:
             second.terminate()
             second.join(5)
+
+
+def test_sync_outcomes(monkeypatch):
+    outcomes = [
+        ({"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}, "success"),
+        ({"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 0, "errors": []}, "error"),
+        ({"failed_manifests": 1, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}, "partial"),
+        ({"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 1, "errors": []}, "partial"),
+        ({"failed_manifests": 1, "synced_manifests": 1, "skipped_fresh": 0, "errors": [{"error": "download budget exhausted"}]}, "budget_exhausted"),
+    ]
+    for result, expected in outcomes:
+        monkeypatch.setattr(sync_worker, "synchronize", lambda *args, result=result, **kwargs: result)
+        assert sync_worker._run_child("run") == expected
