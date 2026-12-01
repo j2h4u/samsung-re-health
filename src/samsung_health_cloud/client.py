@@ -10,18 +10,14 @@ from .account_operations import sdk_doctor, sdk_status
 from .analysis_engine import HealthAnalysisEngine
 from .analysis_request import analyze_grouped, analyze_health
 from .analytics import HealthAnalytics
-from .auth import HealthAuth
 from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
+from .cloud_operations import cloud_service, sdk_sync
 from .config import HealthConfig
-from .data import CloudDataClient
 from .exceptions import SamsungHealthCloudError, UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .local_records import cached_records
-from .scsp import ScspIdentity
-from .service import SamsungHealthService
 from .state import HealthState, StateStore
-from .sync import CacheSynchronizer
 from .universal import resolve_manifest
 
 __all__ = ["SamsungHealthClient", "SamsungHealthLocalClient"]
@@ -212,13 +208,11 @@ class SamsungHealthClient(SamsungHealthLocalClient):
             timeout=self.config.timeout, follow_redirects=False
         )
         self._store = StateStore(self.config.state_path)
-        self._health_auth = HealthAuth(self._http_client)
-        self._scsp = ScspIdentity(self._http_client, profile=self.config.device_profile)
-        self._service = SamsungHealthService(
-            store=self._store,
-            master_state_path=self.config.master_state_path,
-            health_auth=self._health_auth,
-            scsp=self._scsp,
+        self._service = cloud_service(
+            self._http_client,
+            self._store,
+            self.config.master_state_path,
+            self.config.device_profile,
         )
 
     def __enter__(self) -> Self:
@@ -242,33 +236,12 @@ class SamsungHealthClient(SamsungHealthLocalClient):
         all_types: bool = False,
         force: bool = False,
     ) -> dict[str, object]:
-        if manifest_id and all_types:
-            raise UsageError("cannot combine specific manifest_id with all_types=True")
-        state = self._service.initialize()
-        manifests = self._catalog_store.load()
-        if not manifests:
-            raise SamsungHealthCloudError("manifest catalog is empty; unable to sync")
-
-        if manifest_id:
-            resolved = resolve_manifest(manifests, manifest_id)
-            target_manifests = [resolved]
-        elif all_types:
-            target_manifests = manifests
-        else:
-            core_ids = {
-                "com.samsung.health.sleep",
-                "com.samsung.health.sleep_stage",
-                "com.samsung.health.heart_rate",
-                "com.samsung.health.oxygen_saturation",
-                "com.samsung.shealth.step_daily_trend",
-                "com.samsung.health.exercise",
-                "com.samsung.health.weight",
-            }
-            target_manifests = [m for m in manifests if m.manifest_id in core_ids] or manifests
-
-        data_client = CloudDataClient(self._http_client, profile=self.config.device_profile)
-        syncer = CacheSynchronizer(self._cache, data_client, cloud_authorization=state.cloud_token)
-        return syncer.sync(
-            target_manifests,
-            force=force,
+        return sdk_sync(
+            self._service,
+            self._cache,
+            self._http_client,
+            self.config,
+            manifest_id,
+            all_types,
+            force,
         )

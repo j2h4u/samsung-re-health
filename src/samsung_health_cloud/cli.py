@@ -20,7 +20,7 @@ from .account_operations import cli_doctor as _doctor
 from .account_operations import health_status as _status
 from .account_operations import master_state_for_consumption as _master_state_for_consumption
 from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
-from .auth import HealthAuth, SamsungHealthCloudError
+from .auth import SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .catalog_application import catalog_types, inventory
@@ -32,6 +32,16 @@ from .cli_reports import (
     schema_report,
     validate_analysis_args,
 )
+from .cloud_operations import (
+    cloud_data_client,
+    cloud_service,
+    export_all,
+    read_documents,
+    refresh_analysis,
+    refresh_data,
+    refresh_report,
+    sync_selected,
+)
 from .data import CloudDataClient
 from .exceptions import (
     AuthenticationError,
@@ -40,13 +50,11 @@ from .exceptions import (
     UsageError,
 )
 from .exporter import JsonlExporter
-from .filters import filter_records, parse_instant_ms, parse_until_ms
+from .filters import parse_instant_ms, parse_until_ms
 from .models import DeviceProfile
-from .scsp import ScspIdentity
 from .serialization import envelope, error_envelope, format_output
 from .service import SamsungHealthService
 from .state import HealthState, StateStore
-from .sync import CacheSynchronizer
 from .universal import resolve_manifest
 
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
@@ -110,12 +118,11 @@ def _validate_cli_args_early(args: argparse.Namespace) -> None:
 def _service(
     client: httpx.Client, args: argparse.Namespace, store: StateStore
 ) -> SamsungHealthService:
-    profile = _device_profile_from_args(args)
-    return SamsungHealthService(
-        store=store,
-        master_state_path=_master_state_for_consumption(args.master_state),
-        health_auth=HealthAuth(client),
-        scsp=ScspIdentity(client, profile=profile),
+    return cloud_service(
+        client,
+        store,
+        _master_state_for_consumption(args.master_state),
+        _device_profile_from_args(args),
     )
 
 
@@ -157,77 +164,6 @@ def _time_bounds(args: argparse.Namespace) -> tuple[int | None, int | None]:
     if since_ms is not None and until_ms is not None and since_ms > until_ms:
         raise ValueError("since must not be after until")
     return since_ms, until_ms
-
-
-def _selected_manifests(
-    manifests: list[ManifestInfo], all_types: bool = False
-) -> list[ManifestInfo]:
-    if all_types:
-        return manifests
-    return [m for m in manifests if m.manifest_id in CORE_MANIFEST_IDS] or manifests
-
-
-def _sync_cache(
-    *,
-    cache: HealthCache,
-    data_client: CloudDataClient,
-    cloud_authorization: str,
-    manifests: list[ManifestInfo],
-    force: bool = False,
-    max_age_ms: int = 15 * 60 * 1000,
-    run_id: str | None = None,
-) -> dict:
-    syncer = CacheSynchronizer(cache, data_client, cloud_authorization=cloud_authorization)
-    return syncer.sync(
-        manifests,
-        force=force,
-        max_age_ms=max_age_ms,
-        run_id=run_id,
-    )
-
-
-def _export_all(
-    *,
-    data_client: CloudDataClient,
-    exporter: JsonlExporter,
-    manifests: list[ManifestInfo],
-    cloud_authorization: str,
-    output_dir: Path,
-    page_size: int,
-    e2ee_state: str,
-    stop_on_error: bool,
-    since_ms: int | None,
-    until_ms: int | None,
-) -> dict:
-    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    summary: dict[str, Any] = {
-        "exported_manifests": 0,
-        "failed_manifests": 0,
-        "total_records": 0,
-        "errors": [],
-    }
-    for manifest in manifests:
-        out_file = output_dir / f"{manifest.manifest_id}.jsonl"
-        try:
-            res = exporter.export_manifest(
-                data_client=data_client,
-                manifest=manifest,
-                cloud_authorization=cloud_authorization,
-                output_path=out_file,
-                page_size=page_size,
-                e2ee_state=e2ee_state,
-                since_ms=since_ms,
-                until_ms=until_ms,
-            )
-            summary["exported_manifests"] += 1
-            summary["total_records"] += res.record_count
-        except Exception as exc:  # noqa: BLE001
-            summary["failed_manifests"] += 1
-            summary["errors"].append({"manifest_id": manifest.manifest_id, "error": str(exc)})
-            if stop_on_error:
-                break
-    summary["error_count"] = len(summary["errors"])
-    return summary
 
 
 def _partial_result_exit(error_count: int) -> int:
@@ -424,16 +360,7 @@ def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, i
             return _status(store), 0
 
         profile = _device_profile_from_args(args)
-        max_download_mib = getattr(args, "max_download_mib", None)
-        if max_download_mib is not None and max_download_mib < 1:
-            raise UsageError("--max-download-mib must be positive")
-        data_client = CloudDataClient(
-            client,
-            profile=profile,
-            download_budget_bytes=max_download_mib * 1024**2
-            if max_download_mib is not None
-            else None,
-        )
+        data_client = cloud_data_client(client, profile, getattr(args, "max_download_mib", None))
         if args.command == "documents":
             payload = data_client.list_documents(
                 manifest_id=args.manifest_id,
@@ -460,25 +387,6 @@ def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, i
         return _online_export(args, manifests, data_client, state)
 
 
-def _analysis_manifests(query: str, manifests: list[ManifestInfo]) -> list[ManifestInfo]:
-    normalized = query.lower().replace("-", "_")
-    if normalized in {"sleep", "night", "sleep_analysis"}:
-        ids = {
-            "com.samsung.health.sleep",
-            "com.samsung.health.sleep_stage",
-            "com.samsung.health.heart_rate",
-            "com.samsung.health.oxygen_saturation",
-            "com.samsung.shealth.sleep_snoring",
-        }
-    elif normalized in {"activity", "distance", "steps", "step_daily_trend"}:
-        ids = {"com.samsung.shealth.step_daily_trend"}
-    elif normalized in {"exercise", "workout"}:
-        ids = {"com.samsung.health.exercise"}
-    else:
-        ids = {resolve_manifest(manifests, query).manifest_id}
-    return [item for item in manifests if item.manifest_id in ids]
-
-
 def _online_analysis(
     args: argparse.Namespace,
     cache: HealthCache,
@@ -486,14 +394,7 @@ def _online_analysis(
     data_client: CloudDataClient,
     state: HealthState,
 ) -> tuple[Any, int]:
-    selected = _analysis_manifests(args.query, manifests)
-    _sync_cache(
-        cache=cache,
-        data_client=data_client,
-        cloud_authorization=state.cloud_token,
-        manifests=selected,
-        max_age_ms=15 * 60 * 1000,
-    )
+    refresh_analysis(cache, data_client, state.cloud_token, manifests, args.query)
     return analysis_report(args, cache, manifests), 0
 
 
@@ -504,13 +405,7 @@ def _online_data(
     data_client: CloudDataClient,
     state: HealthState,
 ) -> tuple[Any, int]:
-    manifest = resolve_manifest(manifests, args.query)
-    _sync_cache(
-        cache=cache,
-        data_client=data_client,
-        cloud_authorization=state.cloud_token,
-        manifests=[manifest],
-    )
+    manifest = refresh_data(cache, data_client, state.cloud_token, manifests, args.query)
     return _cached_data(args, cache, manifest), 0
 
 
@@ -521,17 +416,15 @@ def _online_sync(
     data_client: CloudDataClient,
     state: HealthState,
 ) -> tuple[Any, int]:
-    selected = _selected_manifests(manifests, all_types=args.all_types)
-    result = _sync_cache(
-        cache=cache,
-        data_client=data_client,
-        cloud_authorization=state.cloud_token,
-        manifests=selected,
+    result = sync_selected(
+        cache,
+        data_client,
+        state.cloud_token,
+        manifests,
+        all_types=args.all_types,
         force=args.force,
-        max_age_ms=0,
         run_id=args.sync_run_id,
     )
-    result["downloaded_bytes"] = data_client.downloaded_bytes
     return result, (0 if result["failed_manifests"] == 0 else 6)
 
 
@@ -542,24 +435,7 @@ def _online_report(
     data_client: CloudDataClient,
     state: HealthState,
 ) -> tuple[Any, int]:
-    selected_ids = {
-        "steps": (STEP_DAILY,),
-        "sleep": (SLEEP,),
-        "heart-rate": (HEART_RATE,),
-        "weight": (WEIGHT,),
-        "summary": CORE_MANIFEST_IDS,
-    }[args.command]
-    selected = [
-        manifest
-        for manifest in _selected_manifests(manifests)
-        if manifest.manifest_id in selected_ids
-    ]
-    _sync_cache(
-        cache=cache,
-        data_client=data_client,
-        cloud_authorization=state.cloud_token,
-        manifests=selected,
-    )
+    refresh_report(cache, data_client, state.cloud_token, manifests, args.command)
     return daily_report(
         args.command,
         cache,
@@ -579,18 +455,16 @@ def _online_read(
     since_ms, until_ms = _time_bounds(args)
     if args.page_size < 1 or args.page_size > 1000 or (not args.all and args.limit < 1):
         raise UsageError("limits must be between 1 and 1000")
-    records = data_client.iter_documents(
-        manifest_id=manifest.manifest_id,
-        schema_revision=manifest.schema_revision,
-        cloud_authorization=state.cloud_token,
+    return read_documents(
+        data_client,
+        manifest,
+        state.cloud_token,
         page_size=args.page_size,
         e2ee_state=args.e2ee_state,
-        start_time=since_ms,
-        end_time=until_ms,
-    )
-    filtered = filter_records(records, since_ms=since_ms, until_ms=until_ms)
-    lim = None if args.all else args.limit
-    return list(islice(filtered, lim)), 0
+        since_ms=since_ms,
+        until_ms=until_ms,
+        limit=None if args.all else args.limit,
+    ), 0
 
 
 def _online_export(
@@ -621,7 +495,7 @@ def _online_export(
         }, 0
 
     since_ms, until_ms = _time_bounds(args)
-    summary = _export_all(
+    summary = export_all(
         data_client=data_client,
         exporter=exporter,
         manifests=manifests,

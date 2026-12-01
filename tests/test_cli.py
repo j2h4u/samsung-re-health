@@ -403,10 +403,12 @@ def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
             events.append(("read", manifest_id))
             return [{"value": 70}, {"value": 71}]
 
-    def sync(**kwargs):
-        events.append(("sync", kwargs["manifests"][0].manifest_id))
+    def sync(cache, data_client, cloud_authorization, manifests, **kwargs):
+        events.append(("sync", manifests[0].manifest_id))
 
-    monkeypatch.setattr(cli, "_sync_cache", sync)
+    from samsung_health_cloud import cloud_operations
+
+    monkeypatch.setattr(cloud_operations, "sync_manifests", sync)
     result, status = cli._online_data(
         args, Cache(), [manifest], object(), SimpleNamespace(cloud_token="x")
     )
