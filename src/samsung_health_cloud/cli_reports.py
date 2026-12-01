@@ -13,7 +13,7 @@ from .semantics import field_semantics
 from .universal import resolve_manifest
 
 
-def _parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
+def parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
     if value is None:
         tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
         return datetime.now(tz).date()
@@ -23,12 +23,12 @@ def _parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
         raise ValueError(f"invalid date {value!r}, must be YYYY-MM-DD") from exc
 
 
-def _report_from_cache(
+def daily_report(
     command: str, cache: HealthCache, day_value: str | None, timezone: str | ZoneInfo = "UTC"
 ) -> dict:
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     analytics = HealthAnalytics(cache, timezone=tz)
-    day = _parse_day(day_value, timezone=tz)
+    day = parse_day(day_value, timezone=tz)
     if command == "steps":
         return analytics.steps(day)
     if command == "sleep":
@@ -72,6 +72,12 @@ def _validate_analysis_options(args: argparse.Namespace, query: str) -> None:
         raise ValueError("--compare is only supported for activity and exercise")
 
 
+def validate_analysis_args(args: argparse.Namespace) -> None:
+    query = getattr(args, "query", "").lower().replace("-", "_")
+    _validate_analysis_options(args, query)
+    _analysis_bounds(args)
+
+
 def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
     if args.all_history:
         return 0, MAX_MS
@@ -90,7 +96,7 @@ def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
     return period_bounds(args.period or "week", now.date(), tz=tz)
 
 
-def _analysis_report(
+def analysis_report(
     args: argparse.Namespace, cache: HealthCache, manifests: list[ManifestInfo]
 ) -> dict:
     tz = (
@@ -146,7 +152,7 @@ def _generic_report(
     return result
 
 
-def _schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:
+def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:
     if query:
         manifest = resolve_manifest(manifests, query)
         result = HealthAnalysisEngine(cache).generic(manifest.manifest_id, 0, MAX_MS)

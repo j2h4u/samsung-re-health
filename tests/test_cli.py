@@ -12,9 +12,8 @@ from samsung_health_cloud.cli import (
     build_parser,
 )
 from samsung_health_cloud.cli_reports import (
-    _analysis_bounds,
-    _schema_report,
-    _validate_analysis_options,
+    schema_report,
+    validate_analysis_args,
 )
 
 
@@ -132,7 +131,7 @@ def test_schema_report_proves_every_account_field_has_semantics_or_neutral_fallb
     )
     manifests = [ManifestInfo("com.samsung.health.weight", 1, 1)]
 
-    report = _schema_report(cache, manifests, None)
+    report = schema_report(cache, manifests, None)
 
     assert report["observed_manifest_fields"] == 4
     assert report["officially_documented_manifest_fields"] == 2
@@ -155,7 +154,7 @@ def test_analysis_rejects_an_inverted_explicit_interval():
     )
 
     with pytest.raises(ValueError, match="since must not be after until"):
-        _analysis_bounds(args)
+        validate_analysis_args(args)
 
 
 def test_analysis_rejects_options_that_a_specialized_analyzer_would_ignore():
@@ -164,11 +163,11 @@ def test_analysis_rejects_options_that_a_specialized_analyzer_would_ignore():
     generic = build_parser().parse_args(["analyze", "weight", "--latest", "--since", "2026-01-01"])
 
     with pytest.raises(ValueError, match="sleep analysis only supports --latest"):
-        _validate_analysis_options(sleep, "sleep")
+        validate_analysis_args(sleep)
     with pytest.raises(ValueError, match="--latest is not supported for exercise"):
-        _validate_analysis_options(exercise, "exercise")
+        validate_analysis_args(exercise)
     with pytest.raises(ValueError, match="--latest cannot be combined"):
-        _validate_analysis_options(generic, "weight")
+        validate_analysis_args(generic)
 
 
 def test_limited_does_not_consume_an_extra_cloud_record():
@@ -444,7 +443,7 @@ def test_exercise_analysis_compares_equivalent_previous_interval(monkeypatch):
             "previous",
         ]
     )
-    result = cli_reports._analysis_report(args, object(), [])
+    result = cli_reports.analysis_report(args, object(), [])
 
     assert len(calls) == 2
     width = calls[0][1] - calls[0][0] + 1

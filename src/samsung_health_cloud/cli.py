@@ -26,12 +26,11 @@ from .cache import HealthCache
 from .catalog import ManifestInfo
 from .cli_parser import DEFAULT_EXPORT_ROOT, DEFAULT_MASTER_STATE, build_parser
 from .cli_reports import (
-    _analysis_bounds,
-    _analysis_report,
-    _parse_day,
-    _report_from_cache,
-    _schema_report,
-    _validate_analysis_options,
+    analysis_report,
+    daily_report,
+    parse_day,
+    schema_report,
+    validate_analysis_args,
 )
 from .credentials import resolve_master_state_path
 from .data import CloudDataClient
@@ -156,11 +155,9 @@ def _validate_cli_args_early(args: argparse.Namespace) -> None:
     elif cmd in ("summary", "steps", "sleep", "heart-rate", "weight"):
         ZoneInfo(args.timezone)
         if cmd != "weight":
-            _parse_day(getattr(args, "day", None), timezone=args.timezone)
+            parse_day(getattr(args, "day", None), timezone=args.timezone)
     elif cmd == "analyze":
-        query = getattr(args, "query", "").lower().replace("-", "_")
-        _validate_analysis_options(args, query)
-        _analysis_bounds(args)
+        validate_analysis_args(args)
 
 
 def _service(
@@ -449,7 +446,7 @@ def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
         "exercise",
         "workout",
     }:
-        return _analysis_report(args, cache, []), 0
+        return analysis_report(args, cache, []), 0
     manifests = HealthCache(args.cache).load()
     if args.command == "types":
         return [
@@ -463,11 +460,11 @@ def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
             return cache.manifest_inventory(manifest.manifest_id), 0
         return cache.global_inventory(), 0
     if args.command == "schema":
-        return _schema_report(cache, manifests, getattr(args, "query", None)), 0
+        return schema_report(cache, manifests, getattr(args, "query", None)), 0
     if args.command == "analyze":
-        return _analysis_report(args, cache, manifests), 0
+        return analysis_report(args, cache, manifests), 0
     if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
-        return _report_from_cache(
+        return daily_report(
             args.command,
             cache,
             getattr(args, "day", None),
@@ -596,7 +593,7 @@ def _online_analysis(
         manifests=selected,
         max_age_ms=15 * 60 * 1000,
     )
-    return _analysis_report(args, cache, manifests), 0
+    return analysis_report(args, cache, manifests), 0
 
 
 def _online_data(
@@ -662,7 +659,7 @@ def _online_report(
         cloud_authorization=state.cloud_token,
         manifests=selected,
     )
-    return _report_from_cache(
+    return daily_report(
         args.command,
         cache,
         getattr(args, "day", None),
