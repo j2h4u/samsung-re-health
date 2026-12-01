@@ -26,7 +26,7 @@ from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
 from .samsung_field_dictionary import MYOTEST_OVERALL, MYOTEST_SCORE
 from .scale_catalog import catalog_rows, category_values, scale_id, scales
-from .sql_projection import _opaque, document_references, project_record
+from .sql_projection import document_references, opaque_id, project_record
 from .sql_schema import SqlDataset, build_sql_datasets
 
 _DOCUMENT_TIME_FILTERS = {
@@ -53,6 +53,80 @@ def sql_datasets(cache: HealthCache, cache_path: Path, *, manifest_id: str | Non
     schemas, _ = load_registry(cache_path)
     names = {item.manifest_id for item in cache.load()}
     return build_sql_datasets(schemas, names, manifest_id=manifest_id)
+
+
+def _candidate_documents(db, dataset, start, end):
+    if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms:
+        return db.execute(
+            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ?",
+            (dataset.manifest_id,),
+        )
+    elif condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
+        return db.execute(
+            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
+            + condition,
+            (dataset.manifest_id, start, end),
+        )
+    elif dataset.name == "com_samsung_shealth_exercise_route_scalars":
+        return db.execute(
+            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND create_time BETWEEN ? AND ?",
+            (dataset.manifest_id, start, end),
+        )
+    elif dataset.name in ("exercise_photos", "mood_entries"):
+        return db.execute(
+            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND start_time BETWEEN ? AND ?",
+            (dataset.manifest_id, start, end),
+        )
+    else:
+        return db.execute(
+            "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
+            (dataset.manifest_id, start, end),
+        )
+
+
+def _document_links(db, dataset, record, start, end, timezone):
+    session_id, exercise_id = document_references(dataset, record, start, end, timezone)
+    session_bounds = None
+    exercise_linked = False
+    if session_id is not None:
+        session_bounds = db.execute(
+            "SELECT json_extract(envelope_json, '$.data.start_date'), "
+            "json_extract(envelope_json, '$.data.end_date') FROM documents "
+            "WHERE manifest_id = ? AND document_id = ? AND json_valid(envelope_json)",
+            (SLEEP_COACHING_SESSION, session_id),
+        ).fetchone()
+    if exercise_id is not None:
+        exercise_linked = bool(
+            db.execute(
+                "SELECT 1 FROM documents WHERE manifest_id = ? AND document_id = ?",
+                (EXERCISE, exercise_id),
+            ).fetchone()
+        )
+    return session_bounds, exercise_linked
+
+
+def _myotest_rows(db, dataset, start, end, timezone, check_document, on_unreadable, classify):
+    for document_id, start_time, points, ratings in iter_myotest_workouts(
+        db,
+        since_ms=start,
+        until_ms=end,
+        check_document=check_document,
+        on_unreadable=on_unreadable,
+    ):
+        record_id = opaque_id(dataset.manifest_id, document_id)
+        try:
+            day = datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            on_unreadable()
+            continue
+        for row in points if dataset.name == "running_dynamics_points" else ratings:
+            key = (
+                EXERCISE,
+                MYOTEST_SCORE if dataset.name.endswith("points") else MYOTEST_OVERALL,
+            )
+            value = row.score if dataset.name.endswith("points") else row.overall_score
+            _, _, sid, code = classify(key, value, row.source_version)
+            yield (record_id, start_time, day, record_id, *row, sid, code)
 
 
 @contextmanager
@@ -116,54 +190,11 @@ def dataset_rows(
                 def on_unreadable():
                     unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
 
-                for document_id, start_time, points, ratings in iter_myotest_workouts(
-                    db,
-                    since_ms=start,
-                    until_ms=end,
-                    check_document=check_document,
-                    on_unreadable=on_unreadable,
-                ):
-                    record_id = _opaque(dataset.manifest_id, document_id)
-                    try:
-                        day = datetime.fromtimestamp(start_time / 1000, timezone).date().isoformat()
-                    except (ValueError, OverflowError, OSError):
-                        on_unreadable()
-                        continue
-                    for row in points if dataset.name == "running_dynamics_points" else ratings:
-                        key = (
-                            EXERCISE,
-                            MYOTEST_SCORE if dataset.name.endswith("points") else MYOTEST_OVERALL,
-                        )
-                        value = row.score if dataset.name.endswith("points") else row.overall_score
-                        _, _, sid, code = classify(key, value, row.source_version)
-                        yield (record_id, start_time, day, record_id, *row, sid, code)
+                yield from _myotest_rows(
+                    db, dataset, start, end, timezone, check_document, on_unreadable, classify
+                )
                 return
-            if dataset.manifest_id == ALERTED_HEART_RATE and dataset.forms:
-                cursor = db.execute(
-                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ?",
-                    (dataset.manifest_id,),
-                )
-            elif condition := _DOCUMENT_TIME_FILTERS.get(dataset.name):
-                cursor = db.execute(
-                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND json_valid(envelope_json) AND "
-                    + condition,
-                    (dataset.manifest_id, start, end),
-                )
-            elif dataset.name == "com_samsung_shealth_exercise_route_scalars":
-                cursor = db.execute(
-                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND create_time BETWEEN ? AND ?",
-                    (dataset.manifest_id, start, end),
-                )
-            elif dataset.name in ("exercise_photos", "mood_entries"):
-                cursor = db.execute(
-                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND start_time BETWEEN ? AND ?",
-                    (dataset.manifest_id, start, end),
-                )
-            else:
-                cursor = db.execute(
-                    "SELECT document_id, length(CAST(envelope_json AS BLOB)) FROM documents WHERE manifest_id = ? AND end_time >= ? AND start_time <= ?",
-                    (dataset.manifest_id, start, end),
-                )
+            cursor = _candidate_documents(db, dataset, start, end)
             for document_id, length in cursor:
                 check_document(length)
                 key = (dataset.manifest_id, document_id)
@@ -175,26 +206,10 @@ def dataset_rows(
                     record = json.loads(envelope).get("data")
                     if not isinstance(record, dict):
                         raise ValueError("Invalid record")
-                    record_id = _opaque(dataset.manifest_id, document_id)
-                    session_id, exercise_id = document_references(
-                        dataset, record, start, end, timezone
+                    record_id = opaque_id(dataset.manifest_id, document_id)
+                    session_bounds, exercise_linked = _document_links(
+                        db, dataset, record, start, end, timezone
                     )
-                    session_bounds = None
-                    exercise_linked = False
-                    if session_id is not None:
-                        session_bounds = db.execute(
-                            "SELECT json_extract(envelope_json, '$.data.start_date'), "
-                            "json_extract(envelope_json, '$.data.end_date') FROM documents "
-                            "WHERE manifest_id = ? AND document_id = ? AND json_valid(envelope_json)",
-                            (SLEEP_COACHING_SESSION, session_id),
-                        ).fetchone()
-                    if exercise_id is not None:
-                        exercise_linked = bool(
-                            db.execute(
-                                "SELECT 1 FROM documents WHERE manifest_id = ? AND document_id = ?",
-                                (EXERCISE, exercise_id),
-                            ).fetchone()
-                        )
                     for row, variant in project_record(
                         dataset,
                         record,

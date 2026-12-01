@@ -38,7 +38,7 @@ from .sql_schema import (
 )
 
 
-def _opaque(mid: str, document_id: str) -> str:
+def opaque_id(mid: str, document_id: str) -> str:
     return hashlib.sha256((mid + "\0" + document_id).encode()).hexdigest()
 
 
@@ -184,7 +184,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
             elif dataset.manifest_id == RECOVERY_HEART_RATE:
                 exercise_id = record.get("exercise_id")
                 prefix += (
-                    _opaque(EXERCISE, exercise_id)
+                    opaque_id(EXERCISE, exercise_id)
                     if isinstance(exercise_id, str) and exercise_id
                     else None,
                 )
@@ -236,7 +236,7 @@ def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, clas
     sleep_id = record_id
     if dataset.manifest_id == _SLEEP_STAGE:
         parent = record.get("sleep_id")
-        sleep_id = _opaque(_SLEEP, parent) if isinstance(parent, str) and parent else None
+        sleep_id = opaque_id(_SLEEP, parent) if isinstance(parent, str) and parent else None
     row = (
         record_id,
         start,
@@ -316,7 +316,7 @@ def _document_row(
         code = record.get("mission_id")
         return (
             record_id,
-            _opaque(SLEEP_COACHING_SESSION, parent),
+            opaque_id(SLEEP_COACHING_SESSION, parent),
             day,
             day_index,
             code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else None,
@@ -371,7 +371,7 @@ def _document_row(
         image = record.get("__image_blob")
         return (
             record_id,
-            _opaque(EXERCISE, parent) if isinstance(parent, str) and parent else None,
+            opaque_id(EXERCISE, parent) if isinstance(parent, str) and parent else None,
             axis,
             day,
             int(isinstance(image, str) and bool(image)),
@@ -387,7 +387,7 @@ def _document_row(
         integer("type"),
         integer("extra_type"),
         value if _number(value) else None,
-        _opaque(EXERCISE, parent) if exercise_linked else None,
+        opaque_id(EXERCISE, parent) if exercise_linked else None,
     )
 
 
