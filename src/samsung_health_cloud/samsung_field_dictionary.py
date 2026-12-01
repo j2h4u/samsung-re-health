@@ -10,6 +10,7 @@ from .metric_scales import (
     AGES_LABELS,
     AGES_LABELS_RU,
     AGES_LIGHT,
+    AGES_PERCENT_THRESHOLDS,
     STRESS_VARIANT,
 )
 
@@ -131,7 +132,20 @@ class AgesScale:
                     AGES_CODES, AGES_LABELS, AGES_LABELS_RU, AGES_LIGHT, AGES_DARK, strict=True
                 )
             ],
-            "note": "Thresholds vary by record; see metric_scale_categories.",
+            "classification": {
+                "score": {
+                    "input": "score",
+                    "threshold_field": "level_boundary",
+                    "rule": "Use the middle three boundaries from the day's five-value list. "
+                    "Each threshold starts the next category.",
+                },
+                "percent": {
+                    "input": "percent",
+                    "thresholds": list(AGES_PERCENT_THRESHOLDS),
+                    "rule": "Use the chart percentage when the source supplies no five-value list. "
+                    "Each threshold starts the next category.",
+                },
+            },
         }
 
 

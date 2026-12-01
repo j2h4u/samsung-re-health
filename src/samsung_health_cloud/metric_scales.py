@@ -56,8 +56,8 @@ class Variant:
                 self.label_ru[i],
                 lower,
                 upper,
-                int(not self.upper_inclusive or i == 0) if lower is not None else None,
-                int(self.upper_inclusive or (upper == 100 and i == 3))
+                int(not self.upper_inclusive or i == 0),
+                int(self.upper_inclusive or i == len(bounds))
                 if upper is not None
                 else None,
                 self.unit,
@@ -84,6 +84,7 @@ class Variant:
 
 AGES_LABELS = ("Low", "Adequate", "High", "Very high")
 AGES_CODES = ("low", "adequate", "high", "very_high")
+AGES_PERCENT_THRESHOLDS = (25, 50, 75)
 AGES_LABELS_RU = ("Низкий", "Достаточный", "Высокий", "Очень высокий")
 AGES_LIGHT = ("#3FA2FF", "#3CB50D", "#F7B500", "#FF783C")
 AGES_DARK = ("#049FFF", "#46CD12", "#FFEC16", "#FF7419")
@@ -119,7 +120,7 @@ def ages_variant(record):
         AGES,
         "score",
         basis,
-        tuple(bounds[1:4]) if basis == "score" else (25, 50, 75),
+        tuple(bounds[1:4]) if basis == "score" else AGES_PERCENT_THRESHOLDS,
         AGES_LABELS,
         AGES_CODES,
         "score" if basis == "score" else "percent",

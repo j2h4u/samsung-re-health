@@ -7,6 +7,7 @@ import pytest
 from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.health_sql import query
+from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 from samsung_health_cloud.metric_scales import resolve_ages
 
 
@@ -83,6 +84,12 @@ def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
     ]
     cache.upsert_documents(ages, [{"data": row} for row in records])
     config = HealthConfig(cache_path=path, timezone="UTC")
+    server = create_mcp_server(config, allow_records=True)
+    detail = invoke_tool(server, "inventory", {"manifest_id": ages, "field": "score"})["data"]
+    classification = detail["category_scales"]["records"]["classification"]
+    assert classification["score"]["threshold_field"] == "level_boundary"
+    assert classification["percent"]["thresholds"] == [25, 50, 75]
+    assert detail["sql"]["category_table"] == "metric_scale_categories"
     measurement = "com_samsung_health_advanced_glycation_endproduct_scalars"
     scales = "metric_scale_categories"
     sql = f"SELECT m.score_category, c.category_code, c.label FROM {measurement} m JOIN {scales} c ON m.score_scale_id=c.scale_id AND m.score_category_code=c.category_code ORDER BY m.score_category"
