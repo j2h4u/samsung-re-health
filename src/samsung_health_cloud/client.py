@@ -14,6 +14,7 @@ from .analysis_request import analyze_grouped, analyze_health
 from .analytics import HealthAnalytics
 from .auth import HealthAuth
 from .cache import HealthCache
+from .catalog_application import catalog_types, inventory
 from .config import HealthConfig
 from .credentials import load_master_credentials
 from .data import CloudDataClient
@@ -107,45 +108,22 @@ class SamsungHealthLocalClient:
         }
 
     def types(self, query: str | None = None) -> list[dict[str, object]]:
-        manifests = self._catalog_store.load()
-        if not query:
-            return [
-                {
-                    "manifest_id": item.manifest_id,
-                    "schema_revision": item.schema_revision,
-                    "manifest_version": item.manifest_version,
-                }
-                for item in sorted(manifests, key=lambda m: m.manifest_id)
-            ]
-        try:
-            resolved = resolve_manifest(manifests, query)
-            return [
-                {
-                    "manifest_id": resolved.manifest_id,
-                    "schema_revision": resolved.schema_revision,
-                    "manifest_version": resolved.manifest_version,
-                }
-            ]
-        except SamsungHealthCloudError:
-            # Fallback search substring match
-            low = query.lower()
-            matches = [m for m in manifests if low in m.manifest_id.lower()]
-            return [
-                {
-                    "manifest_id": item.manifest_id,
-                    "schema_revision": item.schema_revision,
-                    "manifest_version": item.manifest_version,
-                }
-                for item in sorted(matches, key=lambda m: m.manifest_id)
-            ]
+        return [
+            {
+                "manifest_id": item.manifest_id,
+                "schema_revision": item.schema_revision,
+                "manifest_version": item.manifest_version,
+            }
+            for item in catalog_types(self._catalog_store.load(), query, resolve=True)
+        ]
 
     @_publication_read
     def inventory(self, manifest_id: str | None = None) -> dict[str, object]:
-        if manifest_id:
-            manifests = self._catalog_store.load()
-            resolved = resolve_manifest(manifests, manifest_id)
-            return self._cache.manifest_inventory(resolved.manifest_id)
-        return self._cache.global_inventory()
+        return inventory(
+            self._cache,
+            manifest_id,
+            manifests=self._catalog_store.load() if manifest_id else None,
+        )
 
     @_publication_read
     def cache_status(self) -> dict[str, object]:

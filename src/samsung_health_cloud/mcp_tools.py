@@ -7,13 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from . import ops_journal
+from .catalog_application import discovery_inventory
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
 from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts
 from .metric_definitions import field_selection_policy, load_registry
-from .metric_discovery import discover, measurement_forms
 from .record_output import project_numeric_fields, redact_raw_records
 from .state import StateStore
 
@@ -92,39 +92,17 @@ class SamsungHealthMcpServer:
             SamsungHealthLocalClient(config=self.config) as client,
             client.cache.publication_lock(),
         ):
-            if any(value is not None for value in (group, query, field)):
-                return discover(
-                    client.cache,
-                    self.config.cache_path,
-                    self.allow_records,
-                    group=group,
-                    query=query,
-                    manifest_id=manifest_id,
-                    field=field,
-                    limit=limit,
-                    offset=offset,
-                )
-            result = client.inventory(manifest_id=manifest_id)
-            if manifest_id:
-                result["measurement_forms"] = measurement_forms(
-                    result["manifest_id"],
-                    self.allow_records,
-                    load_registry(self.config.cache_path)[0],
-                )
-                if self.allow_records:
-                    from .sql_datasets import sql_datasets
-
-                    result["sql_tables"] = [
-                        dataset.describe()
-                        for dataset in sql_datasets(
-                            client.cache, self.config.cache_path, manifest_id=result["manifest_id"]
-                        ).values()
-                    ]
-            else:
-                result["discovery"] = discover(
-                    client.cache, self.config.cache_path, self.allow_records
-                )
-            return result
+            return discovery_inventory(
+                client.cache,
+                self.config.cache_path,
+                self.allow_records,
+                manifest_id=manifest_id,
+                group=group,
+                query=query,
+                field=field,
+                limit=limit,
+                offset=offset,
+            )
 
     def _tool_query(self, sql: str, tables: list[str], since: str, until: str) -> Any:
         from .sql_worker import run_query_worker

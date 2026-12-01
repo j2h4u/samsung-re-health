@@ -9,9 +9,9 @@ from .analysis_request import analyze_exercise, exercise_previous_bounds
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog import ManifestInfo
+from .catalog_application import schema_report as schema_report
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
-from .semantics import field_semantics
 from .universal import resolve_manifest
 
 
@@ -170,62 +170,3 @@ def _generic_report(
             manifest.manifest_id, since_ms - width, until_ms - width
         )
     return result
-
-
-def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:
-    if query:
-        manifest = resolve_manifest(manifests, query)
-        result = HealthAnalysisEngine(cache).generic(manifest.manifest_id, 0, MAX_MS)
-        result["schema_revision"] = manifest.schema_revision
-        return result
-    observed = official_count = convention_count = apk_count = open_source_count = (
-        manifests_with_records
-    ) = 0
-    per_manifest = []
-    for manifest in manifests:
-        inventory = cache.manifest_inventory(manifest.manifest_id)
-        fields = inventory["fields"]
-        if not fields:
-            continue
-        manifests_with_records += 1
-        coverage = _manifest_field_coverage(manifest.manifest_id, fields)
-        observed += coverage["observed_fields"]
-        official_count += coverage["officially_documented_fields"]
-        convention_count += coverage["official_schema_convention_fields"]
-        apk_count += coverage["apk_documented_fields"]
-        open_source_count += coverage["open_source_documented_fields"]
-        per_manifest.append(coverage)
-    raw_count = observed - official_count - convention_count - apk_count - open_source_count
-    return {
-        "catalog_manifests": len(manifests),
-        "manifests_with_records": manifests_with_records,
-        "observed_manifest_fields": observed,
-        "officially_documented_manifest_fields": official_count,
-        "official_schema_convention_manifest_fields": convention_count,
-        "apk_documented_manifest_fields": apk_count,
-        "open_source_documented_manifest_fields": open_source_count,
-        "raw_fallback_manifest_fields": raw_count,
-        "ignored_fields": 0,
-        "coverage_percent": 100.0,
-        "fallback_guarantee": "Every undocumented field is retained under its raw name and receives type-aware neutral statistics.",
-        "manifests": per_manifest,
-    }
-
-
-def _manifest_field_coverage(manifest_id: str, fields: list[str]) -> dict:
-    statuses = [
-        (field_semantics(manifest_id, field) or {"provenance": {"status": "raw_observed"}})[
-            "provenance"
-        ]["status"]
-        for field in fields
-    ]
-    return {
-        "manifest_id": manifest_id,
-        "observed_fields": len(fields),
-        "officially_documented_fields": statuses.count("official_documentation"),
-        "official_schema_convention_fields": statuses.count("official_schema_convention"),
-        "apk_documented_fields": statuses.count("apk_decompiled"),
-        "open_source_documented_fields": statuses.count("open_source"),
-        "raw_fallback_fields": statuses.count("raw_observed"),
-        "ignored_fields": 0,
-    }

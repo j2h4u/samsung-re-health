@@ -24,6 +24,7 @@ from .analytics import HEART_RATE, SLEEP, STEP_DAILY, WEIGHT
 from .auth import HealthAuth, SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
+from .catalog_application import catalog_types, inventory
 from .cli_parser import DEFAULT_EXPORT_ROOT, DEFAULT_MASTER_STATE, build_parser
 from .cli_reports import (
     analysis_report,
@@ -434,7 +435,7 @@ def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
 def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
     cache = HealthCache(args.cache)
     if args.command == "inventory" and not getattr(args, "query", None):
-        return cache.global_inventory(), 0
+        return inventory(cache), 0
     if args.command == "analyze" and args.query.lower().replace("-", "_") in {
         "sleep",
         "night",
@@ -449,16 +450,9 @@ def _local_command(args: argparse.Namespace) -> tuple[Any, int]:
         return analysis_report(args, cache, []), 0
     manifests = HealthCache(args.cache).load()
     if args.command == "types":
-        return [
-            asdict(item)
-            for item in manifests
-            if not getattr(args, "filter", "") or args.filter.lower() in item.manifest_id.lower()
-        ], 0
+        return [asdict(item) for item in catalog_types(manifests, getattr(args, "filter", ""))], 0
     if args.command == "inventory":
-        if getattr(args, "query", None):
-            manifest = resolve_manifest(manifests, args.query)
-            return cache.manifest_inventory(manifest.manifest_id), 0
-        return cache.global_inventory(), 0
+        return inventory(cache, getattr(args, "query", None), manifests=manifests), 0
     if args.command == "schema":
         return schema_report(cache, manifests, getattr(args, "query", None)), 0
     if args.command == "analyze":

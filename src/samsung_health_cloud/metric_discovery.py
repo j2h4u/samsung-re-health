@@ -1,13 +1,11 @@
 """Offline discovery of Samsung's published metric schemas."""
 
 import re
-from pathlib import Path
 from typing import NamedTuple
 
-from .exceptions import SamsungHealthCloudError, UsageError
+from .exceptions import UsageError
 from .metric_definitions import (
     field_selection_policy,
-    load_registry,
     metric_unit,
     metric_unit_status,
     unit_status,
@@ -530,90 +528,3 @@ def _field_presence(cache, schemas: dict, manifest_id: str, field: str) -> tuple
         else (False if (manifest_id, field) in FORMS else cache.has_field_value(manifest_id, field))
     )
     return present, selectable
-
-
-def discover(
-    cache,
-    cache_path: Path,
-    allow_records: bool,
-    *,
-    group=None,
-    query=None,
-    manifest_id=None,
-    field=None,
-    limit=50,
-    offset=0,
-):
-    schemas, status = load_registry(cache_path)
-    if any(value is not None and not value.strip() for value in (group, query, field)):
-        raise UsageError("discovery parameters cannot be blank")
-    if field and not manifest_id:
-        raise UsageError("field requires manifest_id")
-    if sum(x is not None for x in (group, query, field)) > 1 or (
-        manifest_id and (group is not None or query is not None)
-    ):
-        raise UsageError("choose one discovery mode")
-    if any(len(x) > 255 for x in (group, query, field) if x):
-        raise UsageError("discovery parameter is too long")
-    if query is not None:
-        try:
-            local = {item.manifest_id for item in cache.load()}
-        except SamsungHealthCloudError:
-            local = set()
-        return search(schemas, status, query, limit, offset, local)
-    if group:
-        selected = next(
-            (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
-        )
-        if selected is None:
-            raise UsageError("unknown metric group")
-        return {
-            "group": selected,
-            "types": sorted(name for name in schemas if group_for(name) == selected),
-            "registry": status,
-        }
-    if field:
-        present, selectable = _field_presence(cache, schemas, manifest_id, field)
-        active = manifest_id in {item.manifest_id for item in cache.load()}
-        detail = field_detail(
-            schemas,
-            manifest_id,
-            field,
-            present,
-            cache.total_records(manifest_id) > 0,
-            allow_records,
-            active,
-            selectable,
-        )
-        if active and allow_records and (manifest_id, field) in scales():
-            from .sql_datasets import sql_datasets
-
-            for dataset in sql_datasets(cache, cache_path, manifest_id=manifest_id).values():
-                for column in dataset.columns:
-                    if column.source_path == field and column.category_part == "scale_id":
-                        prefix = column.name.removesuffix("_scale_id")
-                        detail["sql"] = {
-                            "table": dataset.name,
-                            "column": prefix,
-                            "category_column": prefix + "_category",
-                            "status_column": prefix + "_status",
-                            "scale_id_column": column.name,
-                            "category_code_column": prefix + "_category_code",
-                            "category_table": "metric_scale_categories",
-                        }
-                        break
-            if (manifest_id, field) in ((EXERCISE, MYOTEST_SCORE), (EXERCISE, MYOTEST_OVERALL)):
-                point = field == MYOTEST_SCORE
-                prefix = "score" if point else "overall_score"
-                category = "score" if point else "overall"
-                detail["sql"] = {
-                    "table": "running_dynamics_points" if point else "running_dynamics_ratings",
-                    "column": prefix,
-                    "category_column": category + "_category",
-                    "status_column": category + "_status",
-                    "scale_id_column": prefix + "_scale_id",
-                    "category_code_column": prefix + "_category_code",
-                    "category_table": "metric_scale_categories",
-                }
-        return detail
-    return overview(schemas, status, cache.manifests_with_records())
