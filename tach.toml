@@ -485,6 +485,8 @@ path = "samsung_health_cloud.record_output"
 depends_on = [
     "samsung_health_cloud.metric_forms",
     "samsung_health_cloud.semantics",
+    "samsung_health_cloud.serialization",
+    "samsung_health_cloud.stored_payloads",
 ]
 
 [[modules]]
@@ -546,6 +548,7 @@ depends_on = [
     "samsung_health_cloud.metric_scales",
     "samsung_health_cloud.myotest_source",
     "samsung_health_cloud.projection_limits",
+    "samsung_health_cloud.record_output",
     "samsung_health_cloud.samsung_field_dictionary",
     "samsung_health_cloud.scale_catalog",
     "samsung_health_cloud.sql_projection",

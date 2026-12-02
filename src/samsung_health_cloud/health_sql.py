@@ -52,7 +52,9 @@ def query(config: HealthConfig, *, sql: str, tables: list[str], since: str, unti
         with cache.publication_lock():
             datasets = sql_datasets(cache, config.cache_path)
             if any(name not in datasets for name in tables):
-                raise UsageError("unknown SQL table; use inventory to discover approved tables")
+                raise UsageError(
+                    "unknown SQL table; use inventory with a manifest ID to list its tables"
+                )
             selected = tuple(datasets[name] for name in tables)
             rows = stack.enter_context(
                 dataset_rows(
@@ -72,7 +74,9 @@ def query(config: HealthConfig, *, sql: str, tables: list[str], since: str, unti
             sql,
             {
                 name: SqlTable(
-                    tuple((c.name, c.sql_type) for c in datasets[name].columns), rows[name]
+                    tuple((c.name, c.sql_type) for c in datasets[name].columns),
+                    rows[name],
+                    raw_json=datasets[name].source == "raw_record",
                 )
                 for name in tables
             },

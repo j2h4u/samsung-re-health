@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 
 from .metric_definitions import (
     field_selection_policy,
@@ -91,11 +92,13 @@ class SqlDataset:
     time_axis: str
     source: str | None = None
     forms: tuple = ()
+    binary_fields: frozenset[str] = frozenset()
 
     def describe(self) -> dict:
         return {
             "name": self.name,
             "manifest_id": None if self.source == "scale_categories" else self.manifest_id,
+            **({"source": self.source} if self.source == "raw_record" else {}),
             **(
                 {"manifest_ids": sorted({key[0] for key in scales()})}
                 if self.source == "scale_categories"
@@ -630,6 +633,26 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                 if column.name in non_measurements
                 else column
                 for column in dataset.columns
+            ),
+        )
+    for mid in sorted(names):
+        name = "raw_" + sha256(mid.encode("utf-8")).hexdigest()
+        result[name] = SqlDataset(
+            mid,
+            name,
+            (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("start_time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"),
+                SqlColumn("data", "TEXT", meaning="Privacy-filtered record as JSON"),
+            ),
+            "indexed_range",
+            "raw_record",
+            binary_fields=frozenset(
+                path[0]
+                for field in schemas.get(mid, {}).get("fields", [])
+                if str(field.get("type")).lower() in ("blob", "file")
+                and len(path := field.get("path", [])) == 1
             ),
         )
     return result

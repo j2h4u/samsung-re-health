@@ -22,6 +22,7 @@ from .metric_forms import (
 from .metric_scales import STRESS_VARIANT
 from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS
+from .record_output import project_sql_record
 from .samsung_field_dictionary import MYOTEST_OVERALL, MYOTEST_SCORE
 from .scale_catalog import catalog_rows, category_values, scale_id, scales
 from .sql_projection import document_references, opaque_id, project_record
@@ -41,7 +42,7 @@ _DOCUMENT_SELECTIONS = {
 
 def sql_datasets(cache: HealthCache, cache_path: Path, *, manifest_id: str | None = None):
     schemas, _ = load_registry(cache_path)
-    names = {item.manifest_id for item in cache.load()}
+    names = cache.known_manifest_ids()
     return build_sql_datasets(schemas, names, manifest_id=manifest_id)
 
 
@@ -143,6 +144,29 @@ def dataset_rows(
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
+            if dataset.source == "raw_record":
+                for document_id, length, source_start, source_end in snapshot.raw_candidates(
+                    dataset.manifest_id, since_ms=start, until_ms=end
+                ):
+                    check_document(length)
+                    try:
+                        record = json.loads(
+                            snapshot.envelope_json(dataset.manifest_id, document_id)
+                        ).get("data")
+                        if not isinstance(record, dict):
+                            raise ValueError("Invalid record")
+                        yield (
+                            opaque_id(dataset.manifest_id, document_id),
+                            source_start,
+                            source_end,
+                            json.dumps(
+                                project_sql_record(record, binary_fields=dataset.binary_fields),
+                                ensure_ascii=False,
+                            ),
+                        )
+                    except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
+                        unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+                return
             if dataset.name in ("running_dynamics_points", "running_dynamics_ratings"):
 
                 def on_unreadable():

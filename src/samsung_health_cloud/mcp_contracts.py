@@ -229,7 +229,7 @@ class ToolContracts:
         if allow_records:
             self._register_tool(
                 name="query",
-                description="Query approved local health tables with read-only SQL. Find tables and columns with inventory(manifest_id).",
+                description="Run read-only SQL on any stored health stream. Find its JSON records table and available measurement tables with inventory(manifest_id). Use json_extract or json_each to query the data column.",
                 input_schema={
                     "type": "object",
                     "required": ["sql", "tables", "since", "until"],

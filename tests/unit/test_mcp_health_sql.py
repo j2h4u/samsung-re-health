@@ -28,6 +28,52 @@ def packed(value):
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
 
+def test_stored_stream_without_description_is_discoverable_and_queryable(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    manifest = "com.samsung.health.unregistered_goal"
+    cache = HealthCache(path)
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "authorization": "private envelope",
+                "data": {
+                    "goal_value": 123,
+                    "goal_type_id": 23,
+                    "intensity": "moderate",
+                    "options": [{"value": 17, "deviceUuid": "private device"}],
+                },
+            }
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    overview = invoke_tool(server, "inventory", {})
+    assert manifest in overview["data"]["discovery"]["stored_without_schema"]
+    inventory = invoke_tool(server, "inventory", {"manifest_id": manifest})
+    assert inventory["ok"], inventory
+    table = next(
+        table for table in inventory["data"]["sql_tables"] if table.get("source") == "raw_record"
+    )
+    name = table["name"]
+    result = invoke_tool(
+        server,
+        "query",
+        # Missing source timestamps still allow the record to be queried.
+        {
+            "sql": f"""SELECT start_time_ms, json_extract(data, '$.goal_value'),
+                json_extract(data, '$.goal_type_id'), json_extract(data, '$.intensity'),
+                json_extract(item.value, '$.value'), json_extract(item.value, '$.deviceUuid'),
+                json_extract(data, '$.authorization')
+                FROM {name}, json_each(data, '$.options') AS item""",
+            "tables": [name],
+            "since": "2024-01-01",
+            "until": "2024-01-01",
+        },
+    )
+    assert result["ok"], result
+    assert result["data"]["rows"] == [[None, 123, 23, "moderate", 17, None, None]]
+
+
 def test_stress_score_categories_follow_samsung_display_ranges(tmp_path):
     path = tmp_path / "cache.sqlite3"
     manifest = "com.samsung.shealth.stress"

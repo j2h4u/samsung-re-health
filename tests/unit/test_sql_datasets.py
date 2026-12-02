@@ -57,6 +57,43 @@ def setup_cache(tmp_path):
     return cache, path, daily
 
 
+def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_path):
+    path = tmp_path / "cache.sqlite"
+    cache = HealthCache(path)
+    active, retired = "example.active", "example.retired"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (active,))
+    cache.upsert_documents(
+        retired,
+        [
+            {"data": {"datauuid": "private-1", "start_time": 100, "end_time": 200, "score": 8}},
+            {"data": {"datauuid": "private-2", "score": 9}},
+            {"data": {"datauuid": "private-3", "start_time": 300, "score": 10}},
+        ],
+    )
+    tables = sql_datasets(cache, path)
+    raw = {d.manifest_id: d for d in tables.values() if d.source == "raw_record"}
+    assert set(raw) == {active, retired}
+    assert all(len(d.name) <= 100 for d in raw.values())
+    assert len({d.name for d in raw.values()}) == 2
+    assert sql_datasets(cache, path, manifest_id=retired)[raw[retired].name] == raw[retired]
+    with dataset_rows(
+        cache,
+        (raw[retired],),
+        since_ms=150,
+        until_ms=250,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        result = list(rows[raw[retired].name])
+    assert {(row[1], row[2], json.loads(row[3])["score"]) for row in result} == {
+        (100, 200, 8),
+        (None, None, 9),
+    }
+    assert "private" not in str(result)
+
+
 def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     day = 1704067200000
@@ -843,7 +880,11 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
             {"data": {"day_time": since + 1, "create_time": since + 86400000, "week": "W01-2024"}},
         ],
     )
-    (table,) = sql_datasets(cache, path, manifest_id=FITNESS_MISSION).values()
+    table = next(
+        table
+        for table in sql_datasets(cache, path, manifest_id=FITNESS_MISSION).values()
+        if table.source != "raw_record"
+    )
     assert {col.name: col.unit for col in table.columns}[field] == "min"
     with dataset_rows(
         cache,

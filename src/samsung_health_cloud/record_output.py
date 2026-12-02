@@ -6,11 +6,14 @@ import gzip
 import io
 import json
 import math
+import re
 import zlib
 from typing import Any
 
 from .metric_forms import SCALAR_TIME_FIELDS
 from .semantics import SCALAR_MISSING_VALUES
+from .serialization import redact_secrets
+from .stored_payloads import MAX_DEPTH, MAX_INFLATED, decode_payload
 
 _SAFE_RECORD_KEYS = {
     # Timestamps
@@ -193,3 +196,101 @@ def redact_raw_records(records: list[dict[str, Any]], *, hrv: bool = False) -> l
             cleaned["hrv_intervals"] = _hrv_intervals(record["binning_data"])
         redacted_list.append(cleaned)
     return redacted_list
+
+
+_KEY_SEPARATORS = re.compile(r"[^a-z0-9]")
+_SQL_PRIVATE_KEYS = {_KEY_SEPARATORS.sub("", key) for key in _FORBIDDEN_RECORD_KEYS} | {
+    "id",
+    "datakey",
+    "lat",
+    "lon",
+    "lng",
+    "geo",
+    "route",
+    "routeid",
+}
+_SQL_PRIVATE_KEY_PARTS = (
+    "uuid",
+    "identifier",
+    "latitude",
+    "longitude",
+    "altitude",
+    "location",
+    "coordinate",
+    "geohash",
+    "deviceid",
+    "filepath",
+)
+_URL = re.compile(r"(?:https?://|ftp://|file://|www\.)", re.IGNORECASE)
+_UUID = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE
+)
+
+
+def project_sql_record(
+    record: dict[str, Any], *, binary_fields: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """Project stored data while removing private fields and opaque binary payloads."""
+    omit = object()
+    remaining = MAX_INFLATED
+
+    def clean(value: Any, depth: int = 0, binary: bool = False) -> Any:
+        nonlocal remaining
+        if depth > MAX_DEPTH:
+            return omit
+        if isinstance(value, dict):
+            result = {}
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    continue
+                normalized = _KEY_SEPARATORS.sub("", key.lower())
+                if (
+                    normalized in _SQL_PRIVATE_KEYS
+                    or key.startswith("_")
+                    or redact_secrets({key: "private"})[key] == "<redacted>"
+                    or any(part in normalized for part in _SQL_PRIVATE_KEY_PARTS)
+                ):
+                    continue
+                cleaned = clean(item, depth + 1, depth == 0 and key in binary_fields)
+                if cleaned is not omit:
+                    result[key] = cleaned
+            return result
+        if isinstance(value, list):
+            return [
+                None if (cleaned := clean(item, depth + 1)) is omit else cleaned for item in value
+            ]
+        if isinstance(value, str):
+            if _URL.search(value) or _UUID.search(value):
+                return omit
+            stripped = value.strip()
+            compressed = False
+            if len(stripped) >= 8 and stripped.startswith(("H4s", "eA", "eF", "eJ", "eN")):
+                try:
+                    header = base64.b64decode(stripped[:8], validate=True)
+                    compressed = header.startswith(b"\x1f\x8b") or (
+                        len(header) >= 2
+                        and header[0] == 0x78
+                        and (header[0] * 256 + header[1]) % 31 == 0
+                    )
+                except (ValueError, binascii.Error):
+                    pass
+            if binary or compressed or stripped.startswith(("{", "[")):
+                if len(stripped) > remaining or remaining <= 0:
+                    return omit
+                try:
+                    decoded = decode_payload(value, max_size=remaining)
+                except ValueError:
+                    return omit
+                if not isinstance(decoded, str):
+                    remaining -= len(json.dumps(decoded, ensure_ascii=False).encode("utf-8"))
+                    return clean(decoded, depth + 1)
+                if binary or compressed:
+                    return omit
+            return value
+        if value is None or type(value) in (bool, int):
+            return value
+        if type(value) is float and math.isfinite(value):
+            return value
+        return omit
+
+    return clean(record)

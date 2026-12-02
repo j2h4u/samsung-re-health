@@ -16,6 +16,7 @@ from .projection_limits import MAX_ROWS as _MAX_ROWS
 class SqlTable:
     columns: tuple[tuple[str, str], ...]
     rows: Iterable[tuple]
+    raw_json: bool = False
 
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -33,6 +34,10 @@ _FUNCTIONS = frozenset(
         "first_value",
         "floor",
         "ifnull",
+        "json_array_length",
+        "json_extract",
+        "json_type",
+        "json_valid",
         "julianday",
         "lag",
         "last_value",
@@ -65,6 +70,7 @@ _FUNCTIONS = frozenset(
 )
 _MAX_RESULT_BYTES = 16 * 1024
 _MAX_CELL_BYTES = 16 * 1024
+_MAX_RAW_JSON_BYTES = 16 * 1024 * 1024
 
 
 def _identifier(name: str) -> str:
@@ -90,7 +96,7 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
         if (
             action == sqlite3.SQLITE_READ
             and (database == "main" or (database is None and arg2 == ""))
-            and arg1 in tables
+            and (arg1 in tables or arg1 in {"json_each", "json_tree"})
         ):
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_FUNCTION and arg2 and arg2.lower() in _FUNCTIONS:
@@ -102,7 +108,12 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("PRAGMA temp_store=MEMORY")
             for limit, value in (
-                (sqlite3.SQLITE_LIMIT_LENGTH, 65536),
+                (
+                    sqlite3.SQLITE_LIMIT_LENGTH,
+                    _MAX_RAW_JSON_BYTES + 2 * 1024 * 1024
+                    if any(table.raw_json for table in tables.values())
+                    else 65536,
+                ),
                 (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 4096),
                 (sqlite3.SQLITE_LIMIT_COLUMN, 100),
                 (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 100),
@@ -133,9 +144,9 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
 
             count = 0
 
-            def validated_rows(rows: Iterable[tuple]) -> Iterable[tuple]:
+            def validated_rows(table: SqlTable) -> Iterable[tuple]:
                 nonlocal count
-                for row in rows:
+                for row in table.rows:
                     check_time()
                     count += 1
                     if count > _MAX_ROWS:
@@ -143,8 +154,12 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
                     if any(
                         isinstance(cell, (str, bytes))
                         and len(cell.encode("utf-8") if isinstance(cell, str) else cell)
-                        > _MAX_CELL_BYTES
-                        for cell in row
+                        > (
+                            _MAX_RAW_JSON_BYTES
+                            if table.raw_json and column[0] == "data"
+                            else _MAX_CELL_BYTES
+                        )
+                        for column, cell in zip(table.columns, row, strict=True)
                     ):
                         raise UsageError("SQL source contains an oversized value")
                     yield row
@@ -152,7 +167,7 @@ def execute_sql(sql: str, tables: Mapping[str, SqlTable], *, deadline: float) ->
             for name, table in tables.items():
                 placeholders = ", ".join("?" for _ in table.columns)
                 statement = f"INSERT INTO {_identifier(name)} VALUES ({placeholders})"
-                db.executemany(statement, validated_rows(table.rows))
+                db.executemany(statement, validated_rows(table))
 
             db.execute("PRAGMA query_only=ON")
             db.set_authorizer(authorize)

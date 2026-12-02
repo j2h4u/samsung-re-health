@@ -28,6 +28,23 @@ def test_join_group_and_window():
     }
 
 
+def test_json_inspection_and_table_functions():
+    tables = {"data": SqlTable((("data", "TEXT"),), [(' {"items":[{"n":2},{"n":4}]}',)])}
+    assert run(
+        "SELECT json_valid(data), json_type(data, '$.items'), "
+        "json_array_length(data, '$.items'), json_extract(data, '$.items[0].n') FROM data",
+        tables,
+    )["rows"] == [[1, "array", 2, 2]]
+    assert run(
+        "SELECT json_extract(j.value, '$.n') FROM data, json_each(data.data, '$.items') j",
+        tables,
+    )["rows"] == [[2], [4]]
+    assert run(
+        "SELECT j.value FROM data, json_tree(data.data) j WHERE j.key = 'n'",
+        tables,
+    )["rows"] == [[2], [4]]
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -66,6 +83,26 @@ def test_oversized_first_result_and_cell_are_rejected():
         run("SELECT * FROM data", {"data": SqlTable((("x", "TEXT"),), [("x" * 16385,)])})
     with pytest.raises(UsageError, match="row exceeds"):
         run("SELECT a.x || a.x FROM data a", {"data": SqlTable((("x", "TEXT"),), [("x" * 9000,)])})
+
+
+def test_large_raw_json_can_be_queried_without_expanding_response_limit():
+    data = json.dumps({"value": 42, "payload": "x" * 70000})
+    columns = (("data", "TEXT"),)
+    table = SqlTable(columns, [(data,)], raw_json=True)
+    assert run("SELECT json_extract(data, '$.value') FROM data", {"data": table})["rows"] == [[42]]
+    with pytest.raises(UsageError, match="row exceeds"):
+        run("SELECT data FROM data", {"data": table})
+    with pytest.raises(UsageError, match="oversized"):
+        run("SELECT 1 FROM data", {"data": SqlTable(columns, [(data,)])})
+    with pytest.raises(UsageError, match="oversized"):
+        run(
+            "SELECT 1 FROM data",
+            {"data": SqlTable(columns, [("x" * (16 * 1024 * 1024 + 1),)], raw_json=True)},
+        )
+    with pytest.raises(UsageError, match="oversized"):
+        run(
+            "SELECT 1 FROM data", {"data": SqlTable((("other", "TEXT"),), [(data,)], raw_json=True)}
+        )
 
 
 def test_source_budget_and_deadline():

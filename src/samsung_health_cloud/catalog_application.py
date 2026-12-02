@@ -68,7 +68,12 @@ def discovery_inventory(
                 limit=limit,
                 offset=offset,
             )
-        result = inventory(cache, manifest_id)
+        try:
+            result = inventory(cache, manifest_id)
+        except SamsungHealthCloudError:
+            if not (allow_records and manifest_id and cache.total_records(manifest_id)):
+                raise
+            result = cache.manifest_inventory(manifest_id)
         if manifest_id:
             result["measurement_forms"] = measurement_forms(
                 result["manifest_id"], allow_records, load_registry(cache_path)[0]
@@ -171,7 +176,11 @@ def discover(
                     "category_table": "metric_scale_categories",
                 }
         return detail
-    return overview(schemas, status, cache.manifests_with_records())
+    stored = cache.manifests_with_records()
+    result = overview(schemas, status, stored)
+    if allow_records and (without_schema := stored - schemas.keys()):
+        result["stored_without_schema"] = sorted(without_schema)
+    return result
 
 
 def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:

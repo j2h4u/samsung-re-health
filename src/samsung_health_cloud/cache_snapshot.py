@@ -68,6 +68,16 @@ class ProjectionSnapshot:
             (manifest_id, document_id),
         ).fetchone()[0]
 
+    def raw_candidates(self, manifest_id: str, *, since_ms: int, until_ms: int):
+        return iter(
+            self._db.execute(
+                "SELECT document_id, length(CAST(envelope_json AS BLOB)), start_time, end_time "
+                "FROM documents WHERE manifest_id = ? AND "
+                "(start_time IS NULL OR end_time IS NULL OR (end_time >= ? AND start_time <= ?))",
+                (manifest_id, since_ms, until_ms),
+            )
+        )
+
     def session_bounds(self, manifest_id: str, document_id: str) -> tuple | None:
         return self._db.execute(
             "SELECT json_extract(envelope_json, '$.data.start_date'), "

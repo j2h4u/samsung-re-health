@@ -514,6 +514,16 @@ class HealthCache:
         with self._connect() as db:
             return {row[0] for row in db.execute("SELECT DISTINCT manifest_id FROM documents")}
 
+    def known_manifest_ids(self) -> set[str]:
+        with self._connect() as db:
+            return {
+                row[0]
+                for row in db.execute(
+                    "SELECT manifest_id FROM manifests UNION "
+                    "SELECT manifest_id FROM (SELECT DISTINCT manifest_id FROM documents)"
+                )
+            }
+
     def numeric_fields(self, manifest_id: str, fields: list[str]) -> set[str]:
         if not fields:
             return set()
