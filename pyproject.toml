@@ -70,7 +70,7 @@ include = [
     "scripts",
     "deploy/login.py",
     "deploy/manifest_metadata.py",
-    "deploy/metadata_source_broker.py",
+    "deploy/metadata_worker.py",
     "deploy/metric_registry_sources.py",
     "README.md",
     "LICENSE",

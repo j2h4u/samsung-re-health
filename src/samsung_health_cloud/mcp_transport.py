@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -24,8 +25,31 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
         raise SamsungHealthError("MCP support requires installation with the 'mcp' extra") from exc
 
     official = Server("samsung-re-health", version="0.7.2")
+    backend_socket = os.environ.get("SAMSUNG_HEALTH_MCP_SOCKET")
+
+    def call_remote_tool(_server, name, arguments):
+        import httpx
+
+        try:
+            with httpx.Client(
+                transport=httpx.HTTPTransport(uds=backend_socket),
+                timeout=httpx.Timeout(600, connect=3),
+            ) as client:
+                response = client.post(
+                    "http://localhost/tool", json={"name": name, "arguments": arguments}
+                )
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError):
+            from .serialization import error_envelope
+
+            return error_envelope(
+                "internal_error", "An internal error occurred during tool execution."
+            )
+
     sync_limiter = CapacityLimiter(1)
     query_limiter = CapacityLimiter(1)
+    tool_invoker = call_remote_tool if backend_socket else invoke_tool
 
     @official.list_tools()
     async def handle_list_tools() -> list[Tool]:
@@ -42,7 +66,7 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
     @official.call_tool(validate_input=True)
     async def handle_call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
         result = await to_thread.run_sync(
-            invoke_tool,
+            tool_invoker,
             mcp_server,
             name,
             arguments,

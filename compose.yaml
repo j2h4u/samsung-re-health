@@ -1,66 +1,30 @@
 name: samsung-health
-x-journal-environment: &journal-environment
-  SAMSUNG_HEALTH_JOURNAL_PATH: /run/samsung-health-journal/events.sqlite3
-  SAMSUNG_HEALTH_JOURNAL_MAX_ROWS:
-  SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS:
-x-journal-volume: &journal-volume
-  type: bind
-  source: /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal
-  target: /run/samsung-health-journal
-  bind:
-    create_host_path: false
 services:
   samsung-health:
     container_name: mcp-samsung-health
     build: .
     image: j2h4u/samsung-health:local
+    user: root
+    init: true
+    command: ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/samsung-health.conf"]
     restart: unless-stopped
+    stop_grace_period: 60s
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     environment:
-      <<: *journal-environment
+      SAMSUNG_HEALTH_JOURNAL_PATH: /run/samsung-health-journal/events.sqlite3
+      SAMSUNG_HEALTH_JOURNAL_MAX_ROWS:
+      SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS:
       SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
       SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET: /run/samsung-health-sync/request.sock
+      SAMSUNG_HEALTH_CLI_SOCKET: /run/shmcp/admin/cli.sock
+      PYTHONPATH: /app
     volumes:
-      - *journal-volume
-      - /srv/samsung-health/.local:/data/.local
       - type: bind
-        source: /srv/samsung-health/.sync-trigger
-        target: /run/samsung-health-sync
-        read_only: true
+        source: /srv/samsung-health/.local/state/samsung-health-cloud/ops-journal
+        target: /run/samsung-health-journal
         bind:
           create_host_path: false
-    networks:
-      - mcp-private-noauth
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 80), 3).close()"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
-
-  samsung-sync:
-    profiles: [sync]
-    image: j2h4u/samsung-health:local
-    entrypoint: ["samsung-re-health"]
-    command: ["status"]
-    environment:
-      <<: *journal-environment
-      SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
-      SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET: /run/samsung-health-sync/request.sock
-    volumes:
-      - *journal-volume
-      - /srv/samsung-health:/data
-      - /srv/samsung-health/.sync-trigger:/run/samsung-health-sync:ro
-
-  samsung-sync-worker:
-    image: j2h4u/samsung-health:local
-    restart: unless-stopped
-    init: true
-    entrypoint: ["python", "-m", "samsung_health_cloud.sync_worker"]
-    environment:
-      <<: *journal-environment
-      SAMSUNG_HEALTH_TIMEZONE: Asia/Almaty
-    volumes:
-      - *journal-volume
       - /srv/samsung-health/.local:/data/.local
       - /srv/samsung-health/.config/samsung-account:/data/.config/samsung-account:ro
       - type: bind
@@ -68,65 +32,9 @@ services:
         target: /run/samsung-health-sync
         bind:
           create_host_path: false
-
-    healthcheck:
-      test: ["CMD", "python", "-c", "from samsung_health_cloud.sync_control import request; request('/run/samsung-health-sync/request.sock', 'GET', '/sync/status')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
-
-  samsung-catalog:
-    profiles: [catalog]
-    image: j2h4u/samsung-health:local
-    entrypoint: ["python", "-m", "samsung_health_cloud.catalog_observer"]
-    command: ["--authorization-file", "/run/samsung-manifest.env"]
-    environment: *journal-environment
-    volumes:
-      - *journal-volume
       - type: bind
         source: /srv/samsung-health/.manifest-catalog/.env
         target: /run/samsung-manifest.env
-        read_only: true
-        bind:
-          create_host_path: false
-
-  samsung-metric-registry:
-    profiles: [catalog]
-    image: j2h4u/samsung-health:local
-    entrypoint: ["python", "-m", "samsung_health_cloud.metric_registry"]
-    command: ["--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json"]
-    environment: *journal-environment
-    volumes:
-      - *journal-volume
-      - type: bind
-        source: /srv/samsung-health/.manifest-catalog/.env
-        target: /run/samsung-manifest.env
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
-        target: /registry
-        bind:
-          create_host_path: false
-
-  samsung-metadata-source:
-    profiles: [metadata]
-    image: j2h4u/samsung-health:local
-    restart: unless-stopped
-    network_mode: none
-    entrypoint: ["python", "/app/deploy/metadata_source_broker.py"]
-    command: ["--socket", "/run/samsung-health-metadata/source.sock", "--cache", "/mirror/health.sqlite3", "--source-dir", "/sources"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import http.client, socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/samsung-health-metadata/source.sock'); s.sendall(b'GET /manifests HTTP/1.0\\r\\n\\r\\n'); r=http.client.HTTPResponse(s); r.begin(); assert r.status == 200"]
-      interval: 5s
-      timeout: 5s
-      retries: 3
-    volumes:
-      - type: bind
-        source: /srv/samsung-health/.local/share/samsung-health-cloud
-        target: /mirror
         read_only: true
         bind:
           create_host_path: false
@@ -137,45 +45,46 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/samsung-health/.manifest-catalog/socket
-        target: /run/samsung-health-metadata
-        bind:
-          create_host_path: false
-
-  samsung-metadata-worker:
-    profiles: [metadata]
-    image: j2h4u/samsung-health:local
-    restart: unless-stopped
-    entrypoint: ["python", "-m", "samsung_health_cloud.metadata_worker"]
-    command: ["--source-socket", "/run/samsung-health-metadata/source.sock", "--authorization-file", "/run/samsung-manifest.env", "--output", "/registry/registry.json", "--schedule-db", "/state/schedule.sqlite3"]
-    depends_on:
-      samsung-metadata-source:
-        condition: service_healthy
-    environment: *journal-environment
-    volumes:
-      - *journal-volume
-      - type: bind
-        source: /srv/samsung-health/.manifest-catalog/socket
-        target: /run/samsung-health-metadata
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: /srv/samsung-health/.manifest-catalog/.env
-        target: /run/samsung-manifest.env
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: /srv/samsung-health/.local/share/samsung-health-cloud/metric-registry
-        target: /registry
-        bind:
-          create_host_path: false
-      - type: bind
         source: /srv/samsung-health/.manifest-catalog/state
         target: /state
         bind:
           create_host_path: false
+    networks:
+      - mcp-private-noauth
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import socket
+          import subprocess
+
+          import httpx
+          from samsung_health_cloud.sync_control import request
+
+          subprocess.run(
+              ['supervisorctl', '-c', '/etc/supervisor/samsung-health.conf', 'status'],
+              check=True, stdout=subprocess.DEVNULL, timeout=3,
+          )
+          request('/run/samsung-health-sync/request.sock', 'GET', '/sync/status')
+          with socket.socket(socket.AF_UNIX) as cli:
+              cli.settimeout(3)
+              cli.connect('/run/shmcp/admin/cli.sock')
+
+          transport = httpx.HTTPTransport(uds='/run/shmcp/mcp/mcp.sock')
+          with httpx.Client(transport=transport, timeout=3) as backend:
+              result = backend.post('http://localhost/tool', json={'name': '__health__', 'arguments': {}})
+              if result.status_code != 200 or result.json()['error']['code'] != 'tool_not_found':
+                  raise SystemExit('MCP backend is not ready')
+          with httpx.Client(timeout=3, trust_env=False) as frontend:
+              result = frontend.get('http://127.0.0.1/mcp', headers={'Host': 'samsung-health'})
+              if result.status_code != 406:
+                  raise SystemExit('MCP frontend is not ready')
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
 
   samsung-login:
     profiles: [login]

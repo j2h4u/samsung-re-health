@@ -504,6 +504,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    socket_path = os.environ.get("SAMSUNG_HEALTH_CLI_SOCKET")
+    if socket_path:
+        from .cli_rpc import request
+
+        return request(socket_path, sys.argv[1:] if argv is None else argv)
+
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

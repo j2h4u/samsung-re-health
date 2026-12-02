@@ -10,6 +10,7 @@ paths = [
     "login",
     "manifest_metadata",
     "samsung_health_cloud.child_process",
+    "samsung_health_cloud.cli_rpc",
     "samsung_health_cloud.constants",
     "samsung_health_cloud.crypto",
     "samsung_health_cloud.exceptions",
@@ -28,13 +29,6 @@ paths = [
     "verify_privacy",
 ]
 depends_on = []
-
-[[modules]]
-path = "metadata_source_broker"
-depends_on = [
-    "manifest_metadata",
-    "metric_registry_sources",
-]
 
 [[modules]]
 path = "metric_registry_sources"
@@ -229,6 +223,7 @@ depends_on = [
     "samsung_health_cloud.catalog_application",
     "samsung_health_cloud.cli_parser",
     "samsung_health_cloud.cli_reports",
+    "samsung_health_cloud.cli_rpc",
     "samsung_health_cloud.cloud_operations",
     "samsung_health_cloud.data",
     "samsung_health_cloud.exceptions",
@@ -397,17 +392,24 @@ depends_on = [
 ]
 
 [[modules]]
+path = "samsung_health_cloud.mcp_backend"
+depends_on = ["samsung_health_cloud.mcp_tools"]
+
+[[modules]]
 path = "samsung_health_cloud.mcp_transport"
 depends_on = [
     "samsung_health_cloud.exceptions",
     "samsung_health_cloud.mcp_context",
     "samsung_health_cloud.mcp_tools",
     "samsung_health_cloud.ops_journal",
+    "samsung_health_cloud.serialization",
 ]
 
 [[modules]]
-path = "samsung_health_cloud.metadata_worker"
+path = "metadata_worker"
 depends_on = [
+    "manifest_metadata",
+    "metric_registry_sources",
     "samsung_health_cloud.child_process",
     "samsung_health_cloud.file_lock",
     "samsung_health_cloud.metric_registry",

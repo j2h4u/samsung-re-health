@@ -3,46 +3,42 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sqlite3
 import time
 from datetime import UTC, datetime
 from datetime import time as clock_time
 from pathlib import Path
 
-import httpx
+from samsung_health_cloud import metric_registry
+from samsung_health_cloud.child_process import JobProcess
+from samsung_health_cloud.file_lock import SidecarLock
+from samsung_health_cloud.schedule_policy import CalendarSchedule
+from samsung_health_cloud.schedule_store import ScheduleStore
 
-from . import metric_registry
-from .child_process import JobProcess
-from .file_lock import SidecarLock
-from .schedule_policy import CalendarSchedule
-from .schedule_store import ScheduleStore
-
-
-def _read_source(client: httpx.Client, endpoint: str) -> str:
-    with client.stream("GET", "http://localhost" + endpoint) as response:
-        response.raise_for_status()
-        body = bytearray()
-        for chunk in response.iter_bytes():
-            body.extend(chunk)
-            if len(body) > 1024 * 1024:
-                raise ValueError("metadata input too large")
-    return body.decode("utf-8")
+if __package__:
+    from .manifest_metadata import read_manifest_metadata
+    from .metric_registry_sources import SourceError, discover
+else:
+    from manifest_metadata import read_manifest_metadata
+    from metric_registry_sources import SourceError, discover
 
 
-def _execute(socket: Path, authorization: Path, output: Path) -> str:
+def _execute(cache: Path, sources: Path, authorization: Path, output: Path) -> str:
     try:
-        transport = httpx.HTTPTransport(uds=str(socket))
-        with httpx.Client(transport=transport, timeout=10, trust_env=False) as client:
-            names = _read_source(client, "/names")
-            catalog = _read_source(client, "/manifests")
+        names = json.dumps(discover(cache, None, sources))
+        catalog = json.dumps(read_manifest_metadata(cache))
         result = metric_registry.update(names, authorization, output, catalog_data=catalog)
         return "success" if result == 0 else "error"
-    except (httpx.HTTPError, OSError, UnicodeError, ValueError):
+    except (OSError, sqlite3.Error, UnicodeError, ValueError, SourceError):
         return "error"
 
 
 class MetadataWorker:
-    def __init__(self, database: Path, socket: Path, authorization: Path, output: Path):
-        self.args = (socket, authorization, output)
+    def __init__(
+        self, database: Path, cache: Path, sources: Path, authorization: Path, output: Path
+    ):
+        self.args = (cache, sources, authorization, output)
         self.schedule = CalendarSchedule("Asia/Almaty", (clock_time(3, 5),))
         self.store = ScheduleStore(database, "registry")
         self.handled = self.store.status().handled_slot
@@ -81,14 +77,15 @@ class MetadataWorker:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-socket", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--authorization-file", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--schedule-db", type=Path, required=True)
     args = parser.parse_args(argv)
     with SidecarLock(args.schedule_db.parent / "metadata-owner.lock"):
         worker = MetadataWorker(
-            args.schedule_db, args.source_socket, args.authorization_file, args.output
+            args.schedule_db, args.cache, args.source_dir, args.authorization_file, args.output
         )
         try:
             while True:

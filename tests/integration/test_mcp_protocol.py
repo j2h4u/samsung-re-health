@@ -431,3 +431,28 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_private_mcp_backend_accepts_only_tool_requests(monkeypatch):
+    import anyio
+    import httpx
+
+    from samsung_health_cloud import mcp_backend
+
+    monkeypatch.setattr(
+        mcp_backend, "invoke_tool", lambda server, name, arguments: {"ok": True, "data": name}
+    )
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=mcp_backend.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            result = await client.post("/tool", json={"name": "status", "arguments": {}})
+            assert result.json() == {"ok": True, "data": "status"}
+            invalid = await client.post(
+                "/tool", json={"name": "status", "arguments": {}, "extra": 1}
+            )
+            assert invalid.status_code == 400
+            administrative = await client.post("/cli", json={})
+            assert administrative.status_code == 404
+
+    anyio.run(exercise)
