@@ -387,12 +387,16 @@ def _document_row(
             int(valid) if type(valid) is bool else None,
         )
     if dataset.name == "exercise_hr_zone_settings":
-        parent = record.get("exercise_id")
+        activity_type = record.get("exercise_id")
         return (
             record_id,
             axis,
             day,
-            opaque_id(EXERCISE, parent) if exercise_linked else None,
+            activity_type
+            if isinstance(activity_type, str)
+            and activity_type.isascii()
+            and activity_type.isdecimal()
+            else None,
             integer("version"),
             integer("zone_type"),
         )
@@ -443,12 +447,8 @@ def document_references(dataset, record, start, end, timezone):
         parent, day_index = record.get("session_id"), record.get("day_index")
         if isinstance(parent, str) and parent and type(day_index) is int and day_index >= 0:
             return parent, None
-    elif dataset.name in ("best_records", "exercise_hr_zone_settings"):
-        parent, axis = (
-            (record.get("source_id"), record.get("date"))
-            if dataset.name == "best_records"
-            else (record.get("exercise_id"), record.get("start_time"))
-        )
+    elif dataset.name == "best_records":
+        parent, axis = record.get("source_id"), record.get("date")
         if is_epoch_millis(axis) and start <= axis <= end:
             datetime.fromtimestamp(axis / 1000, timezone)
             if isinstance(parent, str) and parent:

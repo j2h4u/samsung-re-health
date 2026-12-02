@@ -132,7 +132,12 @@ _DOCUMENT_TABLES = {
             SqlColumn("record_id", "TEXT"),
             SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
             SqlColumn("day", "TEXT"),
-            SqlColumn("workout_id", "TEXT", meaning="Join to exercise workout_id when available"),
+            SqlColumn(
+                "activity_type",
+                "TEXT",
+                "exercise_id",
+                meaning="Samsung activity type code as a decimal string; NULL for other values",
+            ),
             SqlColumn("version", "INTEGER", "version", meaning="Samsung settings version"),
             SqlColumn(
                 "zone_type",

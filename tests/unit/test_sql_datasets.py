@@ -21,7 +21,6 @@ from samsung_health_cloud.metric_forms import (
 from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
 from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
-from samsung_health_cloud.sql_projection import opaque_id
 
 
 def packed(value):
@@ -608,13 +607,13 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
         assert list(rows[selected[2].name])[0][3] == 20
 
 
-def test_exercise_zone_settings_link_only_existing_workouts(tmp_path):
+def test_exercise_zone_settings_preserve_activity_type(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.exercise.hr_zone.settings"
     t = 1704067200000
     with cache._connect() as db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
-    cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "workout", "start_time": t}}])
+    cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "1002", "start_time": t}}])
     cache.upsert_documents(
         manifest,
         [
@@ -622,7 +621,7 @@ def test_exercise_zone_settings_link_only_existing_workouts(tmp_path):
                 "data": {
                     "datauuid": "linked",
                     "start_time": t,
-                    "exercise_id": "workout",
+                    "exercise_id": "1002",
                     "version": 1,
                     "zone_type": 2,
                 }
@@ -636,9 +635,13 @@ def test_exercise_zone_settings_link_only_existing_workouts(tmp_path):
                     "zone_type": 99,
                 }
             },
+            {"data": {"datauuid": "leading-zero", "start_time": t, "exercise_id": "01002"}},
         ],
     )
     dataset = sql_datasets(cache, path)["exercise_hr_zone_settings"]
+    assert (
+        next(c for c in dataset.columns if c.name == "activity_type").source_path == "exercise_id"
+    )
     assert next(c for c in dataset.columns if c.name == "zone_type").enum == {
         0: "max_hr_custom",
         1: "max_hr_auto",
@@ -655,12 +658,12 @@ def test_exercise_zone_settings_link_only_existing_workouts(tmp_path):
         unreadable={},
     ) as rows:
         result = list(rows[dataset.name])
-    linked = next(row for row in result if row[-1] == 2)
-    unlinked = next(row for row in result if row[-1] == 99)
-    assert linked[3] == opaque_id(EXERCISE, "workout")
-    assert linked[4:] == (1, 2)
-    assert unlinked[3:] == (None, None, 99)
-    assert "workout" not in str(result) and "missing" not in str(result)
+    running = next(row for row in result if row[-1] == 2)
+    unknown = next(row for row in result if row[-1] == 99)
+    assert running[3:] == ("1002", 1, 2)
+    assert unknown[3:] == (None, None, 99)
+    assert any(row[3] == "01002" for row in result)
+    assert "workout_id" not in {c.name for c in dataset.columns}
 
 
 def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_path):
