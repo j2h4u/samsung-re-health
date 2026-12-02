@@ -14,6 +14,7 @@ import httpx
 from .account_paths import resolve_account_master_path, resolve_pending_path
 from .account_storage import (
     locked_text,
+    matching_json,
     read_json,
     secure_unlink,
     verify_no_symlink_components,
@@ -212,6 +213,7 @@ class AccountBootstrap:
             raise SamsungHealthCloudError(
                 "Samsung entry point returned invalid key material"
             ) from exc
+        sign_in = _validate_sign_in_uri(entry.get("signInURI"))
         write_json(
             self.pending_path,
             {
@@ -221,7 +223,6 @@ class AccountBootstrap:
                 "created_at": int(time.time()),
             },
         )
-        sign_in = _validate_sign_in_uri(entry.get("signInURI"))
         return f"{sign_in}?locale={urllib.parse.quote(locale, safe='')}&svcParam={encrypted}&mode=C"
 
     def complete(self, redirect_uri: str) -> dict[str, bool | int]:
@@ -254,9 +255,11 @@ class AccountBootstrap:
         except (KeyError, TypeError, ValueError):
             age = float("inf")
         if age < -60 or age > _PENDING_MAX_AGE_SECONDS:
-            secure_unlink(self.pending_path)
-            if consume is not None:
-                consume()
+            with matching_json(self.pending_path, pending) as matches:
+                if matches:
+                    secure_unlink(self.pending_path)
+                    if consume is not None:
+                        consume()
             raise AuthenticationError("Pending Samsung authentication has expired")
         if not is_expected_redirect_uri(redirect_uri):
             raise AuthenticationError(
@@ -313,8 +316,11 @@ class AccountBootstrap:
             "identity": {"auth_server_url": auth_server, "userauth_token": token},
         }
         validate_master_state_v1(master_state)
-        write_json(self.master_path, master_state)
-        secure_unlink(self.pending_path)
+        with matching_json(self.pending_path, pending) as matches:
+            if not matches:
+                raise AuthenticationError("Pending Samsung authentication was superseded")
+            write_json(self.master_path, master_state)
+            secure_unlink(self.pending_path)
         return self.public_status()
 
     def public_status(self) -> dict[str, bool | int]:

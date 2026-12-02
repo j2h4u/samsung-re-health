@@ -90,6 +90,7 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
         "schema_revision": 18,
         "record_count": 7,
         "error": None,
+        "unfinished": 0,
     }
     with sqlite3.connect(tmp_path / "health.sqlite3") as db:
         schema = " ".join(

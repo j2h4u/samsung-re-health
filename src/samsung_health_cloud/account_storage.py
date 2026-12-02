@@ -78,6 +78,13 @@ def read_json(path: str | Path) -> dict[str, Any]:
 
 
 @contextmanager
+def matching_json(path: str | Path, expected: dict[str, Any]) -> Iterator[bool]:
+    target = verify_no_symlink_components(path)
+    with SidecarLock(target.with_name(f"{target.name}.lock"), exclusive=True):
+        yield target.exists() and read_json(target) == expected
+
+
+@contextmanager
 def locked_text(path: str | Path) -> Iterator[tuple[str, Callable[[], None]]]:
     target = verify_no_symlink_components(path)
     lock_path = target.with_name(f"{target.name}.lock")

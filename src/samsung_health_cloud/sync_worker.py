@@ -44,11 +44,12 @@ def _run_child(run_id):
     return {"outcome": outcome, "counts": counts}
 
 
-def _record_finish(run_id, started, result):
+def _finish(store, run_id, started, result):
     if isinstance(result, dict):
         outcome, counts = result["outcome"], result["counts"]
     else:
         outcome, counts = result, {}
+    store.finish(run_id, outcome, datetime.now(UTC))
     journal_outcome = {"success": "ok", "partial": "partial", "budget_exhausted": "partial"}.get(
         outcome, "error"
     )
@@ -60,7 +61,6 @@ def _record_finish(run_id, started, result):
         duration_ms=int((time.monotonic() - started) * 1000),
         **counts,
     )
-    return outcome
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -134,14 +134,12 @@ def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> N
                         try:
                             process.start()
                         except BaseException:
-                            _record_finish(run.id, started, "error")
                             process = None
                             raise
                 else:
                     outcome = process.poll()
                     if outcome is not None:
-                        outcome = _record_finish(run.id, started, outcome)
-                        store.finish(run.id, outcome, datetime.now(UTC))
+                        _finish(store, run.id, started, outcome)
                         process = None
                 server.handle_request()
         finally:

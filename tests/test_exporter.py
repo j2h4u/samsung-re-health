@@ -1,4 +1,5 @@
 import json
+from itertools import product
 
 import pytest
 
@@ -116,3 +117,175 @@ def test_jsonl_export_resumes_after_a_page_without_duplicates(tmp_path):
             output_path=output,
             page_size=200,
         )
+
+
+@pytest.mark.parametrize("crash_at", range(1, 10))
+def test_every_durable_export_transition_can_resume(tmp_path, monkeypatch, crash_at):
+    """Enumerate every installed state, page, and output in a two-page run."""
+    manifest = ManifestInfo("com.samsung.health.step_count", 1, 1)
+    output = tmp_path / "out.jsonl"
+    exporter = JsonlExporter()
+
+    class Pages:
+        def iter_pages(self, **kwargs):
+            start = kwargs["start_page_token"]
+            if start is None:
+                yield {"documents": [{"n": 1}], "hasNext": True, "nextPageToken": "two"}
+            yield {"documents": [{"n": 2}], "hasNext": False}
+
+    original_write = exporter._atomic_write
+    original_assemble = exporter._assemble
+    installed = 0
+
+    def stop_after_write(path, content):
+        nonlocal installed
+        result = original_write(path, content)
+        installed += 1
+        if installed == crash_at:
+            raise RuntimeError("crash")
+        return result
+
+    def stop_after_assemble(*args):
+        nonlocal installed
+        result = original_assemble(*args)
+        installed += 1
+        if installed == crash_at:
+            raise RuntimeError("crash")
+        return result
+
+    monkeypatch.setattr(exporter, "_atomic_write", stop_after_write)
+    monkeypatch.setattr(exporter, "_assemble", stop_after_assemble)
+    # JSON checkpoints use the class-level writer; intercept that boundary too.
+    monkeypatch.setattr(JsonlExporter, "_atomic_write", staticmethod(stop_after_write))
+    args = dict(
+        data_client=Pages(), manifest=manifest, cloud_authorization="secret", output_path=output
+    )
+    with pytest.raises(RuntimeError, match="crash"):
+        exporter.export_manifest(**args)
+    monkeypatch.setattr(JsonlExporter, "_atomic_write", staticmethod(original_write))
+    monkeypatch.setattr(exporter, "_atomic_write", original_write)
+    monkeypatch.setattr(exporter, "_assemble", original_assemble)
+    result = exporter.export_manifest(**args)
+    assert (result.page_count, result.record_count) == (2, 2)
+    assert [json.loads(line) for line in output.read_text().splitlines()] == [{"n": 1}, {"n": 2}]
+
+
+def test_invalid_continuation_does_not_write_page(tmp_path):
+    class BadPage:
+        def iter_pages(self, **kwargs):
+            yield {"documents": [{"n": 1}], "hasNext": True}
+
+    output = tmp_path / "out.jsonl"
+    with pytest.raises(SamsungHealthCloudError, match="next page token"):
+        JsonlExporter().export_manifest(
+            data_client=BadPage(),
+            manifest=ManifestInfo("com.samsung.health.step_count", 1, 1),
+            cloud_authorization="secret",
+            output_path=output,
+        )
+    assert not list((tmp_path / "out.jsonl.pages").glob("*.jsonl"))
+
+
+@pytest.mark.parametrize("foreign_file", [False, True])
+def test_pending_page_can_be_refetched_only_if_absent(tmp_path, monkeypatch, foreign_file):
+    manifest = ManifestInfo("com.samsung.health.step_count", 1, 1)
+    output = tmp_path / "out.jsonl"
+    exporter = JsonlExporter()
+
+    class Page:
+        def __init__(self, value):
+            self.value = value
+
+        def iter_pages(self, **kwargs):
+            yield {"documents": [{"n": self.value}], "hasNext": False}
+
+    save = exporter._atomic_write
+
+    def fail_before_page(path, content):
+        if path.name == "00000000.jsonl":
+            raise RuntimeError("crash")
+        return save(path, content)
+
+    monkeypatch.setattr(exporter, "_atomic_write", fail_before_page)
+    args = dict(manifest=manifest, cloud_authorization="secret", output_path=output)
+    with pytest.raises(RuntimeError, match="crash"):
+        exporter.export_manifest(data_client=Page(1), **args)
+    monkeypatch.setattr(exporter, "_atomic_write", save)
+    if foreign_file:
+        page = tmp_path / "out.jsonl.pages" / "00000000.jsonl"
+        page.write_text('{"n": 2}\n')
+        with pytest.raises(SamsungHealthCloudError, match="integrity"):
+            exporter.export_manifest(data_client=Page(2), **args)
+    else:
+        result = exporter.export_manifest(data_client=Page(2), **args)
+        assert result.record_count == 1
+        assert json.loads(output.read_text()) == {"n": 2}
+
+
+@pytest.mark.parametrize("crashes", list(product((1, 2, 3), repeat=2)))
+def test_repeated_crashes_follow_export_model(tmp_path, monkeypatch, crashes):
+    """Exhaust all nine pairs of early durable-write interruptions."""
+    output = tmp_path / "out.jsonl"
+    exporter = JsonlExporter()
+    original = JsonlExporter._atomic_write
+    manifest = ManifestInfo("com.samsung.health.step_count", 1, 1)
+
+    class Pages:
+        def iter_pages(self, **kwargs):
+            if kwargs["start_page_token"] is None:
+                yield {"documents": [{"n": 1}], "hasNext": True, "nextPageToken": "two"}
+            yield {"documents": [{"n": 2}], "hasNext": False}
+
+    args = dict(
+        data_client=Pages(), manifest=manifest, cloud_authorization="secret", output_path=output
+    )
+    for crash_at in crashes:
+        calls = 0
+
+        def interrupted(path, content, crash_at=crash_at):
+            nonlocal calls
+            result = original(path, content)
+            calls += 1
+            if calls == crash_at:
+                raise RuntimeError("crash")
+            return result
+
+        monkeypatch.setattr(JsonlExporter, "_atomic_write", staticmethod(interrupted))
+        monkeypatch.setattr(exporter, "_atomic_write", interrupted)
+        with pytest.raises(RuntimeError, match="crash"):
+            exporter.export_manifest(**args)
+        monkeypatch.setattr(JsonlExporter, "_atomic_write", staticmethod(original))
+        monkeypatch.setattr(exporter, "_atomic_write", original)
+    result = exporter.export_manifest(**args)
+    assert (result.page_count, result.record_count) == (2, 2)
+    assert [json.loads(line) for line in output.read_text().splitlines()] == [{"n": 1}, {"n": 2}]
+
+
+def test_bounded_export_transition_spec():
+    # State: committed count, pending intent, installed pending page, published.
+    initial = (0, False, False, False)
+    states = {initial}
+    covered = set()
+    for _ in range(12):
+        expanded = set(states)
+        for committed, pending, page, published in states:
+            transitions = {}
+            if committed < 2 and not page:
+                transitions["prepare"] = (committed, True, False, False)
+            if pending and not page:
+                transitions["install"] = (committed, True, True, False)
+            if pending and page:
+                transitions["commit"] = (committed + 1, False, False, False)
+            if committed == 2 and not published:
+                transitions["publish"] = (committed, False, False, True)
+            transitions["crash_retry"] = (committed, pending, page, published)
+            for event, target in transitions.items():
+                covered.add(event)
+                assert target[0] <= 2
+                assert not target[2] or target[1]
+                assert not target[3] or target[0] == 2
+                expanded.add(target)
+        states = expanded
+    assert covered == {"prepare", "install", "commit", "publish", "crash_retry"}
+    assert (2, False, False, True) in states
+    assert len(states) == 8

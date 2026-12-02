@@ -3,10 +3,96 @@ import multiprocessing
 import signal
 import sqlite3
 import time
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from samsung_health_cloud import child_process, sync_worker
+from samsung_health_cloud.schedule_store import ScheduleStore
 from samsung_health_cloud.sync_control import request
+
+
+@pytest.mark.parametrize(
+    "outcome,journal_outcome",
+    [
+        ("success", "ok"),
+        ("partial", "partial"),
+        ("budget_exhausted", "partial"),
+        ("error", "error"),
+        ("timeout", "error"),
+    ],
+)
+@pytest.mark.parametrize("fault", ["none", "commit", "journal"])
+def test_finish_order_and_failures(tmp_path, monkeypatch, outcome, journal_outcome, fault):
+    store = ScheduleStore(tmp_path / "schedule.sqlite")
+    now = datetime.now(UTC)
+    run = store.admit(now)
+    store.claim(now)
+    events = []
+
+    def emit(*args, **kwargs):
+        status = store.status()
+        assert status.latest.id == run.id
+        assert status.latest.outcome == outcome
+        assert status.active is None
+        if fault == "journal":
+            raise RuntimeError("journal failure")
+        events.append(kwargs["outcome"])
+
+    monkeypatch.setattr(sync_worker.ops_journal, "emit", emit)
+    if fault == "commit":
+
+        def fail(*args):
+            raise RuntimeError("commit failure")
+
+        monkeypatch.setattr(store, "finish", fail)
+
+    result = {"outcome": outcome, "counts": {"streams_ok": 1}}
+    if fault == "none":
+        sync_worker._finish(store, run.id, time.monotonic(), result)
+    else:
+        with pytest.raises(RuntimeError):
+            sync_worker._finish(store, run.id, time.monotonic(), result)
+
+    status = store.status()
+    if fault == "commit":
+        assert status.active.id == run.id
+        assert status.latest is None
+        store.recover()
+        assert store.claim(now).id == run.id
+    else:
+        assert status.latest.outcome == outcome
+        assert status.active is None
+    assert events == ([journal_outcome] if fault == "none" else [])
+
+
+def test_launch_failure_keeps_run_for_recovery_without_finished_event(tmp_path, monkeypatch):
+    directory = tmp_path / "worker"
+    directory.mkdir(mode=0o700)
+    journal = tmp_path / "journal.sqlite"
+    monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
+    monkeypatch.setattr(
+        sync_worker,
+        "HealthCache",
+        lambda path: type("Cache", (), {"hold_wal_sidecars": lambda self: nullcontext()})(),
+    )
+
+    def fail_start(self):
+        raise RuntimeError("launch failure")
+
+    monkeypatch.setattr(sync_worker.JobProcess, "start", fail_start)
+
+    with pytest.raises(RuntimeError, match="launch failure"):
+        sync_worker.serve(directory)
+    store = ScheduleStore(directory / "schedule.sqlite3")
+    run = store.status().active
+    assert run.state == "running"
+    with sqlite3.connect(journal) as db:
+        assert db.execute("SELECT event FROM events").fetchall() == [("started",)]
+    store.recover()
+    assert store.claim(datetime.now(UTC)).id == run.id
 
 
 def _slow_sync(*args, **kwargs):

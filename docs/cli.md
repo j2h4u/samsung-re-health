@@ -79,7 +79,7 @@ samsung-re-health schema [QUERY]
 
 The active catalog lives in the cache database. Export it with `samsung-re-health manifests export active.json`, then pass that file to `python -m samsung_health_cloud.catalog_refresh --active active.json` to prepare a candidate. Export creates a new private file and never changes the active catalog. HTTP 400 is not retried with guessed revisions.
 
-A completed staged stream can be published with `HealthCache(live_path).publish_stream(stage_path, manifest)`. Publication uses a single SQLite transaction for the stream documents, checkpoint, status and catalog entry. The source must have matching metadata, a completed checkpoint, a successful status and no unfinished snapshot. It currently accepts only an empty live stream; existing streams need a separate fenced replacement procedure. A retry reports `already_active` without writing. The sync lock spans catalog selection through the final sync write; a separate publication lock keeps compound local reads consistent without waiting for network sync.
+A completed staged stream can be published with `HealthCache(live_path).publish_stream(stage_path, manifest)`. Publication uses a single SQLite transaction for the stream documents, checkpoint, status and catalog entry. The source must have matching metadata, a checkpoint, a successfully completed latest sync and no unfinished snapshot. It currently accepts only an empty live stream. Existing streams need a separate fenced replacement procedure. A retry reports `already_active` without writing. The sync lock spans catalog selection through the final sync write. A separate publication lock keeps compound local reads consistent without waiting for network sync.
 
 ## Preferred Analysis Interface
 
@@ -129,6 +129,8 @@ samsung-re-health sync [--all-types] [--force] [--max-download-mib N]
 
 Synchronization writes to the private local SQLite mirror and checkpoint state. Cloud Health documents are fetched through validated HTTPS GET requests; the current client exposes no Health-record create/update/delete operation. This describes the implemented command surface, not every operation available on Samsung's private services. The first sync downloads a full snapshot, then resumes from a per-type server checkpoint. Existing records absent from the initial snapshot remain in the mirror; deletions before migration cannot be recovered. `--max-download-mib` stops the run with a partial result if the total compressed response bodies reach the configured budget. Check `downloaded_bytes`, `fetched_records`, and `written_records` for actual transfer and write counts.
 
+In the MCP sync status, `unfinished: 1` means a stream still needs a successful pass. This includes an in-progress or interrupted pass, a failed pass, and existing rows upgraded before the first successful pass on the new version. `last_successful_sync_ms` keeps the timestamp of the last confirmed success.
+
 ### On-demand refresh and external scheduling
 
 The package has no built-in daemon or scheduler and does not create cron entries or systemd timers. Query commands that support synchronization refresh only their required manifests unless `--no-sync` is used. This is sufficient for on-demand use, but it does not keep the complete mirror current.
@@ -156,6 +158,8 @@ samsung-re-health documents MANIFEST_ID --schema-revision REVISION \
 ```
 
 These lower-level surfaces are for diagnostics, migration, and complete exports. Protect exports as sensitive health data. `documents` is a compatibility page interface requiring an explicit schema revision.
+
+To resume an interrupted JSONL export, repeat the command with the same options and keep the `.pages` directory next to its output file. The export verifies saved pages and requests any page that was interrupted before it could be saved.
 
 ## Interpretation and Privacy
 

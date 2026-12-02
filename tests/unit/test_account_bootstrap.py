@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import stat
 import sys
@@ -263,6 +264,135 @@ def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch):
         auth.complete_from_file(callback)
     assert not pending.exists()
     assert not callback.exists()
+
+
+def test_generated_attempt_ownership(tmp_path: Path, monkeypatch):
+    """Exercise generated replacement and exchange outcomes against a separate model."""
+    monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
+    monkeypatch.setattr(
+        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "encrypted"
+    )
+    monkeypatch.setattr(
+        "samsung_health_cloud.account_auth._decrypt_redirect",
+        lambda *args: ("https://synthetic.samsungosp.com", "code", "login"),
+    )
+    for index, (replace, success) in enumerate(itertools.product((False, True), repeat=2)):
+        master = tmp_path / str(index) / "master.json"
+        pending = master.with_name("pending.json")
+        attempt = {"state": "a", "code_verifier": "v", "device_id": "d", "created_at": 1000}
+        newer = {**attempt, "state": "b"}
+        write_json(pending, attempt)
+
+        def handler(request, replace=replace, pending=pending, newer=newer, success=success):
+            if replace:
+                write_json(pending, newer)
+            return httpx.Response(
+                200 if success else 500,
+                json={"userauth_token": "synthetic-token", "userId": "synthetic-user"},
+                request=request,
+            )
+
+        auth = AccountBootstrap(
+            master_path=master, client=httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        if success and not replace:
+            auth.complete(f"{REDIRECT_URI}?state=x")
+        else:
+            with pytest.raises(SamsungHealthCloudError) as error:
+                auth.complete(f"{REDIRECT_URI}?state=x")
+            assert "synthetic-token" not in str(error.value)
+        # Contract oracle: only a successful, still-current attempt can publish.
+        assert master.exists() == (success and not replace)
+        assert (json.loads(pending.read_text()) if pending.exists() else None) == (
+            newer if replace else None if success else attempt
+        )
+
+
+def test_failed_start_keeps_existing_pending(tmp_path: Path, monkeypatch):
+    pending = tmp_path / "pending.json"
+    old = {"state": "old", "code_verifier": "v", "device_id": "d", "created_at": 1000}
+    write_json(pending, old)
+    monkeypatch.setattr(
+        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "encrypted"
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"chkDoNum": 1, "pkiPublicKey": "key", "signInURI": "https://evil.invalid/"},
+                request=request,
+            )
+        )
+    )
+    with pytest.raises(SamsungHealthCloudError):
+        AccountBootstrap(master_path=tmp_path / "master.json", client=client).start()
+    assert json.loads(pending.read_text()) == old
+
+
+def test_generated_login_sequences(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
+    monkeypatch.setattr("samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "x")
+    monkeypatch.setattr(
+        "samsung_health_cloud.account_auth._decrypt_redirect",
+        lambda *args: ("https://synthetic.samsungosp.com", "code", "login"),
+    )
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "chkDoNum": 1,
+                    "pkiPublicKey": "key",
+                    "signInURI": "https://account.samsung.com/accounts/signin",
+                },
+                request=request,
+            )
+        return httpx.Response(
+            200, json={"userauth_token": "token", "userId": "user"}, request=request
+        )
+
+    for i, events in enumerate(itertools.product(("start", "finish", "invalid"), repeat=3)):
+        master = tmp_path / str(i) / "master.json"
+        pending = master.with_name("pending.json")
+        auth = AccountBootstrap(
+            master_path=master, client=httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        active = False
+        published = False
+        for event in events:
+            if event == "start":
+                auth.start()
+                active = True
+            elif event == "invalid" and active:
+                with pytest.raises(AuthenticationError):
+                    auth.complete("ms-app://wrong")
+            elif event == "finish" and active:
+                auth.complete(f"{REDIRECT_URI}?state=x")
+                active, published = False, True
+            else:
+                with pytest.raises(SamsungHealthCloudError):
+                    auth.complete(f"{REDIRECT_URI}?state=x")
+            assert pending.exists() == active
+            assert master.exists() == published
+
+
+def test_expiry_does_not_remove_replacement(tmp_path: Path, monkeypatch):
+    pending = tmp_path / "pending.json"
+    old = {"state": "old", "code_verifier": "v", "device_id": "d", "created_at": 1000}
+    newer = {**old, "state": "new"}
+    write_json(pending, old)
+
+    def clock():
+        write_json(pending, newer)
+        return 1901
+
+    monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", clock)
+    with pytest.raises(AuthenticationError, match="expired"):
+        AccountBootstrap(master_path=tmp_path / "master.json", client=httpx.Client()).complete(
+            f"{REDIRECT_URI}?state=x"
+        )
+    assert json.loads(pending.read_text()) == newer
 
 
 def test_capture_redirect_writes_private_account_file_and_rejects_wrong_callback(

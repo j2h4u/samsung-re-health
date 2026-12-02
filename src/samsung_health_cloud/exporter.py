@@ -99,7 +99,21 @@ class JsonlExporter:
         page_index = int(state["page_index"])
         record_count = int(state["record_count"])
         page_hashes = list(state["page_hashes"])
-        self._validate_pages(page_dir, page_index, page_hashes)
+        pending = state.get("pending")
+        self._validate_pages(page_dir, page_index, page_hashes, pending=pending)
+        if pending is not None and (page_dir / f"{page_index:08d}.jsonl").exists():
+            page_hashes.append(pending["sha256"])
+            record_count += pending["count"]
+            page_index += 1
+            state.update(
+                next_page_token=pending["next_page_token"],
+                page_index=page_index,
+                record_count=record_count,
+                page_hashes=page_hashes,
+                complete=pending["complete"],
+                pending=None,
+            )
+            self._save_json(state_path, state)
 
         if state["complete"] is True:
             return self._restore_complete_export(
@@ -121,17 +135,30 @@ class JsonlExporter:
             if not isinstance(raw_documents, list):
                 raise SamsungHealthCloudError("export page is missing its documents list")
             documents = list(filter_records(raw_documents, since_ms=since_ms, until_ms=until_ms))
-            page_path = page_dir / f"{page_index:08d}.jsonl"
-            page_hash = self._save_jsonl(page_path, documents)
             if len(page_hashes) != page_index:
                 raise SamsungHealthCloudError("export checkpoint page index is inconsistent")
-            page_hashes.append(page_hash)
-            record_count += len(documents)
-            page_index += 1
-            has_next = payload.get("hasNext") is True
+            if type(payload.get("hasNext")) is not bool:
+                raise SamsungHealthCloudError("export page is missing its continuation flag")
+            has_next = payload["hasNext"]
             next_page_token = payload.get("nextPageToken") if has_next else None
             if has_next and (not isinstance(next_page_token, str) or not next_page_token):
                 raise SamsungHealthCloudError("export page is missing its next page token")
+            content = "".join(
+                json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n"
+                for document in documents
+            ).encode("utf-8")
+            new_pending = {
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "count": len(documents),
+                "next_page_token": next_page_token,
+                "complete": not has_next,
+            }
+            state["pending"] = new_pending
+            self._save_json(state_path, state)
+            self._atomic_write(page_dir / f"{page_index:08d}.jsonl", content)
+            page_hashes.append(new_pending["sha256"])
+            record_count += len(documents)
+            page_index += 1
             state.update(
                 {
                     "next_page_token": next_page_token,
@@ -139,6 +166,7 @@ class JsonlExporter:
                     "record_count": record_count,
                     "page_hashes": page_hashes,
                     "complete": not has_next,
+                    "pending": None,
                 }
             )
             self._save_json(state_path, state)
@@ -165,9 +193,13 @@ class JsonlExporter:
         if output_path.is_symlink():
             raise SamsungHealthCloudError("export output must not be a symlink")
         final_hash = state.get("final_sha256")
-        if not isinstance(final_hash, str) or len(final_hash) != 64:
-            raise SamsungHealthCloudError("export checkpoint is missing final integrity data")
-        if not output_path.exists() or self._sha256_file(output_path) != final_hash:
+        if final_hash is not None and (not isinstance(final_hash, str) or len(final_hash) != 64):
+            raise SamsungHealthCloudError("invalid export checkpoint")
+        if (
+            final_hash is None
+            or not output_path.exists()
+            or self._sha256_file(output_path) != final_hash
+        ):
             rebuilt_hash = self._assemble(page_dir, output_path, page_index, page_hashes)
             state["final_sha256"] = rebuilt_hash
             self._save_json(state_path, state)
@@ -213,6 +245,24 @@ class JsonlExporter:
         next_token = state.get("next_page_token")
         if next_token is not None and (not isinstance(next_token, str) or not next_token):
             raise SamsungHealthCloudError("invalid export checkpoint")
+        pending = state.get("pending")
+        if pending is not None:
+            if not isinstance(pending, dict) or state["complete"]:
+                raise SamsungHealthCloudError("invalid export checkpoint")
+            count = pending.get("count")
+            complete = pending.get("complete")
+            token = pending.get("next_page_token")
+            digest = pending.get("sha256")
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or type(count) is not int
+                or count < 0
+                or type(complete) is not bool
+                or (complete and token is not None)
+                or (not complete and (not isinstance(token, str) or not token))
+            ):
+                raise SamsungHealthCloudError("invalid export checkpoint")
 
     @staticmethod
     def _load_state(path: Path) -> dict[str, Any]:
@@ -229,8 +279,8 @@ class JsonlExporter:
         return payload
 
     @staticmethod
-    def _save_json(path: Path, payload: dict[str, Any]) -> str:
-        return JsonlExporter._atomic_write(
+    def _save_json(path: Path, payload: dict[str, Any]) -> None:
+        JsonlExporter._atomic_write(
             path,
             (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(
                 "utf-8"
@@ -238,15 +288,7 @@ class JsonlExporter:
         )
 
     @staticmethod
-    def _save_jsonl(path: Path, documents: list[Any]) -> str:
-        content = "".join(
-            json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n"
-            for document in documents
-        )
-        return JsonlExporter._atomic_write(path, content.encode("utf-8"))
-
-    @staticmethod
-    def _atomic_write(path: Path, content: bytes) -> str:
+    def _atomic_write(path: Path, content: bytes) -> None:
         if path.is_symlink():
             raise SamsungHealthCloudError("export file must not be a symlink")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -262,18 +304,27 @@ class JsonlExporter:
             os.chmod(path, 0o600)
         finally:
             temporary.unlink(missing_ok=True)
-        return hashlib.sha256(content).hexdigest()
 
     @staticmethod
-    def _validate_pages(page_dir: Path, page_count: int, page_hashes: list[str]) -> None:
+    def _validate_pages(
+        page_dir: Path, page_count: int, page_hashes: list[str], *, pending=None
+    ) -> None:
         expected = {f"{index:08d}.jsonl" for index in range(page_count)}
         actual = {path.name for path in page_dir.glob("*.jsonl")}
-        unexpected = actual - expected
+        pending_name = f"{page_count:08d}.jsonl" if pending is not None else None
+        unexpected = actual - expected - ({pending_name} if pending_name else set())
         missing = expected - actual
         if unexpected:
             raise SamsungHealthCloudError("unexpected export page found")
         if missing:
             raise SamsungHealthCloudError("export checkpoint is missing a page")
+        if pending_name in actual:
+            pending_path = page_dir / pending_name
+            if (
+                pending_path.is_symlink()
+                or JsonlExporter._sha256_file(pending_path) != pending["sha256"]
+            ):
+                raise SamsungHealthCloudError("pending export page integrity check failed")
         for index, expected_hash in enumerate(page_hashes):
             page_path = page_dir / f"{index:08d}.jsonl"
             if page_path.is_symlink():

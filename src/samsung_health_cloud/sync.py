@@ -156,6 +156,7 @@ class CacheSynchronizer:
                 if (
                     not force
                     and status
+                    and status["unfinished"] == 0
                     and self.cache.checkpoint(manifest.manifest_id, manifest.schema_revision)
                     is not None
                     and status["schema_revision"] == manifest.schema_revision
@@ -166,6 +167,7 @@ class CacheSynchronizer:
                     stream_outcome = "skipped"
                     continue
                 try:
+                    self.cache.begin_sync(manifest.manifest_id, manifest.schema_revision)
                     self._sync_stream(manifest, result)
                     stream_outcome = "ok"
                 except SamsungHealthCloudError as exc:

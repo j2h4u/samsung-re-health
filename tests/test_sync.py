@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.catalog import ManifestInfo
 from samsung_health_cloud.sync import CacheSynchronizer
@@ -230,3 +232,118 @@ def test_each_page_is_committed_before_the_next_request(tmp_path: Path):
         [MANIFEST], force=True
     )
     assert result["synced_manifests"] == 1
+
+
+def test_interrupted_event_prefix_is_neither_fresh_nor_publishable(tmp_path):
+    from samsung_health_cloud.exceptions import SamsungHealthCloudError
+
+    stage = HealthCache(tmp_path / "stage.sqlite")
+    live = HealthCache(tmp_path / "live.sqlite")
+    with stage._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (MANIFEST.manifest_id, 5, 4, ""))
+    client = FakeDataClient()
+    sync = CacheSynchronizer(stage, client, cloud_authorization="test", now_ms=lambda: 10000)
+    client.pages = [
+        {"documents": [document("one")], "pagingStartedAt": 100, "hasNext": False},
+        {"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False},
+    ]
+    assert sync.sync([MANIFEST], force=True)["synced_manifests"] == 1
+
+    def interrupted(**kwargs):
+        if kwargs["checkpoint"] == 100:
+            return {
+                "updated": [{"id": "one", "document": document("one", 2)}],
+                "deleted": [],
+                "checkPoint": 101,
+                "hasNext": True,
+            }
+        raise KeyboardInterrupt
+
+    client.list_events = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        sync.sync([MANIFEST], force=True)
+    assert stage.checkpoint(MANIFEST.manifest_id) == 101
+    assert stage.all_sync_status()[0]["last_successful_sync_ms"] == 10000
+    with pytest.raises(SamsungHealthCloudError, match="incomplete"):
+        live.publish_stream(stage.path, MANIFEST)
+
+    client.list_events = client.list_documents
+    client.pages = [{"updated": [], "deleted": [], "checkPoint": 101, "hasNext": False}]
+    assert sync.sync([MANIFEST], max_age_ms=1000)["synced_manifests"] == 1
+    assert live.publish_stream(stage.path, MANIFEST) == "published"
+
+
+def test_generated_completion_sequences(tmp_path, monkeypatch):
+    """Exhaustively exercise bounded runs against the completion contract."""
+    from itertools import product
+
+    from samsung_health_cloud import ops_journal
+    from samsung_health_cloud.exceptions import SamsungHealthCloudError
+
+    monkeypatch.setattr(ops_journal, "emit", lambda *args, **kwargs: None)
+    for index, sequence in enumerate(product(("success", "interrupt", "error"), repeat=3)):
+        stage = HealthCache(tmp_path / f"stage-{index}.sqlite")
+        live = HealthCache(tmp_path / f"live-{index}.sqlite")
+        with stage._connect() as db:
+            db.execute(
+                "INSERT INTO manifests VALUES (?, ?, ?, ?)", (MANIFEST.manifest_id, 5, 4, "")
+            )
+        stage.snapshot_page(
+            MANIFEST.manifest_id, MANIFEST.schema_revision, [document("one")], 100, None
+        )
+        stage.mark_synced(MANIFEST.manifest_id, schema_revision=5, synced_at=10000, record_count=1)
+        expected_complete = True
+        for event in sequence:
+
+            class Client:
+                def list_events(self, *, event=event, **kwargs):
+                    if event == "interrupt":
+                        raise KeyboardInterrupt
+                    if event == "error":
+                        raise SamsungHealthCloudError("HTTP 404")
+                    return {
+                        "updated": [],
+                        "deleted": [],
+                        "checkPoint": kwargs["checkpoint"],
+                        "hasNext": False,
+                    }
+
+            sync = CacheSynchronizer(
+                stage, Client(), cloud_authorization="test", now_ms=lambda: 10000
+            )
+            if event == "interrupt":
+                with pytest.raises(KeyboardInterrupt):
+                    sync.sync([MANIFEST], force=True)
+            else:
+                sync.sync([MANIFEST], force=True)
+            expected_complete = event == "success"
+            assert (stage.all_sync_status()[0]["unfinished"] == 0) is expected_complete
+            assert stage.all_sync_status()[0]["last_successful_sync_ms"] == 10000
+            if expected_complete:
+                assert live.publish_stream(stage.path, MANIFEST) in ("published", "already_active")
+                assert sync.sync([MANIFEST], max_age_ms=1000)["skipped_fresh"] == 1
+            else:
+                with pytest.raises(SamsungHealthCloudError, match="incomplete"):
+                    live.publish_stream(stage.path, MANIFEST)
+
+
+def test_legacy_success_needs_new_terminal_confirmation(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE sync_state (manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL, last_sync_ms INTEGER NOT NULL, record_count INTEGER NOT NULL, error TEXT, last_successful_sync_ms INTEGER)"
+        )
+        db.execute(
+            "INSERT INTO sync_state VALUES (?, 5, 10000, 0, NULL, 10000)", (MANIFEST.manifest_id,)
+        )
+    cache = HealthCache(path)
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, None)
+    client = FakeDataClient()
+    client.pages = [{"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False}]
+    result = CacheSynchronizer(
+        cache, client, cloud_authorization="test", now_ms=lambda: 10000
+    ).sync([MANIFEST], max_age_ms=1000)
+    assert result["synced_manifests"] == 1
+    assert cache.all_sync_status()[0]["last_successful_sync_ms"] == 10000

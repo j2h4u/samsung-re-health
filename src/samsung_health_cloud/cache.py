@@ -75,7 +75,8 @@ class HealthCache:
                     schema_revision INTEGER NOT NULL,
                     last_sync_ms INTEGER NOT NULL,
                     record_count INTEGER NOT NULL,
-                    error TEXT
+                    error TEXT,
+                    unfinished INTEGER NOT NULL DEFAULT 1
                 );
                 """
             )
@@ -84,6 +85,7 @@ class HealthCache:
             if (
                 not {"has_files", "has_download_urls"} <= columns
                 or "last_successful_sync_ms" not in state_columns
+                or "unfinished" not in state_columns
             ):
                 db.execute("BEGIN IMMEDIATE")
                 columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
@@ -104,6 +106,10 @@ class HealthCache:
                 db.execute("ALTER TABLE sync_state ADD COLUMN last_successful_sync_ms INTEGER")
                 db.execute(
                     "UPDATE sync_state SET last_successful_sync_ms = last_sync_ms WHERE error IS NULL"
+                )
+            if "unfinished" not in state_columns:
+                db.execute(
+                    "ALTER TABLE sync_state ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 1"
                 )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS documents_inventory ON documents"
@@ -188,6 +194,8 @@ class HealthCache:
             not staged
             or ManifestInfo(*staged) != manifest
             or not state
+            or "unfinished" not in state.keys()  # noqa: SIM118 - sqlite Row membership checks values
+            or state["unfinished"] != 0
             or state["error"] is not None
             or state["schema_revision"] != manifest.schema_revision
             or state["record_count"] != count
@@ -236,8 +244,8 @@ class HealthCache:
                     "live stream is not empty; publication requires a fresh stream"
                 )
         db.execute(
-            "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms) "
-            "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms "
+            "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished) "
+            "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished "
             "FROM stage.sync_state WHERE manifest_id = ?",
             (mid,),
         )
@@ -419,6 +427,15 @@ class HealthCache:
                 data = json.loads(row["envelope_json"]).get("data")
                 yield data if isinstance(data, dict) else {}
 
+    def begin_sync(self, manifest_id: str, schema_revision: int) -> None:
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, unfinished) "
+                "VALUES (?, ?, 0, 0, 'sync incomplete', 1) "
+                "ON CONFLICT(manifest_id) DO UPDATE SET unfinished=1",
+                (manifest_id, schema_revision),
+            )
+
     def mark_synced(
         self,
         manifest_id: str,
@@ -431,22 +448,32 @@ class HealthCache:
         with self._connect() as db:
             db.execute(
                 """
-                INSERT INTO sync_state(manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms)
-                VALUES (?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN ? END)
+                INSERT INTO sync_state(manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished)
+                VALUES (?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN ? END, CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
                 ON CONFLICT(manifest_id) DO UPDATE SET
                     schema_revision=excluded.schema_revision,
                     last_sync_ms=excluded.last_sync_ms,
                     record_count=excluded.record_count,
                     error=excluded.error,
-                    last_successful_sync_ms=CASE WHEN excluded.error IS NULL THEN excluded.last_sync_ms ELSE sync_state.last_successful_sync_ms END
+                    last_successful_sync_ms=CASE WHEN excluded.error IS NULL THEN excluded.last_sync_ms ELSE sync_state.last_successful_sync_ms END,
+                    unfinished=excluded.unfinished
                 """,
-                (manifest_id, schema_revision, synced_at, record_count, error, error, synced_at),
+                (
+                    manifest_id,
+                    schema_revision,
+                    synced_at,
+                    record_count,
+                    error,
+                    error,
+                    synced_at,
+                    error,
+                ),
             )
 
     def sync_status(self, manifest_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT last_sync_ms, schema_revision, record_count, error FROM sync_state WHERE manifest_id = ?",
+                "SELECT last_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state WHERE manifest_id = ?",
                 (manifest_id,),
             ).fetchone()
         return dict(row) if row else None
@@ -587,7 +614,7 @@ class HealthCache:
     def all_sync_status(self) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT manifest_id, last_sync_ms, last_successful_sync_ms, schema_revision, record_count, error FROM sync_state ORDER BY manifest_id"
+                "SELECT manifest_id, last_sync_ms, last_successful_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state ORDER BY manifest_id"
             ).fetchall()
         return [dict(row) for row in rows]
 
