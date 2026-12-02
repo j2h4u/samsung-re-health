@@ -35,8 +35,14 @@ def test_timeout_polls_without_blocking_and_kills_process_group(tmp_path):
         assert not job.process.is_alive()
         child_pid = int(pid_file.read_text())
         stat = Path(f"/proc/{child_pid}/stat")
-        while stat.exists() and stat.read_text().split()[2] != "Z" and time.monotonic() < deadline:
+        while True:
+            try:
+                state = stat.read_text().split()[2]
+            except (FileNotFoundError, ProcessLookupError):
+                break
+            if state == "Z":
+                break
+            assert time.monotonic() < deadline, "child process survived the group kill"
             time.sleep(0.01)
-        assert not stat.exists() or stat.read_text().split()[2] == "Z"
     finally:
         job.close()
