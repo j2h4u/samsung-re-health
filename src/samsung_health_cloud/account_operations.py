@@ -13,6 +13,7 @@ import httpx
 from .account_auth import AccountBootstrap
 from .account_paths import resolve_redirect_path
 from .cache import HealthCache
+from .config import HealthConfig
 from .credentials import (
     default_master_state_path,
     load_master_credentials,
@@ -130,7 +131,7 @@ def complete_login(master_path: str | Path | None) -> dict[str, bool | int]:
         return account.complete_from_file(resolve_redirect_path(master_path))
 
 
-def sdk_doctor(config, cache: HealthCache) -> dict[str, object]:
+def sdk_doctor(config: HealthConfig, cache: HealthCache) -> dict[str, object]:
     manifests = cache.load() if cache.catalog_exists() else []
     state_dir = config.state_path.parent
     usage_dir = state_dir if state_dir.exists() else Path.home()

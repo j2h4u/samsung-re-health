@@ -1,4 +1,8 @@
+import argparse
 import os
+import pathlib
+from collections.abc import Iterator
+from typing import Protocol, cast
 
 import httpx
 import pytest
@@ -11,19 +15,33 @@ from samsung_health_cloud.cli import (
     _limited,
     build_parser,
 )
+from samsung_health_cloud.cli_parser import CliArgs
 from samsung_health_cloud.cli_reports import (
     schema_report,
     validate_analysis_args,
 )
 
 
-def test_cli_exposes_complete_read_only_commands():
+class ParsedSpecializedArgs(Protocol):
+    format: str
+    day: str
+    no_sync: bool
+
+
+def _parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> CliArgs:
+    return parser.parse_args(argv, namespace=CliArgs())
+
+
+def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):
     parser = build_parser()
-    status = parser.parse_args(["status"])
-    doctor = parser.parse_args(["doctor"])
-    listing = parser.parse_args(["manifests", "list"])
-    show = parser.parse_args(["manifests", "show", "com.samsung.health.sleep"])
-    read_all = parser.parse_args(
+    sleep_output = tmp_path / "sleep.jsonl"
+    export_root = tmp_path / "health"
+    status = _parse_cli_args(parser, ["status"])
+    doctor = _parse_cli_args(parser, ["doctor"])
+    listing = _parse_cli_args(parser, ["manifests", "list"])
+    show = _parse_cli_args(parser, ["manifests", "show", "com.samsung.health.sleep"])
+    read_all = _parse_cli_args(
+        parser,
         [
             "read",
             "com.samsung.health.step_count",
@@ -32,20 +50,22 @@ def test_cli_exposes_complete_read_only_commands():
             "jsonl",
             "--since",
             "2026-01-01",
-        ]
+        ],
     )
-    export = parser.parse_args(
+    export = _parse_cli_args(
+        parser,
         [
             "export",
             "com.samsung.health.sleep",
             "--output",
-            "/tmp/sleep.jsonl",
+            str(sleep_output),
             "--until",
             "2026-12-31",
-        ]
+        ],
     )
-    export_all = parser.parse_args(["export-all", "--output-dir", "/tmp/health"])
-    documents = parser.parse_args(
+    export_all = _parse_cli_args(parser, ["export-all", "--output-dir", str(export_root)])
+    documents = _parse_cli_args(
+        parser,
         [
             "documents",
             "com.samsung.health.step_count",
@@ -53,17 +73,18 @@ def test_cli_exposes_complete_read_only_commands():
             "5",
             "--limit",
             "1",
-        ]
+        ],
     )
-    summary = parser.parse_args(["summary", "2026-08-28"])
-    steps = parser.parse_args(["steps", "2026-08-28"])
-    sleep = parser.parse_args(["sleep", "2026-08-28"])
-    heart_rate = parser.parse_args(["heart-rate", "2026-08-28"])
-    weight = parser.parse_args(["weight"])
-    sync = parser.parse_args(["sync", "--force"])
-    cache_status = parser.parse_args(["cache-status"])
-    types = parser.parse_args(["types", "sleep"])
-    data = parser.parse_args(
+    summary = _parse_cli_args(parser, ["summary", "2026-08-28"])
+    steps = _parse_cli_args(parser, ["steps", "2026-08-28"])
+    sleep = _parse_cli_args(parser, ["sleep", "2026-08-28"])
+    heart_rate = _parse_cli_args(parser, ["heart-rate", "2026-08-28"])
+    weight = _parse_cli_args(parser, ["weight"])
+    sync = _parse_cli_args(parser, ["sync", "--force"])
+    cache_status = _parse_cli_args(parser, ["cache-status"])
+    types = _parse_cli_args(parser, ["types", "sleep"])
+    data = _parse_cli_args(
+        parser,
         [
             "data",
             "exercise",
@@ -73,28 +94,28 @@ def test_cli_exposes_complete_read_only_commands():
             "50",
             "--offset",
             "100",
-        ]
+        ],
     )
-    inventory = parser.parse_args(["inventory", "exercise"])
-    schema = parser.parse_args(["schema", "sleep"])
-    analyze_sleep = parser.parse_args(["analyze", "sleep", "--latest", "--no-sync"])
-    analyze_week = parser.parse_args(
-        ["analyze", "activity", "--period", "week", "--compare", "previous"]
+    inventory = _parse_cli_args(parser, ["inventory", "exercise"])
+    schema = _parse_cli_args(parser, ["schema", "sleep"])
+    analyze_sleep = _parse_cli_args(parser, ["analyze", "sleep", "--latest", "--no-sync"])
+    analyze_week = _parse_cli_args(
+        parser, ["analyze", "activity", "--period", "week", "--compare", "previous"]
     )
-    analyze_exercise = parser.parse_args(["analyze", "exercise", "--all-history"])
+    analyze_exercise = _parse_cli_args(parser, ["analyze", "exercise", "--all-history"])
 
     assert status.command == "status"
     assert doctor.command == "doctor"
     assert listing.manifests_command == "list"
     assert show.manifest_id == "com.samsung.health.sleep"
     assert read_all.all is True
-    assert read_all.format == "jsonl"
+    assert cast(ParsedSpecializedArgs, read_all).format == "jsonl"
     assert read_all.since == "2026-01-01"
-    assert str(export.output) == "/tmp/sleep.jsonl"
+    assert export.output == sleep_output
     assert export.until == "2026-12-31"
-    assert str(export_all.output_dir) == "/tmp/health"
+    assert export_all.output_dir == export_root
     assert documents.schema_revision == 5
-    assert summary.day == "2026-08-28"
+    assert cast(ParsedSpecializedArgs, summary).day == "2026-08-28"
     assert steps.command == "steps"
     assert sleep.command == "sleep"
     assert heart_rate.command == "heart-rate"
@@ -105,7 +126,7 @@ def test_cli_exposes_complete_read_only_commands():
     assert data.query == "exercise" and data.limit == 50 and data.offset == 100
     assert inventory.query == "exercise"
     assert schema.query == "sleep"
-    assert analyze_sleep.latest and analyze_sleep.no_sync
+    assert analyze_sleep.latest and cast(ParsedSpecializedArgs, analyze_sleep).no_sync
     assert analyze_week.period == "week" and analyze_week.compare == "previous"
     assert analyze_exercise.all_history
     help_text = parser.format_help()
@@ -115,7 +136,7 @@ def test_cli_exposes_complete_read_only_commands():
 
 
 def test_schema_report_proves_every_account_field_has_semantics_or_neutral_fallback(
-    tmp_path,
+    tmp_path: pathlib.Path,
 ):
     cache = HealthCache(tmp_path / "health.sqlite3")
     cache.upsert_documents(
@@ -150,7 +171,8 @@ def test_analysis_rejects_an_inverted_explicit_interval():
             "2026-08-02",
             "--until",
             "2026-08-01",
-        ]
+        ],
+        namespace=CliArgs(),
     )
 
     with pytest.raises(ValueError, match="since must not be after until"):
@@ -158,9 +180,12 @@ def test_analysis_rejects_an_inverted_explicit_interval():
 
 
 def test_analysis_rejects_options_that_a_specialized_analyzer_would_ignore():
-    sleep = build_parser().parse_args(["analyze", "sleep", "--period", "week"])
-    exercise = build_parser().parse_args(["analyze", "exercise", "--latest"])
-    generic = build_parser().parse_args(["analyze", "weight", "--latest", "--since", "2026-01-01"])
+    parser = build_parser()
+    sleep = parser.parse_args(["analyze", "sleep", "--period", "week"], namespace=CliArgs())
+    exercise = parser.parse_args(["analyze", "exercise", "--latest"], namespace=CliArgs())
+    generic = parser.parse_args(
+        ["analyze", "weight", "--latest", "--since", "2026-01-01"], namespace=CliArgs()
+    )
 
     with pytest.raises(ValueError, match="sleep analysis only supports --latest"):
         validate_analysis_args(sleep)
@@ -173,7 +198,7 @@ def test_analysis_rejects_options_that_a_specialized_analyzer_would_ignore():
 def test_limited_does_not_consume_an_extra_cloud_record():
     consumed = []
 
-    def records():
+    def records() -> Iterator[dict[str, object]]:
         for value in range(4):
             consumed.append(value)
             yield {"value": value}
@@ -182,10 +207,12 @@ def test_limited_does_not_consume_an_extra_cloud_record():
     assert consumed == [0, 1]
 
 
-def test_cli_redacts_network_exception_details(monkeypatch, capsys):
+def test_cli_redacts_network_exception_details(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
 
-    def fail_service(client, store, master, profile):
+    def fail_service(_client: object, _store: object, _master: object, _profile: object) -> None:
         raise httpx.ConnectError("request URL contained secret-material")
 
     monkeypatch.setattr("samsung_health_cloud.cloud_operations.cloud_service", fail_service)
@@ -196,7 +223,9 @@ def test_cli_redacts_network_exception_details(monkeypatch, capsys):
     assert "secret-material" not in captured.err
 
 
-def test_status_reports_corrupt_state_without_traceback(tmp_path, capsys):
+def test_status_reports_corrupt_state_without_traceback(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+):
     state = tmp_path / "state.json"
     state.write_text("not-json")
     state.chmod(0o600)
@@ -207,7 +236,9 @@ def test_status_reports_corrupt_state_without_traceback(tmp_path, capsys):
     assert "Traceback" not in captured.err
 
 
-def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
+def test_cli_online_commands_with_mock_transport(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     import json
 
     master_path = tmp_path / "master.json"
@@ -345,7 +376,9 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
     assert res_exp_all == 0
 
 
-def test_cli_canonical_and_legacy_prog_deprecation(monkeypatch, capsys):
+def test_cli_canonical_and_legacy_prog_deprecation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     import sys
 
     seed_published_catalog(os.environ["SAMSUNG_HEALTH_CACHE"])
@@ -381,7 +414,7 @@ def test_cli_canonical_and_legacy_prog_deprecation(monkeypatch, capsys):
 def test_parser_prog_name():
     parser = build_parser()
     assert parser.prog == "samsung-re-health"
-    assert "Unofficial reverse-engineered" in parser.description
+    assert "Unofficial reverse-engineered" in (parser.description or "")
 
 
 def test_partial_result_exit_code_contract() -> None:
@@ -390,27 +423,50 @@ def test_partial_result_exit_code_contract() -> None:
     assert cli._partial_result_exit(99) == 6
 
 
-def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
-    from types import SimpleNamespace
-
+def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch: pytest.MonkeyPatch):
     manifest = ManifestInfo("com.samsung.health.weight", 1, 1)
-    args = build_parser().parse_args(["data", "weight", "--limit", "1"])
+    args = build_parser().parse_args(["data", "weight", "--limit", "1"], namespace=CliArgs())
     events = []
 
     class Cache:
-        def records(self, manifest_id, *, since_ms, until_ms, limit, offset):
+        def records(
+            self,
+            manifest_id: str,
+            *,
+            since_ms: int | None,
+            until_ms: int | None,
+            limit: int,
+            offset: int,
+        ) -> list[dict[str, object]]:
+            _ = since_ms, until_ms
             assert (limit, offset) == (-1, 0)
             events.append(("read", manifest_id))
             return [{"value": 70}, {"value": 71}]
 
-    def sync(cache, data_client, cloud_authorization, manifests, **kwargs):
+    def sync(
+        _cache: object,
+        _data_client: object,
+        _cloud_authorization: str,
+        manifests: list[ManifestInfo],
+        **_kwargs: object,
+    ) -> None:
         events.append(("sync", manifests[0].manifest_id))
 
     from samsung_health_cloud import cloud_operations
 
     monkeypatch.setattr(cloud_operations, "sync_manifests", sync)
-    result, status = cli._online_data(
-        args, Cache(), [manifest], object(), SimpleNamespace(cloud_token="x")
+    from samsung_health_cloud.data import CloudDataClient
+    from samsung_health_cloud.state import HealthState
+
+    result, status = cast(
+        tuple[dict[str, object], int],
+        cli._online_data(
+            args,
+            cast(HealthCache, Cache()),
+            [manifest],
+            cast(CloudDataClient, object()),
+            HealthState(),
+        ),
     )
 
     assert events == [("sync", manifest.manifest_id), ("read", manifest.manifest_id)]
@@ -419,16 +475,16 @@ def test_online_data_syncs_before_reading_the_same_manifest(monkeypatch):
     assert result["next_offset"] == 1
 
 
-def test_exercise_analysis_compares_equivalent_previous_interval(monkeypatch):
+def test_exercise_analysis_compares_equivalent_previous_interval(monkeypatch: pytest.MonkeyPatch):
     from samsung_health_cloud import cli_reports
 
     calls = []
 
     class Engine:
-        def __init__(self, cache, *, timezone):
+        def __init__(self, cache: object, *, timezone: str):
             pass
 
-        def exercise(self, since, until):
+        def exercise(self, since: int, until: int) -> dict[str, list[int]]:
             calls.append((since, until))
             return {"interval": [since, until]}
 
@@ -443,11 +499,13 @@ def test_exercise_analysis_compares_equivalent_previous_interval(monkeypatch):
             "2026-01-02",
             "--compare",
             "previous",
-        ]
+        ],
+        namespace=CliArgs(),
     )
-    result = cli_reports.analysis_report(args, object(), [])
+    result = cli_reports.analysis_report(args, cast(HealthCache, object()), [])
 
     assert len(calls) == 2
     width = calls[0][1] - calls[0][0] + 1
     assert calls[1] == (calls[0][0] - width, calls[0][1] - width)
-    assert result["comparison_previous"]["interval"] == list(calls[1])
+    comparison = cast(dict[str, object], result["comparison_previous"])
+    assert comparison["interval"] == list(calls[1])

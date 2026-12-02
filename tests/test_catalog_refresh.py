@@ -1,5 +1,7 @@
 import json
+import pathlib
 import zipfile
+from typing import cast
 
 import httpx
 import pytest
@@ -9,9 +11,17 @@ from samsung_health_cloud import catalog_refresh
 A = "com.samsung.health.exercise"
 B = "com.samsung.health.extra"
 SECRET = "synthetic-authorization"
+CatalogRow = dict[str, object]
 
 
-def prepare(tmp_path, monkeypatch, rows, *, apk=False, fail_extra=False):
+def prepare(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[CatalogRow],
+    *,
+    apk: bool = False,
+    fail_extra: bool = False,
+) -> tuple[pathlib.Path, pathlib.Path, list[str]]:
     active = tmp_path / "active.json"
     output = tmp_path / "candidate.json"
     active.write_text(
@@ -30,12 +40,14 @@ def prepare(tmp_path, monkeypatch, rows, *, apk=False, fail_extra=False):
     )
     monkeypatch.setenv("SAMSUNG_HEALTH_MANIFEST_AUTHORIZATION", SECRET)
 
-    def handler(request):
+    def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             assert "authorization" not in request.headers
             return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
         assert request.headers["authorization"] == SECRET
-        requested = json.loads(request.content)["manifest_ids"]
+        requested = cast(
+            list[str], cast(dict[str, object], json.loads(request.content))["manifest_ids"]
+        )
         if requested == [B]:
             if fail_extra:
                 return httpx.Response(500)
@@ -73,7 +85,9 @@ def prepare(tmp_path, monkeypatch, rows, *, apk=False, fail_extra=False):
     return active, output, args
 
 
-def test_candidate_and_report_keep_active_routing_and_extra_separate(tmp_path, monkeypatch, capsys):
+def test_candidate_and_report_keep_active_routing_and_extra_separate(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     active, output, args = prepare(
         tmp_path,
         monkeypatch,
@@ -82,13 +96,15 @@ def test_candidate_and_report_keep_active_routing_and_extra_separate(tmp_path, m
     )
     before = active.read_bytes()
     assert catalog_refresh.main(args) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert (report["active"][0]["on_disk_revision"], report["active"][0]["resolved_revision"]) == (
+    report = cast(dict[str, object], json.loads(capsys.readouterr().out))
+    active_report = cast(list[dict[str, object]], report["active"])
+    extra = cast(list[dict[str, object]], report["extra"])
+    assert (active_report[0]["on_disk_revision"], active_report[0]["resolved_revision"]) == (
         17,
         36,
     )
-    assert report["extra"][0]["manifest"]["parent"] == A
-    assert json.loads(output.read_text())["manifests"] == [
+    assert cast(dict[str, object], extra[0]["manifest"])["parent"] == A
+    assert cast(dict[str, object], json.loads(output.read_text()))["manifests"] == [
         {"manifest_id": A, "schema_revision": 36, "manifest_version": 2, "push_id": "original"}
     ]
     assert active.read_bytes() == before
@@ -104,15 +120,24 @@ def test_candidate_and_report_keep_active_routing_and_extra_separate(tmp_path, m
         ],
     ],
 )
-def test_incomplete_active_never_creates_candidate(tmp_path, monkeypatch, capsys, rows):
+def test_incomplete_active_never_creates_candidate(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rows: list[CatalogRow],
+):
     active, output, args = prepare(tmp_path, monkeypatch, rows)
     before = active.read_bytes()
     assert catalog_refresh.main(args) == 1
-    assert json.loads(capsys.readouterr().out)["active"][0]["status"] in {"missing", "conflicting"}
+    report = cast(dict[str, object], json.loads(capsys.readouterr().out))
+    active_report = cast(list[dict[str, object]], report["active"])
+    assert active_report[0]["status"] in {"missing", "conflicting"}
     assert not output.exists() and active.read_bytes() == before
 
 
-def test_extra_failure_does_not_block_active(tmp_path, monkeypatch, capsys):
+def test_extra_failure_does_not_block_active(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     _, output, args = prepare(
         tmp_path,
         monkeypatch,
@@ -125,7 +150,9 @@ def test_extra_failure_does_not_block_active(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["errors"]
 
 
-def test_output_never_overwrites_existing_or_active(tmp_path, monkeypatch, capsys):
+def test_output_never_overwrites_existing_or_active(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     active, output, args = prepare(tmp_path, monkeypatch, [])
     output.write_text("keep")
     assert catalog_refresh.main(args) == 1
@@ -135,7 +162,7 @@ def test_output_never_overwrites_existing_or_active(tmp_path, monkeypatch, capsy
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["candidate_written"] is False
 
 
-def test_apk_invalid_xml_isolated(tmp_path):
+def test_apk_invalid_xml_isolated(tmp_path: pathlib.Path):
     path = tmp_path / "test.apk"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(
@@ -148,14 +175,14 @@ def test_apk_invalid_xml_isolated(tmp_path):
 
 @pytest.mark.parametrize("failure", ["fsync", "link"])
 def test_failed_publication_leaves_no_partial_output_or_temporary_file(
-    tmp_path, monkeypatch, failure
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ):
     output = tmp_path / "candidate.json"
     if failure == "link":
         output.write_text("existing")
     else:
 
-        def fail_fsync(fd):
+        def fail_fsync(_fd: int) -> None:
             raise OSError("synthetic failure")
 
         monkeypatch.setattr(catalog_refresh.os, "fsync", fail_fsync)

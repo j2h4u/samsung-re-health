@@ -8,6 +8,8 @@ instead of inferred medical meaning.
 
 from __future__ import annotations
 
+from typing import NotRequired, TypedDict, Unpack, cast
+
 from .metric_forms import (
     CARDIO,
     CARDIO_DAILY,
@@ -16,7 +18,39 @@ from .metric_forms import (
     HEART_HEALTH_SCORE,
     VITALS,
 )
-from .samsung_field_dictionary import CATEGORY_SCALES
+from .samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
+
+
+class Provenance(TypedDict):
+    status: str
+    source: str
+    caveat: NotRequired[str]
+    apk_version: NotRequired[str]
+    apk_sha256: NotRequired[str]
+
+
+class ValidRange(TypedDict):
+    minimum: float | None
+    maximum: float | None
+
+
+class FieldSemantics(TypedDict):
+    meaning: str
+    provenance: Provenance
+    unit: NotRequired[str]
+    enum: NotRequired[dict[int, str]]
+    enum_exhaustive: NotRequired[bool]
+    valid_range: NotRequired[ValidRange]
+    max_length: NotRequired[int]
+
+
+class OfficialOptions(TypedDict, total=False):
+    unit: str | None
+    enum: dict[int, str] | None
+    enum_exhaustive: bool
+    valid_range: tuple[float | None, float | None] | None
+    max_length: int | None
+
 
 COMMON = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Common.html"
 SESSION = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.SessionMeasurement.html"
@@ -33,28 +67,23 @@ WEIGHT = "https://developer.samsung.com/health/android/data/api-reference/com/sa
 def _official(
     meaning: str,
     source: str,
-    *,
-    unit: str | None = None,
-    enum: dict[int, str] | None = None,
-    enum_exhaustive: bool = True,
-    valid_range: tuple[float | None, float | None] | None = None,
-    max_length: int | None = None,
-) -> dict:
-    result: dict[str, object] = {
+    **options: Unpack[OfficialOptions],
+) -> FieldSemantics:
+    result: FieldSemantics = {
         "meaning": meaning,
         "provenance": {
             "status": "official_documentation",
             "source": source,
         },
     }
-    if unit is not None:
+    if (unit := options.get("unit")) is not None:
         result["unit"] = unit
-    if enum is not None:
+    if (enum := options.get("enum")) is not None:
         result["enum"] = enum
-        result["enum_exhaustive"] = enum_exhaustive
-    if valid_range is not None:
+        result["enum_exhaustive"] = options.get("enum_exhaustive", True)
+    if (valid_range := options.get("valid_range")) is not None:
         result["valid_range"] = {"minimum": valid_range[0], "maximum": valid_range[1]}
-    if max_length is not None:
+    if (max_length := options.get("max_length")) is not None:
         result["max_length"] = max_length
     return result
 
@@ -65,8 +94,8 @@ def _apk(
     *,
     unit: str | None = None,
     enum: dict[int, str] | None = None,
-) -> dict:
-    result: dict[str, object] = {
+) -> FieldSemantics:
+    result: FieldSemantics = {
         "meaning": meaning,
         "provenance": {
             "status": "apk_decompiled",
@@ -83,8 +112,8 @@ def _apk(
     return result
 
 
-def _convention(meaning: str, source: str, *, unit: str | None = None) -> dict:
-    result: dict[str, object] = {
+def _convention(meaning: str, source: str, *, unit: str | None = None) -> FieldSemantics:
+    result: FieldSemantics = {
         "meaning": meaning,
         "provenance": {
             "status": "official_schema_convention",
@@ -97,8 +126,10 @@ def _convention(meaning: str, source: str, *, unit: str | None = None) -> dict:
     return result
 
 
-def _registry(meaning: str, *, unit: str | None = None, enum: dict[int, str] | None = None) -> dict:
-    result: dict[str, object] = {
+def _registry(
+    meaning: str, *, unit: str | None = None, enum: dict[int, str] | None = None
+) -> FieldSemantics:
+    result: FieldSemantics = {
         "meaning": meaning,
         "provenance": {
             "status": "samsung_manifest_registry",
@@ -155,17 +186,17 @@ ENERGY_SCORE_COMPONENTS = {
     "shrv_score": "Sleeping heart rate variability",
 }
 
-SEMANTICS: dict[tuple[str, str], dict] = {
+SEMANTICS: dict[tuple[str, str], FieldSemantics] = {
     **{
-        (manifest, field): {
-            "meaning": meaning,
-            "unit": "count",
-            "provenance": {
+        (manifest, field): FieldSemantics(
+            meaning=meaning,
+            unit="count",
+            provenance={
                 "status": "apk_decompiled",
                 "source": "Samsung Health 7.1.4.003, " + source,
                 "caveat": "The separate step streams can overlap; do not sum them as independent totals.",
             },
-        }
+        )
         for manifest, field, meaning, source in (
             (
                 "com.samsung.health.step_count",
@@ -206,11 +237,14 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         },
     },
     **{
-        (FOOD_INFO, field): {
-            "meaning": f"Food information per recorded serving: {label}",
-            "unit": unit,
-            "provenance": FOOD_SERVING_BASIS,
-        }
+        (FOOD_INFO, field): cast(
+            "FieldSemantics",
+            {
+                "meaning": f"Food information per recorded serving: {label}",
+                "unit": unit,
+                "provenance": FOOD_SERVING_BASIS,
+            },
+        )
         for field, label, unit in (
             *(
                 (field, field.replace("_", " "), "g")
@@ -336,15 +370,19 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ("average", "Average respiratory rate"),
             (
                 "lower_limit",
-                "Post-processed respiratory rate lower limit. Paired zero bounds were observed "
-                "as a source marker in 27 records with positive average and flag 0; "
-                "they do not establish a personal range.",
+                (
+                    "Post-processed respiratory rate lower limit. Paired zero bounds were observed "
+                    "as a source marker in 27 records with positive average and flag 0; "
+                    "they do not establish a personal range."
+                ),
             ),
             (
                 "upper_limit",
-                "Post-processed respiratory rate upper limit. Paired zero bounds were observed "
-                "as a source marker in 27 records with positive average and flag 0; "
-                "they do not establish a personal range.",
+                (
+                    "Post-processed respiratory rate upper limit. Paired zero bounds were observed "
+                    "as a source marker in 27 records with positive average and flag 0; "
+                    "they do not establish a personal range."
+                ),
             ),
         )
     },
@@ -393,16 +431,19 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
     },
     **{
-        (ENERGY_SCORE, field + suffix): {
-            "meaning": meaning + label,
-            "unit": unit,
-            "provenance": {
-                "status": "apk_decompiled",
-                "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1",
-                "apk_version": "7.1.4.003",
-                "caveat": "The app displays the time in minutes and labels activity intensity in bpm; its calculation is not documented.",
+        (ENERGY_SCORE, field + suffix): cast(
+            "FieldSemantics",
+            {
+                "meaning": meaning + label,
+                "unit": unit,
+                "provenance": {
+                    "status": "apk_decompiled",
+                    "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1",
+                    "apk_version": "7.1.4.003",
+                    "caveat": "The app displays the time in minutes and labels activity intensity in bpm; its calculation is not documented.",
+                },
             },
-        }
+        )
         for field, meaning, unit in (
             ("mvpa_time", "Moderate to vigorous activity time", "ms"),
             ("mvpa_impulse", "Samsung activity intensity labeled bpm", "bpm"),
@@ -416,14 +457,17 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
     },
     **{
-        (ENERGY_SCORE, "activity_balance" + suffix): {
-            "meaning": "Samsung activity balance ratio" + label,
-            "unit": "ratio",
-            "provenance": {
-                "status": "observed_local_payload",
-                "source": "Activity balance agrees with short-term divided by long-term activity in 604 observed records; bounds share the chart scale.",
+        (ENERGY_SCORE, "activity_balance" + suffix): cast(
+            "FieldSemantics",
+            {
+                "meaning": "Samsung activity balance ratio" + label,
+                "unit": "ratio",
+                "provenance": {
+                    "status": "observed_local_payload",
+                    "source": "Activity balance agrees with short-term divided by long-term activity in 604 observed records; bounds share the chart scale.",
+                },
             },
-        }
+        )
         for suffix, label in (
             ("", ""),
             ("_range_min", " range minimum"),
@@ -446,14 +490,17 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
     },
     **{
-        (ENERGY_SCORE, f"{field}_scale"): {
-            "meaning": f"Samsung {label} chart scale parameter; measurement unit unknown",
-            "provenance": {
-                "status": "apk_decompiled",
-                "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1 chart rendering",
-                "apk_version": "7.1.4.003",
+        (ENERGY_SCORE, f"{field}_scale"): cast(
+            "FieldSemantics",
+            {
+                "meaning": f"Samsung {label} chart scale parameter; measurement unit unknown",
+                "provenance": {
+                    "status": "apk_decompiled",
+                    "source": "Samsung Health VitalityScoreFactorDetailsActivity.C1 chart rendering",
+                    "apk_version": "7.1.4.003",
+                },
             },
-        }
+        )
         for field, label in (
             ("active_time", "active time"),
             ("mvpa_time", "MVPA time"),
@@ -511,15 +558,18 @@ SEMANTICS: dict[tuple[str, str], dict] = {
         )
     },
     **{
-        (CARDIO, field): {
-            "meaning": "Samsung recovery time; matches the daily record at the same timestamp",
-            "unit": "min",
-            "provenance": {
-                "status": "observed_local_payload",
-                "source": "22 same-time daily recovery matches, including 18 positive values; "
-                "all 512 parent values match their last binning point",
+        (CARDIO, field): cast(
+            "FieldSemantics",
+            {
+                "meaning": "Samsung recovery time; matches the daily record at the same timestamp",
+                "unit": "min",
+                "provenance": {
+                    "status": "observed_local_payload",
+                    "source": "22 same-time daily recovery matches, including 18 positive values; "
+                    "all 512 parent values match their last binning point",
+                },
             },
-        }
+        )
         for field in ("recovery_time", "binning_data.recovery_time")
     },
     (CARDIO_DAILY, "recovery_time"): _registry(
@@ -640,7 +690,9 @@ SEMANTICS: dict[tuple[str, str], dict] = {
     ),
     ("com.samsung.shealth.activity_level", "activity_level"): _registry(
         "Activity level",
-        enum=CATEGORY_SCALES["com.samsung.shealth.activity_level", "activity_level"].labels,
+        enum=cast(
+            "CategoryScale", CATEGORY_SCALES["com.samsung.shealth.activity_level", "activity_level"]
+        ).labels,
     ),
     ("com.samsung.shealth.exercise.hr_zone", "max_hr_custom"): _registry(
         "Custom maximum heart-rate threshold"
@@ -979,7 +1031,7 @@ SEMANTICS: dict[tuple[str, str], dict] = {
 # Samsung documents these names in its Common/Discrete/Session contracts.
 # Private Cloud manifests reuse them, but unpublished inheritance is not assumed;
 # they therefore use the separate official_schema_convention status.
-COMMON_SEMANTICS: dict[str, dict] = {
+COMMON_SEMANTICS: dict[str, FieldSemantics] = {
     "datauuid": _convention("Unique record identifier", COMMON),
     "create_time": _convention("UTC record creation time", COMMON, unit="ms_since_epoch"),
     "update_time": _convention("UTC record last-update time", COMMON, unit="ms_since_epoch"),
@@ -991,7 +1043,7 @@ COMMON_SEMANTICS: dict[str, dict] = {
 }
 
 
-def field_semantics(manifest_id: str, field: str) -> dict | None:
+def field_semantics(manifest_id: str, field: str) -> FieldSemantics | None:
     """Return an independently reviewable exact-match semantic definition."""
     definition = SEMANTICS.get((manifest_id, field)) or COMMON_SEMANTICS.get(field)
-    return dict(definition) if definition is not None else None
+    return definition.copy() if definition is not None else None

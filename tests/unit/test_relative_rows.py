@@ -8,7 +8,7 @@ from samsung_health_cloud.metric_forms import UnreadableMeasurementPayload
 from samsung_health_cloud.relative_rows import RELATIVE_TABLES, relative_rows
 
 
-def packed(value):
+def packed(value: object) -> str:
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
 
@@ -139,6 +139,6 @@ def test_exercise_points_keep_service_and_series_order():
         ("exercise_laps", {"data": {}}),
     ],
 )
-def test_malformed_exercise_payload_raises(name, payload):
+def test_malformed_exercise_payload_raises(name: str, payload: object) -> None:
     with pytest.raises(UnreadableMeasurementPayload):
         list(relative_rows(name, {"additional_internal": packed(payload)}))

@@ -1,11 +1,13 @@
 import json
+import pathlib
 import time
 
 from samsung_health_cloud.cache import HealthCache
+from samsung_health_cloud.cache_snapshot import Selection
 from samsung_health_cloud.metric_forms import SLEEP_COACHING_SESSION
 
 
-def test_projection_snapshot_selection_and_consistency(tmp_path):
+def test_projection_snapshot_selection_and_consistency(tmp_path: pathlib.Path):
     cache = HealthCache(tmp_path / "cache.db")
     manifest = "com.samsung.health.example"
     cache.upsert_documents(
@@ -32,7 +34,7 @@ def test_projection_snapshot_selection_and_consistency(tmp_path):
     )
     with cache.projection_snapshot(deadline=time.monotonic() + 5, timeout=1) as snapshot:
 
-        def ids(selection, start, end):
+        def ids(selection: Selection, start: int | str, end: int | str) -> list[str]:
             return [
                 item[0]
                 for item in snapshot.document_candidates(
@@ -48,14 +50,16 @@ def test_projection_snapshot_selection_and_consistency(tmp_path):
         for selection in ("best_record_date", "cycle_date", "coaching_mission_dates"):
             assert ids(selection, "2026-01-02", "2026-01-02") == ["one"]
         assert (
-            list(
-                snapshot.document_candidates(
-                    SLEEP_COACHING_SESSION,
-                    since_ms="2026-01-02",
-                    until_ms="2026-01-02",
-                    selection="coaching_session_dates",
+            next(
+                iter(
+                    snapshot.document_candidates(
+                        SLEEP_COACHING_SESSION,
+                        since_ms="2026-01-02",
+                        until_ms="2026-01-02",
+                        selection="coaching_session_dates",
+                    )
                 )
-            )[0][0]
+            )[0]
             == "s"
         )
         assert json.loads(snapshot.envelope_json(manifest, "one"))["data"]["id"] == "one"

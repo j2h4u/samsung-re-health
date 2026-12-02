@@ -53,6 +53,7 @@ def encrypt_svc_param(payload: dict[str, object], chk_do_num: int, public_key_b6
 
 def decrypt_auth_value(value: str, key: str) -> str:
     key_bytes = key.encode()[:16].ljust(16, b"\0")
+    # Samsung's redirect protocol specifies AES-ECB for these values.
     decryptor = Cipher(algorithms.AES(key_bytes), modes.ECB()).decryptor()  # nosec B305
     padded = decryptor.update(bytes.fromhex(value)) + decryptor.finalize()
     unpadder = padding.PKCS7(128).unpadder()

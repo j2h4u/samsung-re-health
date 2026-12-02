@@ -1,3 +1,4 @@
+import pathlib
 import socket
 from threading import Thread
 
@@ -16,7 +17,7 @@ from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list
         (b"HTTP/1.0 202 OK\r\nContent-Length: 2\r\n\r\n{}", False),
     ],
 )
-def test_refresh_socket_protocol(tmp_path, reply, accepted):
+def test_refresh_socket_protocol(tmp_path: pathlib.Path, reply: bytes, accepted: bool):
     path = tmp_path / "request.sock"
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(path))
@@ -44,15 +45,19 @@ def test_refresh_socket_protocol(tmp_path, reply, accepted):
     thread.join()
     assert result["ok"] is accepted
     if accepted:
-        assert result["data"]["refresh_accepted"] is True
-        assert "sync_in_progress" in result["data"]
-        assert "sync_states" in result["data"]
+        data = result["data"]
+        assert isinstance(data, dict)
+        assert data["refresh_accepted"] is True
+        assert "sync_in_progress" in data
+        assert "sync_states" in data
     else:
         assert "secret" not in str(result)
     assert not invoke_tool(server, "sync_status", {"force": True})["ok"]
 
 
-def test_refresh_socket_failure_and_timeout(tmp_path, monkeypatch):
+def test_refresh_socket_failure_and_timeout(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     server = create_mcp_server(sync_trigger_socket=tmp_path / "missing")
     result = invoke_tool(server, "sync_status", {"refresh": True})
     assert not result["ok"]
@@ -62,16 +67,16 @@ def test_refresh_socket_failure_and_timeout(tmp_path, monkeypatch):
         def __enter__(self):
             return self
 
-        def __exit__(self, *args):
+        def __exit__(self, *_args: object) -> None:
             pass
 
-        def settimeout(self, value):
+        def settimeout(self, value: float) -> None:
             pass
 
-        def close(self):
+        def close(self) -> None:
             pass
 
-        def connect(self, path):
+        def connect(self, path: str):
             raise TimeoutError("private detail")
 
     monkeypatch.setattr(socket, "socket", lambda *_args: TimeoutSocket())
@@ -80,7 +85,7 @@ def test_refresh_socket_failure_and_timeout(tmp_path, monkeypatch):
     assert "private detail" not in str(result)
 
 
-def test_sync_status_read_only_without_trigger(tmp_path):
+def test_sync_status_read_only_without_trigger(tmp_path: pathlib.Path):
     cache = tmp_path / "cache.sqlite3"
     seed_published_catalog(cache)
     server = create_mcp_server(config=HealthConfig(cache_path=cache))
@@ -88,7 +93,9 @@ def test_sync_status_read_only_without_trigger(tmp_path):
     assert tool["annotations"]["readOnlyHint"] is True
     result = invoke_tool(server, "sync_status", {})
     assert result["ok"]
-    assert result["data"]["refresh_accepted"] is False
-    assert result["data"]["sync_in_progress"] is False
+    data = result["data"]
+    assert isinstance(data, dict)
+    assert data["refresh_accepted"] is False
+    assert data["sync_in_progress"] is False
     assert not invoke_tool(server, "sync_status", {"refresh": True})["ok"]
     assert not invoke_tool(server, "sync_status", {"refresh": 1})["ok"]

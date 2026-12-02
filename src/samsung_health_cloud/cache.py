@@ -4,10 +4,10 @@ import hashlib
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from .cache_snapshot import projection_snapshot
 from .exceptions import DuplicateSnapshotCursor, SamsungHealthCloudError
@@ -15,6 +15,99 @@ from .file_lock import SidecarLock, lock_is_held
 from .metric_forms import SCALAR_TIME_FIELDS
 from .models import ManifestInfo, document_id
 from .projection_limits import DEADLINE_SECONDS, MAX_BYTES, MAX_DOCUMENTS
+
+_MAX_ENVELOPE_PAGE_SIZE = 10_000
+
+
+def _record_data(envelope_json: str) -> dict[str, object]:
+    envelope = cast("dict[str, object]", json.loads(envelope_json))
+    data = envelope.get("data")
+    return cast("dict[str, object]", data) if isinstance(data, dict) else {}
+
+
+def _checkpoint_valid(manifest: ManifestInfo, checkpoint: sqlite3.Row | None) -> bool:
+    if not checkpoint:
+        return False
+    fields = cast("Mapping[str, object]", checkpoint)
+    value = fields["checkpoint"]
+    return (
+        type(value) is int and value >= 0 and fields["schema_revision"] == manifest.schema_revision
+    )
+
+
+def _staged_metadata_valid(
+    manifest: ManifestInfo,
+    staged: sqlite3.Row | None,
+    state: sqlite3.Row | None,
+    checkpoint: sqlite3.Row | None,
+    count: int,
+) -> bool:
+    if not staged or ManifestInfo(*cast("tuple[str, int, int, str]", tuple(staged))) != manifest:
+        return False
+    if not state:
+        return False
+    fields = dict(cast("Mapping[str, object]", state))
+    if (
+        "unfinished" not in fields
+        or fields["unfinished"] != 0
+        or fields["error"] is not None
+        or fields["schema_revision"] != manifest.schema_revision
+        or fields["record_count"] != count
+    ):
+        return False
+    return _checkpoint_valid(manifest, checkpoint)
+
+
+def _migrate_legacy(db: sqlite3.Connection) -> None:
+    columns = {
+        cast("str", row[1])
+        for row in cast("Iterator[sqlite3.Row]", iter(db.execute("PRAGMA table_info(documents)")))
+    }
+    state_columns = {
+        cast("str", row[1])
+        for row in cast("Iterator[sqlite3.Row]", iter(db.execute("PRAGMA table_info(sync_state)")))
+    }
+    if (
+        not {"has_files", "has_download_urls"} <= columns
+        or "last_successful_sync_ms" not in state_columns
+        or "unfinished" not in state_columns
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        columns = {
+            cast("str", row[1])
+            for row in cast(
+                "Iterator[sqlite3.Row]", iter(db.execute("PRAGMA table_info(documents)"))
+            )
+        }
+        state_columns = {
+            cast("str", row[1])
+            for row in cast(
+                "Iterator[sqlite3.Row]", iter(db.execute("PRAGMA table_info(sync_state)"))
+            )
+        }
+    _upgrade_legacy_columns(db, columns, state_columns)
+
+
+def _upgrade_legacy_columns(
+    db: sqlite3.Connection, columns: set[str], state_columns: set[str]
+) -> None:
+    if "has_files" not in columns:
+        db.execute("ALTER TABLE documents ADD COLUMN has_files INTEGER NOT NULL DEFAULT 0")
+        db.execute(
+            "UPDATE documents SET has_files = CASE WHEN json_array_length(json_extract(envelope_json, '$.files')) > 0 THEN 1 ELSE 0 END"
+        )
+    if "has_download_urls" not in columns:
+        db.execute("ALTER TABLE documents ADD COLUMN has_download_urls INTEGER NOT NULL DEFAULT 0")
+        db.execute(
+            "UPDATE documents SET has_download_urls = CASE WHEN json_array_length(json_extract(envelope_json, '$.downloadUrls')) > 0 THEN 1 ELSE 0 END"
+        )
+    if "last_successful_sync_ms" not in state_columns:
+        db.execute("ALTER TABLE sync_state ADD COLUMN last_successful_sync_ms INTEGER")
+        db.execute(
+            "UPDATE sync_state SET last_successful_sync_ms = last_sync_ms WHERE error IS NULL"
+        )
+    if "unfinished" not in state_columns:
+        db.execute("ALTER TABLE sync_state ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 1")
 
 
 class HealthCache:
@@ -30,9 +123,15 @@ class HealthCache:
         connection = sqlite3.connect(self.path, timeout=30, uri=True)
         try:
             connection.row_factory = sqlite3.Row
-            if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+            if (
+                cast("str", connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                != "wal"
+            ):
                 with self.publication_lock(exclusive=True):
-                    if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                    if (
+                        cast("str", connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                        != "wal"
+                    ):
                         connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
             return connection
@@ -88,37 +187,7 @@ class HealthCache:
                 );
                 """
             )
-            columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
-            state_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_state)")}
-            if (
-                not {"has_files", "has_download_urls"} <= columns
-                or "last_successful_sync_ms" not in state_columns
-                or "unfinished" not in state_columns
-            ):
-                db.execute("BEGIN IMMEDIATE")
-                columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
-                state_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_state)")}
-            if "has_files" not in columns:
-                db.execute("ALTER TABLE documents ADD COLUMN has_files INTEGER NOT NULL DEFAULT 0")
-                db.execute(
-                    "UPDATE documents SET has_files = CASE WHEN json_array_length(json_extract(envelope_json, '$.files')) > 0 THEN 1 ELSE 0 END"
-                )
-            if "has_download_urls" not in columns:
-                db.execute(
-                    "ALTER TABLE documents ADD COLUMN has_download_urls INTEGER NOT NULL DEFAULT 0"
-                )
-                db.execute(
-                    "UPDATE documents SET has_download_urls = CASE WHEN json_array_length(json_extract(envelope_json, '$.downloadUrls')) > 0 THEN 1 ELSE 0 END"
-                )
-            if "last_successful_sync_ms" not in state_columns:
-                db.execute("ALTER TABLE sync_state ADD COLUMN last_successful_sync_ms INTEGER")
-                db.execute(
-                    "UPDATE sync_state SET last_successful_sync_ms = last_sync_ms WHERE error IS NULL"
-                )
-            if "unfinished" not in state_columns:
-                db.execute(
-                    "ALTER TABLE sync_state ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 1"
-                )
+            _migrate_legacy(db)
             db.execute(
                 "CREATE INDEX IF NOT EXISTS documents_inventory ON documents"
                 "(manifest_id, need_to_decrypt, has_files, has_download_urls)"
@@ -153,14 +222,17 @@ class HealthCache:
 
     def catalog_exists(self) -> bool:
         with closing(self._connect()) as db, db:
-            return bool(db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone())
+            return db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone() is not None
 
     def load(self) -> list[ManifestInfo]:
         with closing(self._connect()) as db, db:
             rows = db.execute("SELECT * FROM manifests ORDER BY manifest_id").fetchall()
         if not rows:
             raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
-        return [ManifestInfo(*row) for row in rows]
+        return [
+            ManifestInfo(*cast("tuple[str, int, int, str]", tuple(row)))
+            for row in cast("list[sqlite3.Row]", rows)
+        ]
 
     def publish_stream(
         self, stage: Path, manifest: ManifestInfo
@@ -186,31 +258,28 @@ class HealthCache:
         self, db: sqlite3.Connection, manifest: ManifestInfo
     ) -> sqlite3.Row:
         mid = manifest.manifest_id
-        staged = db.execute(
-            "SELECT * FROM stage.manifests WHERE manifest_id = ?", (mid,)
-        ).fetchone()
-        state = db.execute(
-            "SELECT * FROM stage.sync_state WHERE manifest_id = ?", (mid,)
-        ).fetchone()
-        checkpoint = db.execute(
-            "SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?", (mid,)
-        ).fetchone()
-        count = db.execute(
-            "SELECT count(*) FROM stage.documents WHERE manifest_id = ?", (mid,)
-        ).fetchone()[0]
+        staged = cast(
+            "sqlite3.Row | None",
+            db.execute("SELECT * FROM stage.manifests WHERE manifest_id = ?", (mid,)).fetchone(),
+        )
+        state = cast(
+            "sqlite3.Row | None",
+            db.execute("SELECT * FROM stage.sync_state WHERE manifest_id = ?", (mid,)).fetchone(),
+        )
+        checkpoint = cast(
+            "sqlite3.Row | None",
+            db.execute(
+                "SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?", (mid,)
+            ).fetchone(),
+        )
+        count = cast(
+            "int",
+            db.execute(
+                "SELECT count(*) FROM stage.documents WHERE manifest_id = ?", (mid,)
+            ).fetchone()[0],
+        )
         if (
-            not staged
-            or ManifestInfo(*staged) != manifest
-            or not state
-            or "unfinished" not in dict(state)
-            or state["unfinished"] != 0
-            or state["error"] is not None
-            or state["schema_revision"] != manifest.schema_revision
-            or state["record_count"] != count
-            or not checkpoint
-            or type(checkpoint["checkpoint"]) is not int
-            or checkpoint["checkpoint"] < 0
-            or checkpoint["schema_revision"] != manifest.schema_revision
+            not _staged_metadata_valid(manifest, staged, state, checkpoint, count)
             or db.execute(
                 "SELECT 1 FROM stage.documents WHERE manifest_id = ? AND "
                 "CASE WHEN json_valid(envelope_json) THEN "
@@ -222,18 +291,25 @@ class HealthCache:
             ).fetchone()
         ):
             raise SamsungHealthCloudError("staged stream is incomplete or mismatched")
-        return staged
+        return cast("sqlite3.Row", staged)
 
     def _stream_is_active(self, db: sqlite3.Connection, manifest: ManifestInfo) -> bool:
         mid = manifest.manifest_id
-        old = db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone()
-        live_checkpoint = db.execute(
-            "SELECT * FROM sync_checkpoints WHERE manifest_id = ?", (mid,)
-        ).fetchone()
-        live_state = db.execute("SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)).fetchone()
+        old = cast(
+            "sqlite3.Row | None",
+            db.execute("SELECT * FROM manifests WHERE manifest_id = ?", (mid,)).fetchone(),
+        )
+        live_checkpoint = cast(
+            "sqlite3.Row | None",
+            db.execute("SELECT * FROM sync_checkpoints WHERE manifest_id = ?", (mid,)).fetchone(),
+        )
+        live_state = cast(
+            "sqlite3.Row | None",
+            db.execute("SELECT * FROM sync_state WHERE manifest_id = ?", (mid,)).fetchone(),
+        )
         return bool(
             old
-            and ManifestInfo(*old) == manifest
+            and ManifestInfo(*cast("tuple[str, int, int, str]", tuple(old))) == manifest
             and live_checkpoint
             and live_checkpoint["schema_revision"] == manifest.schema_revision
             and live_state
@@ -266,12 +342,12 @@ class HealthCache:
 
     document_id = staticmethod(document_id)
 
-    def upsert_documents(self, manifest_id: str, envelopes: Iterable[dict]) -> int:
+    def upsert_documents(self, manifest_id: str, envelopes: Iterable[dict[str, object]]) -> int:
         with closing(self._connect()) as db, db:
             return self._upsert_documents(db, manifest_id, envelopes)
 
     def _upsert_documents(
-        self, db: sqlite3.Connection, manifest_id: str, envelopes: Iterable[dict]
+        self, db: sqlite3.Connection, manifest_id: str, envelopes: Iterable[dict[str, object]]
     ) -> int:
         time_field = SCALAR_TIME_FIELDS.get(manifest_id)
         rows = [self._document_row(manifest_id, envelope, time_field) for envelope in envelopes]
@@ -300,8 +376,11 @@ class HealthCache:
         )
         return db.total_changes - before
 
-    def _document_row(self, manifest_id: str, envelope: dict, time_field: str | None) -> tuple:
-        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+    def _document_row(
+        self, manifest_id: str, envelope: dict[str, object], time_field: str | None
+    ) -> tuple[object, ...]:
+        raw_data = envelope.get("data")
+        data = cast("dict[str, object]", raw_data) if isinstance(raw_data, dict) else {}
         start_time = (
             data.get(time_field)
             if time_field
@@ -327,40 +406,54 @@ class HealthCache:
 
     def checkpoint(self, manifest_id: str, schema_revision: int | None = None) -> int | None:
         with closing(self._connect()) as db, db:
-            row = db.execute(
-                "SELECT checkpoint, schema_revision FROM sync_checkpoints WHERE manifest_id = ?",
-                (manifest_id,),
-            ).fetchone()
+            row = cast(
+                "sqlite3.Row | None",
+                db.execute(
+                    "SELECT checkpoint, schema_revision FROM sync_checkpoints WHERE manifest_id = ?",
+                    (manifest_id,),
+                ).fetchone(),
+            )
             return (
-                row[0] if row and (schema_revision is None or row[1] == schema_revision) else None
+                cast("int", row[0])
+                if row and (schema_revision is None or row[1] == schema_revision)
+                else None
             )
 
     def snapshot_progress(self, manifest_id: str, schema_revision: int) -> tuple[str, int] | None:
         with closing(self._connect()) as db, db:
-            row = db.execute(
-                "SELECT page_token, started FROM sync_snapshots WHERE manifest_id = ? AND schema_revision = ?",
-                (manifest_id, schema_revision),
-            ).fetchone()
-            return (row[0], row[1]) if row else None
+            row = cast(
+                "sqlite3.Row | None",
+                db.execute(
+                    "SELECT page_token, started FROM sync_snapshots WHERE manifest_id = ? AND schema_revision = ?",
+                    (manifest_id, schema_revision),
+                ).fetchone(),
+            )
+            return (cast("str", row[0]), cast("int", row[1])) if row else None
 
     def snapshot_page(
         self,
         manifest_id: str,
         schema_revision: int,
-        documents: list[dict],
+        documents: list[dict[str, object]],
         started: int,
         next_token: str | None,
     ) -> int:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            previous = db.execute(
-                "SELECT schema_revision, page_token, started FROM sync_snapshots WHERE manifest_id = ?",
-                (manifest_id,),
-            ).fetchone()
+            previous = cast(
+                "sqlite3.Row | None",
+                db.execute(
+                    "SELECT schema_revision, page_token, started FROM sync_snapshots WHERE manifest_id = ?",
+                    (manifest_id,),
+                ).fetchone(),
+            )
             if previous and (previous[0], previous[2]) == (schema_revision, started):
                 db.execute(
                     "INSERT OR IGNORE INTO sync_snapshot_cursors VALUES (?, ?)",
-                    (manifest_id, hashlib.sha256(previous[1].encode("utf-8")).digest()),
+                    (
+                        manifest_id,
+                        hashlib.sha256(cast("str", previous[1]).encode("utf-8")).digest(),
+                    ),
                 )
             else:
                 db.execute(
@@ -394,7 +487,7 @@ class HealthCache:
     def apply_events(
         self,
         manifest_id: str,
-        documents: list[dict],
+        documents: list[dict[str, object]],
         deleted_ids: list[str],
         checkpoint: int,
         schema_revision: int,
@@ -421,7 +514,7 @@ class HealthCache:
         until_ms: int,
         limit: int = -1,
         offset: int = 0,
-    ) -> list[dict]:
+    ) -> list[dict[str, object]]:
         with closing(self._connect()) as db, db:
             rows = db.execute(
                 """
@@ -434,31 +527,32 @@ class HealthCache:
                 """,
                 (manifest_id, since_ms, until_ms, limit, offset),
             ).fetchall()
-        records = []
-        for row in rows:
-            data = json.loads(row["envelope_json"]).get("data")
-            records.append(data if isinstance(data, dict) else {})
-        return records
+        return [
+            _record_data(cast("str", row["envelope_json"]))
+            for row in cast("list[sqlite3.Row]", rows)
+        ]
 
-    def iter_records(self, manifest_id: str, *, since_ms: int, until_ms: int, scan_all=False):
+    def iter_records(
+        self, manifest_id: str, *, since_ms: int, until_ms: int, scan_all: bool = False
+    ) -> Iterator[dict[str, object]]:
         with closing(self._connect()) as db, db:
             sql = "SELECT envelope_json FROM documents WHERE manifest_id = ?"
             params = (manifest_id,)
             if not scan_all:
                 sql += " AND end_time >= ? AND start_time <= ?"
                 params += (since_ms, until_ms)
-            rows = db.execute(sql, params)
+            rows = cast("Iterator[sqlite3.Row]", iter(db.execute(sql, params)))
             size = 0
             deadline = time.monotonic() + DEADLINE_SECONDS
             for count, row in enumerate(rows, 1):
+                envelope_json = cast("str", row["envelope_json"])
                 if scan_all:
-                    size += len(row["envelope_json"].encode())
+                    size += len(envelope_json.encode())
                     if count > MAX_DOCUMENTS or size > MAX_BYTES or time.monotonic() >= deadline:
                         raise SamsungHealthCloudError(
                             "Measurement projection input budget exceeded"
                         )
-                data = json.loads(row["envelope_json"]).get("data")
-                yield data if isinstance(data, dict) else {}
+                yield _record_data(envelope_json)
 
     def begin_sync(self, manifest_id: str, schema_revision: int) -> None:
         with closing(self._connect()) as db, db:
@@ -503,13 +597,16 @@ class HealthCache:
                 ),
             )
 
-    def sync_status(self, manifest_id: str) -> dict | None:
+    def sync_status(self, manifest_id: str) -> dict[str, object] | None:
         with closing(self._connect()) as db, db:
-            row = db.execute(
-                "SELECT last_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state WHERE manifest_id = ?",
-                (manifest_id,),
-            ).fetchone()
-        return dict(row) if row else None
+            row = cast(
+                "sqlite3.Row | None",
+                db.execute(
+                    "SELECT last_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state WHERE manifest_id = ?",
+                    (manifest_id,),
+                ).fetchone(),
+            )
+        return dict(cast("Mapping[str, object]", row)) if row else None
 
     def envelopes(
         self,
@@ -519,8 +616,8 @@ class HealthCache:
         until_ms: int,
         limit: int = 100,
         offset: int = 0,
-    ) -> list[dict]:
-        if not 1 <= limit <= 10_000:
+    ) -> list[dict[str, object]]:
+        if not 1 <= limit <= _MAX_ENVELOPE_PAGE_SIZE:
             raise ValueError("limit must be between 1 and 10000")
         if offset < 0:
             raise ValueError("offset must be non-negative")
@@ -534,12 +631,17 @@ class HealthCache:
                 """,
                 (manifest_id, since_ms, until_ms, limit, offset),
             ).fetchall()
-        return [json.loads(row["envelope_json"]) for row in rows]
+        return [
+            cast("dict[str, object]", json.loads(cast("str", row["envelope_json"])))
+            for row in cast("list[sqlite3.Row]", rows)
+        ]
 
-    def manifest_inventory(self, manifest_id: str) -> dict:
+    def manifest_inventory(self, manifest_id: str) -> dict[str, object]:
         with closing(self._connect()) as db, db:
-            summary = db.execute(
-                """
+            summary = cast(
+                "sqlite3.Row",
+                db.execute(
+                    """
                 SELECT COUNT(*) AS records,
                        SUM(need_to_decrypt) AS encrypted_records,
                        SUM(has_files) AS records_with_files,
@@ -548,8 +650,9 @@ class HealthCache:
                        MAX(end_time) AS latest_ms
                 FROM documents WHERE manifest_id = ?
                 """,
-                (manifest_id,),
-            ).fetchone()
+                    (manifest_id,),
+                ).fetchone(),
+            )
             field_rows = db.execute(
                 """
                 SELECT DISTINCT fields.key
@@ -559,28 +662,42 @@ class HealthCache:
                 """,
                 (manifest_id,),
             ).fetchall()
+        values = cast("Mapping[str, object]", summary)
         return {
             "manifest_id": manifest_id,
-            "records": int(summary["records"] or 0),
-            "encrypted_records": int(summary["encrypted_records"] or 0),
-            "records_with_files": int(summary["records_with_files"] or 0),
-            "records_with_download_urls": int(summary["records_with_download_urls"] or 0),
-            "earliest_ms": summary["earliest_ms"],
-            "latest_ms": summary["latest_ms"],
-            "fields": [row["key"] for row in field_rows],
+            "records": int(cast("int | None", values["records"]) or 0),
+            "encrypted_records": int(cast("int | None", values["encrypted_records"]) or 0),
+            "records_with_files": int(cast("int | None", values["records_with_files"]) or 0),
+            "records_with_download_urls": int(
+                cast("int | None", values["records_with_download_urls"]) or 0
+            ),
+            "earliest_ms": values["earliest_ms"],
+            "latest_ms": values["latest_ms"],
+            "fields": [cast("object", row["key"]) for row in cast("list[sqlite3.Row]", field_rows)],
         }
 
     def manifests_with_records(self) -> set[str]:
         with closing(self._connect()) as db, db:
-            return {row[0] for row in db.execute("SELECT DISTINCT manifest_id FROM documents")}
+            return {
+                cast("str", row[0])
+                for row in cast(
+                    "Iterator[sqlite3.Row]",
+                    iter(db.execute("SELECT DISTINCT manifest_id FROM documents")),
+                )
+            }
 
     def known_manifest_ids(self) -> set[str]:
         with closing(self._connect()) as db, db:
             return {
-                row[0]
-                for row in db.execute(
-                    "SELECT manifest_id FROM manifests UNION "
-                    "SELECT manifest_id FROM (SELECT DISTINCT manifest_id FROM documents)"
+                cast("str", row[0])
+                for row in cast(
+                    "Iterator[sqlite3.Row]",
+                    iter(
+                        db.execute(
+                            "SELECT manifest_id FROM manifests UNION "
+                            "SELECT manifest_id FROM (SELECT DISTINCT manifest_id FROM documents)"
+                        )
+                    ),
                 )
             }
 
@@ -595,7 +712,7 @@ class HealthCache:
                 "AND fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999",
                 (manifest_id, *fields),
             )
-            return {row[0] for row in rows}
+            return {cast("str", row[0]) for row in cast("Iterator[sqlite3.Row]", iter(rows))}
 
     def has_field_value(
         self,
@@ -624,10 +741,12 @@ class HealthCache:
                 is not None
             )
 
-    def global_inventory(self) -> dict:
+    def global_inventory(self) -> dict[str, int]:
         with closing(self._connect()) as db, db:
-            row = db.execute(
-                """
+            row = cast(
+                "sqlite3.Row",
+                db.execute(
+                    """
                 SELECT COUNT(*) AS manifests_with_records,
                        SUM(records) AS records,
                        SUM(encrypted_records) AS encrypted_records,
@@ -641,21 +760,23 @@ class HealthCache:
                     FROM documents GROUP BY manifest_id
                 )
                 """
-            ).fetchone()
-        return {key: int(value or 0) for key, value in dict(row).items()}
+                ).fetchone(),
+            )
+        values = dict(cast("Mapping[str, int | None]", row))
+        return {key: int(value or 0) for key, value in values.items()}
 
-    def all_sync_status(self) -> list[dict]:
+    def all_sync_status(self) -> list[dict[str, object]]:
         with closing(self._connect()) as db, db:
             rows = db.execute(
                 "SELECT manifest_id, last_sync_ms, last_successful_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state ORDER BY manifest_id"
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(cast("Mapping[str, object]", row)) for row in cast("list[sqlite3.Row]", rows)]
 
     def total_records(self, manifest_id: str | None = None) -> int:
         query = "SELECT COUNT(*) FROM documents"
-        params: tuple = ()
+        params: tuple[str, ...] = ()
         if manifest_id is not None:
             query += " WHERE manifest_id = ?"
             params = (manifest_id,)
         with closing(self._connect()) as db, db:
-            return int(db.execute(query, params).fetchone()[0])
+            return int(cast("int", db.execute(query, params).fetchone()[0]))

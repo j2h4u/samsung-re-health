@@ -35,7 +35,7 @@ def test_auth_authorize_redirect_fails_closed_without_replaying_to_hostile_host(
         auth = HealthAuth(client)
         with pytest.raises(
             SamsungHealthCloudError,
-            match="redirect not allowed|network request failed|failed with HTTP",
+            match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             auth.issue(
                 auth_server_url="https://eu-auth2.samsungosp.com",
@@ -81,7 +81,7 @@ def test_auth_token_redirect_fails_closed_without_replaying_to_hostile_host() ->
         auth = HealthAuth(client)
         with pytest.raises(
             SamsungHealthCloudError,
-            match="redirect not allowed|network request failed|failed with HTTP",
+            match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             auth.issue(
                 auth_server_url="https://eu-auth2.samsungosp.com",
@@ -115,7 +115,7 @@ def test_scsp_register_redirect_fails_closed() -> None:
         scsp = ScspIdentity(client, profile=profile)
         with pytest.raises(
             SamsungHealthCloudError,
-            match="redirect not allowed|network request failed|failed with HTTP",
+            match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             scsp.register(
                 health_access_token="test-token",
@@ -154,7 +154,7 @@ def test_scsp_token_redirect_fails_closed() -> None:
         scsp = ScspIdentity(client, profile=profile)
         with pytest.raises(
             SamsungHealthCloudError,
-            match="redirect not allowed|network request failed|failed with HTTP",
+            match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             scsp.issue_token(
                 health_access_token="test-token",
@@ -188,7 +188,7 @@ def test_cloud_data_client_redirect_fails_closed() -> None:
         data_client = CloudDataClient(client)
         with pytest.raises(
             SamsungHealthCloudError,
-            match="redirect not allowed|network request failed|failed with HTTP",
+            match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             data_client.list_documents(
                 manifest_id="com.samsung.health.sleep",
@@ -224,7 +224,7 @@ def test_validate_response_url_rejects_userinfo_query_and_fragment() -> None:
     )
     for url in urls:
         response = httpx.Response(200, request=httpx.Request("GET", url))
-        with pytest.raises(SamsungHealthCloudError, match="userinfo|query mismatch|fragment"):
+        with pytest.raises(SamsungHealthCloudError, match=r"userinfo|query mismatch|fragment"):
             validate_response_url(
                 response,
                 expected_host="account.samsung.com",
@@ -237,7 +237,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     # Wrong scheme (http)
     req = httpx.Request("GET", "http://account.samsung.com/auth/oauth2/token")
     resp = httpx.Response(200, request=req)
-    with pytest.raises(SamsungHealthCloudError, match="untrusted|scheme|authority"):
+    with pytest.raises(SamsungHealthCloudError, match=r"untrusted|scheme|authority"):
         validate_response_url(
             resp,
             expected_host="account.samsung.com",
@@ -248,7 +248,7 @@ def test_validate_response_url_rejects_untrusted_scheme_host_port_path() -> None
     # Wrong host (evil domain)
     req = httpx.Request("GET", "https://evil-samsungosp.com/auth/oauth2/token")
     resp = httpx.Response(200, request=req)
-    with pytest.raises(SamsungHealthCloudError, match="untrusted|authority"):
+    with pytest.raises(SamsungHealthCloudError, match=r"untrusted|authority"):
         validate_response_url(
             resp,
             expected_host="samsungosp.com",

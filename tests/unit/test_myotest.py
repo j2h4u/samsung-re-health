@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
@@ -14,7 +15,9 @@ from samsung_health_cloud.samsung_field_dictionary import (
 from samsung_health_cloud.stored_payloads import MAX_INFLATED
 
 
-def series(kind="asymmetry", points=None):
+def series(
+    kind: str = "asymmetry", points: list[dict[str, object]] | None = None
+) -> dict[str, object]:
     return {
         "data_type": kind,
         "chart_data": points
@@ -23,15 +26,15 @@ def series(kind="asymmetry", points=None):
     }
 
 
-def service(*rows, version=2):
+def service(*rows: object, version: object = 2) -> dict[str, object]:
     return {"service_name": "Myotest", "version": version, "advanced_metrics": list(rows)}
 
 
-def payload(*services):
+def payload(*services: object) -> dict[str, object]:
     return {"data": list(services)}
 
 
-def test_definitions_dynamic_and_shape_limited(monkeypatch):
+def test_definitions_dynamic_and_shape_limited(monkeypatch: pytest.MonkeyPatch):
     fields = myotest_value_fields()
     asymmetry = fields["asymmetry"]
     assert asymmetry.source_versions == (2,)
@@ -121,7 +124,7 @@ def test_v2_invalid_score_preserves_raw_point_but_excludes_normalization():
         ("stiffness", 15000, 15, "kNm"),
     ],
 )
-def test_additional_v2_values(kind, value, expected, unit):
+def test_additional_v2_values(kind: str, value: float, expected: float, unit: str):
     point = myotest.project_myotest(
         payload(service(series(kind, [{"duration": 0, "value": value, "score": 4}])))
     )[0]
@@ -141,18 +144,18 @@ def test_additional_v2_values(kind, value, expected, unit):
     "bad", [None, "1", True, {}, float("inf"), float("nan"), 2**63, -(2**63) - 1]
 )
 @pytest.mark.parametrize("field", ["duration", "value", "score"])
-def test_bad_points(field, bad):
+def test_bad_points(field: str, bad: object):
     if field == "score" and bad is None:
         return
-    point = {"duration": 0, "value": 1, "score": 1}
+    point: dict[str, object] = {"duration": 0, "value": 1, "score": 1}
     point[field] = bad
     with pytest.raises(UnreadableMeasurementPayload):
         myotest.project_myotest(payload(service(series(points=[point]))))
 
 
 @pytest.mark.parametrize("field", ["duration", "value"])
-def test_missing_required(field):
-    point = {"duration": 0, "value": 1}
+def test_missing_required(field: str):
+    point: dict[str, object] = {"duration": 0, "value": 1}
     del point[field]
     with pytest.raises(UnreadableMeasurementPayload):
         myotest.project_myotest(payload(service(series(points=[point]))))
@@ -191,11 +194,11 @@ def test_absence_unknown_and_bad_structure():
             myotest.project_myotest(source)
 
 
-def test_one_decode_and_limits(monkeypatch):
+def test_one_decode_and_limits(monkeypatch: pytest.MonkeyPatch):
     calls = []
     decode = myotest.decode_payload
 
-    def count(source):
+    def count(source: object) -> object:
         calls.append(source)
         return decode(source)
 
@@ -203,7 +206,9 @@ def test_one_decode_and_limits(monkeypatch):
     assert len(myotest.project_myotest(json.dumps(payload(service(series()))))) == 1
     assert len(calls) == 1
     deep = payload(service(series()))
-    tail = deep["data"][0]["advanced_metrics"][0]["chart_data"][0]
+    services = cast(list[dict[str, object]], deep["data"])
+    metrics = cast(list[dict[str, object]], services[0]["advanced_metrics"])
+    tail = cast(list[dict[str, object]], metrics[0]["chart_data"])[0]
     tail["extra"] = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
     for source in (deep, '{"data":[],"padding":"' + "x" * MAX_INFLATED + '"}'):
         with pytest.raises(UnreadableMeasurementPayload):

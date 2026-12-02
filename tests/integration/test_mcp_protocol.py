@@ -4,8 +4,10 @@ import json
 from contextlib import closing
 from pathlib import Path
 from threading import Event
+from typing import cast
 
 import pytest
+from starlette.applications import Starlette
 
 from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
@@ -19,10 +21,22 @@ from samsung_health_cloud.mcp_server import (
 from samsung_health_cloud.record_output import redact_raw_records
 
 
+def _object(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    assert all(isinstance(key, str) for key in value)
+    return cast(dict[str, object], value)
+
+
+def _array(value: object) -> list[object]:
+    assert isinstance(value, list)
+    return cast(list[object], value)
+
+
 @pytest.mark.parametrize("mode", ["sync", "refresh", "refresh_env"])
-def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
+def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str):
     import anyio
     import httpx
+    from anyio.to_thread import run_sync
 
     tool_name = "sync" if mode == "sync" else "sync_status"
     if mode == "refresh_env":
@@ -31,11 +45,11 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
     release_sync = Event()
     seed_published_catalog(tmp_path / "empty.sqlite3")
 
-    def sync(_server, **_kwargs):
+    def sync(_server: object, **_kwargs: object) -> dict[str, bool | str]:
         sync_started.set()
         return {"read_completed_during_sync": release_sync.wait(3), "run_id": "test-run"}
 
-    async def exercise(app):
+    async def exercise(app: Starlette) -> None:
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(
@@ -45,7 +59,9 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
             ) as client,
         ):
 
-            async def request(method, params, **headers):
+            async def request(
+                method: str, params: dict[str, object], **headers: str
+            ) -> httpx.Response:
                 return await client.post(
                     "/mcp",
                     headers=headers,
@@ -63,8 +79,10 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
             assert (
                 await request("initialize", init, Origin="https://untrusted.test")
             ).status_code == 403
-            tools = (await request("tools/list", {})).json()["result"]["tools"]
-            names = {tool["name"] for tool in tools}
+            tools_result = _object(
+                _object(cast(object, (await request("tools/list", {})).json()))["result"]
+            )
+            names = {_object(tool)["name"] for tool in _array(tools_result["tools"])}
             assert names == {
                 "status",
                 "types",
@@ -82,7 +100,9 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
                     {"name": tool_name, "arguments": {} if mode == "sync" else {"refresh": True}},
                 )
                 assert response.json()["result"]["isError"] is False
-                data = response.json()["result"]["structuredContent"]
+                data = _object(
+                    _object(_object(cast(object, response.json()))["result"])["structuredContent"]
+                )
                 assert (
                     data["read_completed_during_sync" if mode == "sync" else "refresh_accepted"]
                     is True
@@ -91,7 +111,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
             async with anyio.create_task_group() as group:
                 group.start_soon(call_sync)
                 try:
-                    assert await anyio.to_thread.run_sync(sync_started.wait, 3)
+                    assert await run_sync(sync_started.wait, 3)
                     response = await request(
                         "tools/call",
                         {"name": "sync_status" if mode != "sync" else "types", "arguments": {}},
@@ -100,7 +120,7 @@ def test_mcp_streamable_http_cli(tmp_path, monkeypatch, mode):
                 finally:
                     release_sync.set()
 
-    def run(app, *, host, port):
+    def run(app: Starlette, *, host: str, port: int) -> None:
         assert (host, port) == ("0.0.0.0", 8123)
         anyio.run(exercise, app)
 
@@ -145,7 +165,7 @@ def test_mcp_protocol_direct_call_policy(tmp_path: Path):
     # 1. Test status call without network auth initialization
     status_res = invoke_tool(server, "status", {})
     assert status_res["ok"] is True
-    assert "health_access_token_present" in status_res["data"]
+    assert "health_access_token_present" in _object(status_res["data"])
 
     # 2. Test types call
     types_res = invoke_tool(server, "types", {})
@@ -156,7 +176,7 @@ def test_mcp_protocol_direct_call_policy(tmp_path: Path):
     # 3. Test input parameter validation on bounds/lengths
     bad_res = invoke_tool(server, "analyze", {"health_type": "a" * 200})
     assert bad_res["ok"] is False
-    assert bad_res["error"]["code"] in ("invalid_arguments", "usage_error")
+    assert _object(bad_res["error"])["code"] in ("invalid_arguments", "usage_error")
 
 
 def test_mcp_schemas_annotations_and_direct_validation_are_exact(tmp_path: Path):
@@ -183,10 +203,10 @@ def test_mcp_schemas_annotations_and_direct_validation_are_exact(tmp_path: Path)
         {"manifest_id": "sleep", "limit": True},
     )
     assert wrong_type["ok"] is False
-    assert wrong_type["error"]["code"] == "invalid_arguments"
+    assert _object(wrong_type["error"])["code"] == "invalid_arguments"
     unknown = invoke_tool(server, "status", {"unexpected": 1})
     assert unknown["ok"] is False
-    assert unknown["error"]["code"] == "invalid_arguments"
+    assert _object(unknown["error"])["code"] == "invalid_arguments"
 
 
 def test_raw_record_redaction_is_explicit_allowlist_and_fail_closed():
@@ -223,8 +243,8 @@ def test_raw_record_redaction_is_explicit_allowlist_and_fail_closed():
     )
 
 
-def test_hrv_intervals_are_bounded_typed_and_private(tmp_path):
-    def encode(data):
+def test_hrv_intervals_are_bounded_typed_and_private(tmp_path: Path):
+    def encode(data: bytes) -> str:
         return base64.b64encode(gzip.compress(data)).decode()
 
     payload = encode(
@@ -252,8 +272,8 @@ def test_hrv_intervals_are_bounded_typed_and_private(tmp_path):
     server = create_mcp_server(config=HealthConfig(cache_path=cache.path), allow_records=True)
     result = invoke_tool(server, "read_records", {"manifest_id": "hrv", "limit": 1})
     assert result["ok"]
-    assert result["data"]["next_offset"] == 1
-    assert result["data"]["records"] == [
+    assert _object(result["data"])["next_offset"] == 1
+    assert _object(result["data"])["records"] == [
         {
             "datauuid": "[REDACTED]",
             "start_time": 1700000000000,
@@ -335,7 +355,7 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
         "SAMSUNG_HEALTH_CACHE": str(cache_path),
     }
 
-    proc = subprocess.Popen(
+    proc: subprocess.Popen[str] = subprocess.Popen(
         [sys.executable, "-m", "samsung_health_cloud.mcp_server"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -345,6 +365,7 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
     )
 
     try:
+        assert proc.stdin is not None and proc.stdout is not None
         # Initialize
         proc.stdin.write(
             json.dumps(
@@ -362,9 +383,11 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             + "\n"
         )
         proc.stdin.flush()
-        init_resp = json.loads(proc.stdout.readline())
-        assert init_resp["result"]["serverInfo"]["name"] == "samsung-re-health"
-        assert init_resp["result"]["serverInfo"]["version"] == "0.7.2"
+        init_resp = _object(
+            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+        )
+        assert _object(init_resp["serverInfo"])["name"] == "samsung-re-health"
+        assert _object(init_resp["serverInfo"])["version"] == "0.7.2"
 
         # Notification
         proc.stdin.write(
@@ -377,15 +400,18 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
         )
         proc.stdin.flush()
-        tools_resp = json.loads(proc.stdout.readline())
-        tools = tools_resp["result"]["tools"]
+        tools_resp = _object(
+            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+        )
+        tools = _array(tools_resp["tools"])
         assert len(tools) == 6
-        for t in tools:
-            assert t["inputSchema"]["additionalProperties"] is False
-            assert t["annotations"]["readOnlyHint"] is True
-            assert t["annotations"]["destructiveHint"] is False
-            assert t["annotations"]["idempotentHint"] is True
-            assert t["annotations"]["openWorldHint"] is False
+        for item in tools:
+            tool = _object(item)
+            assert _object(tool["inputSchema"])["additionalProperties"] is False
+            assert _object(tool["annotations"])["readOnlyHint"] is True
+            assert _object(tool["annotations"])["destructiveHint"] is False
+            assert _object(tool["annotations"])["idempotentHint"] is True
+            assert _object(tool["annotations"])["openWorldHint"] is False
 
         # Tools call: types
         proc.stdin.write(
@@ -400,9 +426,13 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             + "\n"
         )
         proc.stdin.flush()
-        types_resp = json.loads(proc.stdout.readline())
-        assert types_resp["result"]["isError"] is False
-        types_list = json.loads(types_resp["result"]["content"][0]["text"])
+        types_resp = _object(
+            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+        )
+        assert types_resp["isError"] is False
+        content = _object(_array(types_resp["content"])[0])["text"]
+        assert isinstance(content, str)
+        types_list = _array(cast(object, json.loads(content)))
         assert len(types_list) >= 10
 
         # Tools call: invalid argument
@@ -421,8 +451,10 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             + "\n"
         )
         proc.stdin.flush()
-        bad_resp = json.loads(proc.stdout.readline())
-        assert bad_resp["result"]["isError"] is True
+        bad_resp = _object(
+            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+        )
+        assert bad_resp["isError"] is True
 
     finally:
         if proc.stdin:
@@ -439,14 +471,14 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             proc.stderr.close()
 
 
-def test_private_mcp_backend_accepts_only_tool_requests(monkeypatch):
+def test_private_mcp_backend_accepts_only_tool_requests(monkeypatch: pytest.MonkeyPatch):
     import anyio
     import httpx
 
     from samsung_health_cloud import mcp_backend
 
     monkeypatch.setattr(
-        mcp_backend, "invoke_tool", lambda server, name, arguments: {"ok": True, "data": name}
+        mcp_backend, "invoke_tool", lambda _server, name, _arguments: {"ok": True, "data": name}
     )
 
     async def exercise():

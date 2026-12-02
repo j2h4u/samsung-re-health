@@ -1,4 +1,6 @@
 import json
+import pathlib
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 from samsung_health_cloud.auth import HealthToken
@@ -11,24 +13,24 @@ class AssertingLockedStore(StateStore):
     active = False
 
     @contextmanager
-    def locked(self):
+    def locked(self) -> Iterator[None]:
         self.active = True
         try:
             yield
         finally:
             self.active = False
 
-    def load(self):
+    def load(self) -> HealthState:
         assert self.active, "state load must happen under the interprocess lock"
         return super().load()
 
-    def save(self, state):
+    def save(self, state: HealthState) -> None:
         assert self.active, "state save must happen under the interprocess lock"
         return super().save(state)
 
 
 class FakeHealthAuth:
-    def issue(self, **kwargs):
+    def issue(self, **kwargs: object) -> HealthToken:
         assert kwargs["master_token"] == "synthetic-test-master-token"
         assert kwargs["login_id"] == "person@example.com"
         assert kwargs["physical_address"] == "physical-id"
@@ -44,17 +46,19 @@ class FakeHealthAuth:
 
 
 class FakeScsp:
-    def register(self, **kwargs):
+    def register(self, **kwargs: object) -> str:
         assert kwargs["health_access_token"] == "synthetic-test-health-token"
         assert kwargs["user_id"] == "uid-1"
         assert kwargs["cdid"]
         return "registration-1"
 
-    def issue_token(self, **kwargs):
+    def issue_token(self, **_kwargs: object) -> CloudToken:
         return CloudToken("Bearer synthetic-test-cloud-token", 2_000_000_000)
 
 
-def test_service_initializes_from_samsung_find_state_without_exposing_master(tmp_path):
+def test_service_initializes_from_samsung_find_state_without_exposing_master(
+    tmp_path: pathlib.Path,
+):
     master_path = tmp_path / "find-state.json"
     master_path.write_text(
         json.dumps(
@@ -92,7 +96,7 @@ def test_service_initializes_from_samsung_find_state_without_exposing_master(tmp
     assert "synthetic-test-health-token" not in repr(state)
 
 
-def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path):
+def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path: pathlib.Path):
     master_path = tmp_path / "find-state.json"
     master_path.write_text(
         json.dumps(
@@ -107,7 +111,7 @@ def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path):
     master_path.chmod(0o600)
 
     class FailingAfterRegistration(FakeScsp):
-        def issue_token(self, **kwargs):
+        def issue_token(self, **_kwargs: object) -> CloudToken:
             raise RuntimeError("temporary token failure")
 
     store = StateStore(tmp_path / "health-state.json")
@@ -132,7 +136,7 @@ def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path):
     assert not checkpoint.cloud_token
 
 
-def test_service_rotates_credentials_on_generation_mismatch(tmp_path):
+def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Path):
     master_path = tmp_path / "master.json"
     master_path.write_text(
         json.dumps(
@@ -155,18 +159,18 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path):
     master_path.chmod(0o600)
 
     class AnyScsp:
-        def register(self, **kwargs):
+        def register(self, **_kwargs: object) -> str:
             return "reg-1"
 
-        def issue_token(self, **kwargs):
+        def issue_token(self, **_kwargs: object) -> CloudToken:
             return CloudToken("Bearer test", 2_000_000_000)
 
     class_any_scsp = AnyScsp
 
     class CountingAuth:
-        count = 0
+        count: int = 0
 
-        def issue(self, **kwargs):
+        def issue(self, **_kwargs: object) -> HealthToken:
             self.count += 1
             return HealthToken(f"token-v{self.count}", "ref", "uid-1", 100, 200, "bearer")
 
@@ -215,7 +219,7 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path):
     assert auth.count == 2
 
 
-def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_path):
+def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_path: pathlib.Path):
     master_path = tmp_path / "master.json"
     master_path.write_text(
         json.dumps(
@@ -255,20 +259,20 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
     )
 
     class ReissuingAuth:
-        count = 0
+        count: int = 0
 
-        def issue(self, **kwargs):
+        def issue(self, **_kwargs: object) -> HealthToken:
             self.count += 1
             return HealthToken("fresh-access", "fresh-refresh", "fresh-user", 100, 200, "bearer")
 
     class ReissuingScsp:
-        def register(self, **kwargs):
+        def register(self, **kwargs: object) -> str:
             assert kwargs["cdid"] != stale_cdid
             assert kwargs["health_access_token"] == "fresh-access"
             assert kwargs["user_id"] == "fresh-user"
             return "fresh-registration"
 
-        def issue_token(self, **kwargs):
+        def issue_token(self, **kwargs: object) -> CloudToken:
             assert kwargs["cdid"] != stale_cdid
             return CloudToken("Bearer fresh-cloud", 2_000_000_000)
 

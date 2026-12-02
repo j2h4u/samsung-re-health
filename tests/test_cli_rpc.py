@@ -1,7 +1,9 @@
 import os
+import pathlib
 import subprocess
 import sys
 import time
+from collections.abc import Generator
 from contextlib import closing
 
 import pytest
@@ -11,7 +13,9 @@ from samsung_health_cloud.cache import HealthCache
 
 
 @pytest.fixture
-def cli_socket(tmp_path, monkeypatch):
+def cli_socket(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[pathlib.Path, None, None]:
     path = tmp_path / "admin" / "cli.sock"
     env = os.environ | {"SAMSUNG_HEALTH_CLI_SOCKET": str(path)}
     process = subprocess.Popen([sys.executable, "-m", "samsung_health_cloud.cli_rpc"], env=env)
@@ -30,7 +34,9 @@ def cli_socket(tmp_path, monkeypatch):
         process.wait(timeout=5)
 
 
-def test_cli_rpc_preserves_help_and_parse_errors(cli_socket, capsys):
+def test_cli_rpc_preserves_help_and_parse_errors(
+    cli_socket: pathlib.Path, capsys: pytest.CaptureFixture[str]
+):
     assert cli_socket.stat().st_mode & 0o777 == 0o600
     assert cli_socket.parent.stat().st_mode & 0o777 == 0o700
     assert cli.main(["--help"]) == 0
@@ -39,7 +45,8 @@ def test_cli_rpc_preserves_help_and_parse_errors(cli_socket, capsys):
     assert "invalid choice" in capsys.readouterr().out
 
 
-def test_cli_rpc_runs_export_on_server(cli_socket, tmp_path, capsys):
+@pytest.mark.usefixtures("cli_socket")
+def test_cli_rpc_runs_export_on_server(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
     output = tmp_path / "manifest.json"
     cache = tmp_path / "cache"
     with closing(HealthCache(cache)._connect()) as db, db:
@@ -49,7 +56,9 @@ def test_cli_rpc_runs_export_on_server(cli_socket, tmp_path, capsys):
     assert str(output) in capsys.readouterr().out
 
 
-def test_cli_rpc_unavailable(monkeypatch, tmp_path, capsys):
+def test_cli_rpc_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+):
     monkeypatch.setenv("SAMSUNG_HEALTH_CLI_SOCKET", str(tmp_path / "missing.sock"))
     assert cli.main(["status"]) == 5
     assert "CLI service unavailable" in capsys.readouterr().err

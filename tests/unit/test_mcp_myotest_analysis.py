@@ -1,21 +1,56 @@
 import base64
 import gzip
 import json
+import pathlib
 from contextlib import closing
 from datetime import datetime
+from typing import TypedDict, cast
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
-from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.mcp_server import SamsungHealthMcpServer, create_mcp_server, invoke_tool
 
 EXERCISE = "com.samsung.health.exercise"
 FIELD = "additional_internal.Myotest.asymmetry.chart_data.value"
 
 
-def packed(version, values, scores=None, overall=None):
+class Distribution(TypedDict):
+    rated_count: int
+    total_count: int
+    missing_count: int
+    unknown_count: int
+    invalid_count: int
+    categories: list[dict[str, object]]
+
+
+class Bucket(TypedDict):
+    start: str
+    end_exclusive: str
+    total_count: int
+    count: int
+    mean: float | None
+    min: float | None
+    max: float | None
+    category_distributions: dict[str, Distribution]
+
+
+class Analysis(TypedDict):
+    unit: str | None
+    unit_status: str
+    unreadable_records: int
+    buckets: list[Bucket]
+    category_scales: dict[str, object]
+
+
+def packed(
+    version: int,
+    values: list[float],
+    scores: list[int | None] | None = None,
+    overall: int | None = None,
+) -> str:
     payload = {
         "data": [
             {
@@ -39,14 +74,14 @@ def packed(version, values, scores=None, overall=None):
     return base64.b64encode(gzip.compress(json.dumps(payload).encode())).decode()
 
 
-def stamp(text):
+def stamp(text: str) -> int:
     return int(
         datetime.fromisoformat(text).replace(tzinfo=ZoneInfo("Europe/Paris")).timestamp() * 1000
     )
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path: pathlib.Path) -> tuple[HealthConfig, SamsungHealthMcpServer]:
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     with closing(cache._connect()) as db, db:
@@ -76,9 +111,11 @@ def setup(tmp_path):
 
 
 @pytest.mark.parametrize("group_by", ["day", "week", "month", "year"])
-def test_analysis_matches_sql_for_each_bucket(setup, group_by):
+def test_analysis_matches_sql_for_each_bucket(
+    setup: tuple[HealthConfig, SamsungHealthMcpServer], group_by: str
+):
     _, server = setup
-    args = {
+    args: dict[str, object] = {
         "health_type": EXERCISE,
         "field": FIELD,
         "since": "2024-12-30",
@@ -87,7 +124,7 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
     }
     result = invoke_tool(server, "analyze", args)
     assert result["ok"], result
-    data = result["data"]
+    data = cast(Analysis, result["data"])
     assert data["unit"] == "%"
     assert data["unit_status"] == "known"
     assert data["unreadable_records"] == 1
@@ -103,7 +140,10 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
     )
     assert full["ok"], full
     assert (
-        full["data"]["unreadable_records"]["running_dynamics_points"] == data["unreadable_records"]
+        cast(dict[str, int], cast(dict[str, object], full["data"])["unreadable_records"])[
+            "running_dynamics_points"
+        ]
+        == data["unreadable_records"]
     )
     for bucket in data["buckets"]:
         start = max(
@@ -125,8 +165,9 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
             },
         )
         assert sql["ok"], sql
-        assert sql["data"]["rows"][0] == [
-            bucket[k] for k in ("total_count", "count", "mean", "min", "max")
+        assert cast(list[object], cast(dict[str, object], sql["data"])["rows"])[0] == [
+            cast(dict[str, object], bucket)[k]
+            for k in ("total_count", "count", "mean", "min", "max")
         ]
     if group_by == "day":
         assert [(b["total_count"], b["count"], b["mean"]) for b in data["buckets"]] == [
@@ -157,7 +198,9 @@ def test_analysis_matches_sql_for_each_bucket(setup, group_by):
         assert third["points"]["missing_count"] == third["workouts"]["missing_count"] == 1
 
 
-def test_sql_keeps_vendor_workout_ratings_separate(setup):
+def test_sql_keeps_vendor_workout_ratings_separate(
+    setup: tuple[HealthConfig, SamsungHealthMcpServer],
+):
     _, server = setup
     result = invoke_tool(
         server,
@@ -171,7 +214,7 @@ def test_sql_keeps_vendor_workout_ratings_separate(setup):
         },
     )
     assert result["ok"], result
-    assert result["data"]["rows"] == [
+    assert cast(dict[str, object], result["data"])["rows"] == [
         [2, 2, "Great", "rated"],
         [3, 1, None, "unknown"],
         [2, None, None, "missing"],
@@ -188,13 +231,15 @@ def test_sql_keeps_vendor_workout_ratings_separate(setup):
         },
     )
     assert analysis["ok"], analysis
-    bucket = analysis["data"]["buckets"][0]
+    bucket = cast(Analysis, analysis["data"])["buckets"][0]
     assert "mean" not in bucket
     assert set(bucket["category_distributions"]) == {"workouts"}
     assert bucket["category_distributions"]["workouts"]["rated_count"] == 1
 
 
-def test_activity_level_uses_the_same_category_contract_without_a_numeric_average(tmp_path):
+def test_activity_level_uses_the_same_category_contract_without_a_numeric_average(
+    tmp_path: pathlib.Path,
+):
     manifest = "com.samsung.shealth.activity_level"
     table = "com_samsung_shealth_activity_level_scalars"
     path = tmp_path / "activity.sqlite3"
@@ -220,8 +265,8 @@ def test_activity_level_uses_the_same_category_contract_without_a_numeric_averag
         server, "analyze", {"health_type": manifest, "field": field, "group_by": "day", **window}
     )
     assert analysis["ok"], analysis
-    data = analysis["data"]
-    assert data["category_scales"] == inventory["data"]["category_scales"]
+    data = cast(Analysis, analysis["data"])
+    assert data["category_scales"] == cast(dict[str, object], inventory["data"])["category_scales"]
     bucket = data["buckets"][0]
     assert "mean" not in bucket
     distribution = bucket["category_distributions"]["records"]
@@ -233,14 +278,14 @@ def test_activity_level_uses_the_same_category_contract_without_a_numeric_averag
         server,
         "query",
         {
-            "sql": f"SELECT activity_level, activity_level_category, activity_level_status "
-            f"FROM {table} ORDER BY time_ms",
+            "sql": "SELECT activity_level, activity_level_category, activity_level_status "
+            "FROM com_samsung_shealth_activity_level_scalars ORDER BY time_ms",
             "tables": [table],
             **window,
         },
     )
     assert result["ok"], result
-    assert result["data"]["rows"] == [
+    assert cast(dict[str, object], result["data"])["rows"] == [
         [180002, "sedentary", "rated"],
         [180004, "active", "rated"],
         [0, None, "unknown"],
@@ -248,11 +293,13 @@ def test_activity_level_uses_the_same_category_contract_without_a_numeric_averag
     ]
 
 
-def test_permission_and_budget_fail_without_partial_data(setup, monkeypatch):
+def test_permission_and_budget_fail_without_partial_data(
+    setup: tuple[HealthConfig, SamsungHealthMcpServer], monkeypatch: pytest.MonkeyPatch
+):
     import samsung_health_cloud.myotest_analysis as analysis
 
     config, server = setup
-    args = {
+    args: dict[str, object] = {
         "health_type": EXERCISE,
         "field": FIELD,
         "since": "2024-12-30",
@@ -270,7 +317,9 @@ def test_permission_and_budget_fail_without_partial_data(setup, monkeypatch):
     assert not limited["ok"] and "data" not in limited
 
 
-def test_window_unreadable_count_does_not_depend_on_metric(setup):
+def test_window_unreadable_count_does_not_depend_on_metric(
+    setup: tuple[HealthConfig, SamsungHealthMcpServer],
+):
     _, server = setup
     result = invoke_tool(
         server,
@@ -284,5 +333,6 @@ def test_window_unreadable_count_does_not_depend_on_metric(setup):
         },
     )
     assert result["ok"], result
-    assert result["data"]["unreadable_records"] == 1
-    assert all(b["total_count"] == b["count"] == 0 for b in result["data"]["buckets"])
+    data = cast(Analysis, result["data"])
+    assert data["unreadable_records"] == 1
+    assert all(b["total_count"] == b["count"] == 0 for b in data["buckets"])

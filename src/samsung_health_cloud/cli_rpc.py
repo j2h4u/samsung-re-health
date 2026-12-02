@@ -10,8 +10,10 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import cast
 
 DEFAULT_SOCKET = "/run/shmcp/admin/cli.sock"
 MAX_REQUEST = 65536
@@ -35,7 +37,7 @@ def request(path: str, argv: list[str]) -> int:
             raise ValueError("CLI arguments are too large")
         connection.request("POST", "/cli", body, {"Content-Type": "application/json"})
         response = connection.getresponse()
-        if response.status != 200:
+        if response.status != HTTPStatus.OK:
             raise ValueError("CLI service rejected the request")
         stdout_size = int(response.getheader("X-Stdout-Length", "-1"))
         stderr_size = int(response.getheader("X-Stderr-Length", "-1"))
@@ -52,14 +54,14 @@ def request(path: str, argv: list[str]) -> int:
                 stream.write(decoder.decode(chunk, final=size == 0))
         return status
     except (OSError, http.client.HTTPException, ValueError, UnicodeError) as exc:
-        print(f"error: CLI service unavailable: {exc}", file=sys.stderr)
+        sys.stderr.write(f"error: CLI service unavailable: {exc}\n")
         return 5
     finally:
         connection.close()
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
     def do_POST(self):
@@ -67,9 +69,13 @@ class _Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "-1"))
             if self.path != "/cli" or not 0 <= size <= MAX_REQUEST:
                 raise ValueError
-            argv = json.loads(self.rfile.read(size))
-            if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+            payload = cast(object, json.loads(self.rfile.read(size)))
+            if not isinstance(payload, list):
                 raise ValueError
+            values = cast(list[object], payload)
+            if not all(isinstance(arg, str) for arg in values):
+                raise ValueError
+            argv = cast(list[str], values)
         except (ValueError, UnicodeError):
             self.send_error(400)
             return

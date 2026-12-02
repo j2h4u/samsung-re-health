@@ -1,3 +1,4 @@
+import pathlib
 import subprocess
 import sys
 from contextlib import closing
@@ -10,7 +11,7 @@ from samsung_health_cloud.exceptions import UsageError
 from samsung_health_cloud.sql_worker import run_query_worker
 
 
-def test_memory_limit_and_subsequent_query(tmp_path):
+def test_memory_limit_and_subsequent_query(tmp_path: pathlib.Path):
     # Exercise the same process-local SQLite limit used by the actual worker.
     code = """
 import sqlite3
@@ -48,8 +49,10 @@ finally:
     assert result["rows"] == [[0]]
 
 
-def test_input_is_validated_before_starting_worker(tmp_path, monkeypatch):
-    def forbidden(*args, **kwargs):
+def test_input_is_validated_before_starting_worker(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    def forbidden(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("worker started")
 
     monkeypatch.setattr(subprocess, "run", forbidden)

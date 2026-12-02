@@ -4,7 +4,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, TypedDict, cast
 
 from .auth import SamsungHealthCloudError
 from .file_lock import SidecarLock, secure_atomic_write, secure_read_file
@@ -35,7 +35,7 @@ class HealthState:
             "registration_id",
             "master_generation",
         }
-        values = []
+        values: list[str] = []
         for item in fields(self):
             value = (
                 "<redacted>"
@@ -44,6 +44,59 @@ class HealthState:
             )
             values.append(f"{item.name}={value!r}")
         return f"HealthState({', '.join(values)})"
+
+
+class _StateFields(TypedDict, total=False):
+    health_access_token: str
+    health_refresh_token: str
+    health_access_expires_at: int
+    health_refresh_expires_at: int
+    cloud_token: str
+    cloud_expires_at: int
+    user_id: str
+    cdid: str
+    registration_id: str
+    master_generation: str
+
+
+def _decode_state(content: str) -> HealthState:
+    try:
+        payload = cast("object", json.loads(content))
+    except ValueError as exc:
+        raise SamsungHealthCloudError("unable to read Samsung Health state") from exc
+    if not isinstance(payload, dict):
+        raise SamsungHealthCloudError("unable to read Samsung Health state")
+    allowed = {item.name for item in fields(HealthState)}
+    selected = {
+        key: value for key, value in cast("dict[str, object]", payload).items() if key in allowed
+    }
+    _validate_state_fields(selected)
+    return HealthState(**cast("_StateFields", selected))
+
+
+def _validate_state_fields(selected: dict[str, object]) -> None:
+    string_fields = {
+        "health_access_token",
+        "health_refresh_token",
+        "cloud_token",
+        "user_id",
+        "cdid",
+        "registration_id",
+        "master_generation",
+    }
+    integer_fields = {
+        "health_access_expires_at",
+        "health_refresh_expires_at",
+        "cloud_expires_at",
+    }
+    if any(not isinstance(selected.get(key, ""), str) for key in string_fields):
+        raise SamsungHealthCloudError("Samsung Health state contains invalid field types")
+    if any(
+        type(value) is not int or value < 0
+        for key in integer_fields
+        for value in (selected.get(key, 0),)
+    ):
+        raise SamsungHealthCloudError("Samsung Health state contains invalid field types")
 
 
 class StateStore:
@@ -67,40 +120,7 @@ class StateStore:
         if not self.path.exists():
             return HealthState()
         content = secure_read_file(self.path, sidecar_lock_path=None, require_private=True)
-        try:
-            payload = json.loads(content)
-        except ValueError as exc:
-            raise SamsungHealthCloudError("unable to read Samsung Health state") from exc
-
-        if not isinstance(payload, dict):
-            raise SamsungHealthCloudError("unable to read Samsung Health state")
-
-        allowed = {item.name for item in fields(HealthState)}
-        selected = {key: value for key, value in payload.items() if key in allowed}
-        string_fields = {
-            "health_access_token",
-            "health_refresh_token",
-            "cloud_token",
-            "user_id",
-            "cdid",
-            "registration_id",
-            "master_generation",
-        }
-        integer_fields = {
-            "health_access_expires_at",
-            "health_refresh_expires_at",
-            "cloud_expires_at",
-        }
-        if any(not isinstance(selected.get(key, ""), str) for key in string_fields):
-            raise SamsungHealthCloudError("Samsung Health state contains invalid field types")
-        if any(
-            not isinstance(selected.get(key, 0), int)
-            or isinstance(selected.get(key, 0), bool)
-            or selected.get(key, 0) < 0
-            for key in integer_fields
-        ):
-            raise SamsungHealthCloudError("Samsung Health state contains invalid field types")
-        return HealthState(**selected)
+        return _decode_state(content)
 
     def _save_unlocked(self, state: HealthState) -> None:
         """Internal save without acquiring sidecar lock (lock must already be held)."""

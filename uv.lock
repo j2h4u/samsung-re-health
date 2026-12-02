@@ -2102,6 +2102,7 @@ version = "0.7.2"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "defusedxml" },
     { name = "httpx" },
     { name = "platformdirs" },
     { name = "tzdata" },
@@ -2154,6 +2155,7 @@ requires-dist = [
     { name = "anyio", marker = "extra == 'mcp'", specifier = ">=4.5" },
     { name = "build", marker = "extra == 'dev'" },
     { name = "cryptography", specifier = ">=43.0" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "httpx", specifier = ">=0.27,<0.29" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.20" },
     { name = "mcp", marker = "extra == 'dev'", specifier = "==1.30.0" },

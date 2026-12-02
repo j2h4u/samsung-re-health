@@ -1,10 +1,17 @@
 """Pure projections of source-relative measurement series."""
 
 import math
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 from .measurement_values import is_measurement_number
-from .metric_forms import ACTIVITY_DAY, EXERCISE, UnreadableMeasurementPayload
+from .metric_forms import (
+    ACTIVITY_DAY,
+    EXERCISE,
+    UnreadableMeasurementPayloadError,
+    measurement_list,
+)
 from .myotest import project_myotest_workout
 from .stored_payloads import decode_payload
 
@@ -136,47 +143,21 @@ RELATIVE_TABLES = {
 }
 
 
-def _list(value):
-    if not isinstance(value, list):
-        raise UnreadableMeasurementPayload
-    return value
-
-
-def relative_rows(name, record):
-    """Yield ordered rows without inventing absolute point timestamps."""
-    table = next(table for (_, table_name), table in RELATIVE_TABLES.items() if table_name == name)
-    source = record.get(table.source)
-    if name in ("running_dynamics_points", "running_dynamics_ratings"):
-        points, ratings = project_myotest_workout(source)
-        yield from points if name == "running_dynamics_points" else ratings
-        return
-    if source is None:
-        return
-    try:
-        payload = decode_payload(source)
-    except ValueError as exc:
-        raise UnreadableMeasurementPayload from exc
-    if not isinstance(payload, dict):
-        raise UnreadableMeasurementPayload
-    if name in ("activity_day_intervals", "activity_day_units"):
-        yield from _activity_rows(name, payload)
-        return
-    if name == "stress_calibration_bins":
-        yield from _stress_rows(payload, record)
-        return
-    if name == "ecg_samples":
-        yield from _ecg_rows(payload, record)
-        return
-    for service_index, service in enumerate(_list(payload.get("data"))):
+def _exercise_laps(payload: Mapping[object, object]) -> Iterator[tuple[object, ...]]:
+    for service_index, service in enumerate(measurement_list(payload.get("data"))):
         if not isinstance(service, dict):
-            raise UnreadableMeasurementPayload
-        if name == "exercise_laps" and service.get("service_name") == "Laps":
-            for index, point in enumerate(_list(service.get("intervals"))):
-                if not isinstance(point, dict) or any(
+            raise UnreadableMeasurementPayloadError
+        service = cast(dict[object, object], service)
+        if service.get("service_name") == "Laps":
+            for index, point in enumerate(measurement_list(service.get("intervals"))):
+                if not isinstance(point, dict):
+                    raise UnreadableMeasurementPayloadError
+                point = cast(dict[object, object], point)
+                if any(
                     type(point.get(key)) is not int
                     for key in ("interval", "interval_group", "interval_type")
                 ):
-                    raise UnreadableMeasurementPayload
+                    raise UnreadableMeasurementPayloadError
                 yield (
                     service_index,
                     index,
@@ -186,45 +167,112 @@ def relative_rows(name, record):
                 )
 
 
-def _activity_rows(name, payload):
+def _decoded_payload(source: object) -> dict[object, object]:
+    try:
+        payload = decode_payload(source)
+    except ValueError as exc:
+        raise UnreadableMeasurementPayloadError from exc
+    if not isinstance(payload, dict):
+        raise UnreadableMeasurementPayloadError
+    return cast(dict[object, object], payload)
+
+
+def _relative_payload_rows(
+    name: str, payload: Mapping[object, object], record: Mapping[str, object]
+) -> Iterator[tuple[object, ...]]:
+    if name in ("activity_day_intervals", "activity_day_units"):
+        yield from _activity_rows(name, payload)
+        return
+    if name == "stress_calibration_bins":
+        yield from _stress_rows(payload, record)
+        return
+    if name == "ecg_samples":
+        yield from _ecg_rows(payload, record)
+        return
+    if name == "exercise_laps":
+        yield from _exercise_laps(payload)
+    else:
+        for service in measurement_list(payload.get("data")):
+            if not isinstance(service, dict):
+                raise UnreadableMeasurementPayloadError
+
+
+def relative_rows(name: str, record: Mapping[str, object]) -> Iterator[tuple[object, ...]]:
+    """Yield ordered rows without inventing absolute point timestamps."""
+    table = next(table for (_, table_name), table in RELATIVE_TABLES.items() if table_name == name)
+    source = record.get(table.source)
+    if name in ("running_dynamics_points", "running_dynamics_ratings"):
+        points, ratings = project_myotest_workout(source)
+        yield from points if name == "running_dynamics_points" else ratings
+    elif source is not None:
+        yield from _relative_payload_rows(name, _decoded_payload(source), record)
+
+
+_DAY_MS = 86_400_000
+_FLOAT_MAX_EXPONENT = 1023
+
+
+def _valid_activity_values(values: tuple[object, ...], *, intervals: bool) -> bool:
+    if any(type(value) is not int or value < 0 or value > _DAY_MS for value in values):
+        return False
+    values = cast(tuple[int, ...], values)
+    if intervals:
+        return values[1] > values[0] and values[2] == values[1] - values[0]
+    return values[1] != 0 and values[0] + values[1] <= _DAY_MS
+
+
+def _activity_rows(name: str, payload: Mapping[object, object]) -> Iterator[tuple[object, ...]]:
     intervals = name == "activity_day_intervals"
     collection = payload.get("mActivityList" if intervals else "mUnitDataList")
     if collection is None:
         return
-    for index, item in enumerate(_list(collection)):
+    for index, item in enumerate(measurement_list(collection)):
         if not isinstance(item, dict):
             continue
+        item = cast(dict[object, object], item)
         keys = ("mStartTime", "mEndTime", "mDuration") if intervals else ("mStartTime", "mTimeUnit")
         values = tuple(item.get(key) for key in keys)
-        if any(type(value) is not int or value < 0 or value > 86_400_000 for value in values):
-            continue
-        if intervals and (values[1] <= values[0] or values[2] != values[1] - values[0]):
-            continue
-        if not intervals and (values[1] == 0 or values[0] + values[1] > 86_400_000):
+        if not _valid_activity_values(values, intervals=intervals):
             continue
         yield index, *values
     return
 
 
-def _stress_rows(payload, record):
+def _stress_rows(
+    payload: Mapping[object, object], record: Mapping[str, object]
+) -> Iterator[tuple[object, ...]]:
     version = payload.get("version")
     base_hr, decay_time = record.get("base_hr"), record.get("decay_time")
     if type(version) is not int or any(
         value is not None and type(value) is not int for value in (base_hr, decay_time)
     ):
-        raise UnreadableMeasurementPayload
+        raise UnreadableMeasurementPayloadError
     for series in ("values", "pwa"):
         if series == "pwa" and series not in payload:
             continue
-        for index, value in enumerate(_list(payload.get(series))):
+        for index, value in enumerate(measurement_list(payload.get(series))):
             if type(value) is not int:
-                raise UnreadableMeasurementPayload
+                raise UnreadableMeasurementPayloadError
             yield series, index, value, version, base_hr, decay_time
 
 
-def _ecg_rows(payload, record):
+def _ecg_duration_matches(
+    record: Mapping[str, object], values: list[object], frequency: int | float
+) -> bool:
+    start, end = record.get("start_time"), record.get("end_time")
+    return (
+        type(record.get("sample_count")) is int
+        and record["sample_count"] == len(values)
+        and type(start) is int
+        and type(end) is int
+        and abs((end - start) - len(values) * 1000 / frequency) <= 1000 / frequency
+    )
+
+
+def _ecg_timing(
+    record: Mapping[str, object], values: list[object]
+) -> tuple[int | float | None, float | None]:
     frequency = record.get("sample_frequency")
-    values = _list(payload.get("chart_values"))
     step = None
     try:
         if (
@@ -233,20 +281,20 @@ def _ecg_rows(payload, record):
             or frequency <= 0
         ):
             frequency = None
-        elif math.isfinite(1000 / frequency):
-            start, end = record.get("start_time"), record.get("end_time")
-            if (
-                type(record.get("sample_count")) is int
-                and record["sample_count"] == len(values)
-                and type(start) is int
-                and type(end) is int
-                and abs((end - start) - len(values) * 1000 / frequency) <= 1000 / frequency
-            ):
-                step = 1000 / frequency
+        elif math.isfinite(1000 / frequency) and _ecg_duration_matches(record, values, frequency):
+            step = 1000 / frequency
     except OverflowError:
-        if type(frequency) is int and frequency.bit_length() > 1023:
+        if type(frequency) is int and frequency.bit_length() > _FLOAT_MAX_EXPONENT:
             frequency = None
+    return cast(int | float | None, frequency), step
+
+
+def _ecg_rows(
+    payload: Mapping[object, object], record: Mapping[str, object]
+) -> Iterator[tuple[object, ...]]:
+    values = measurement_list(payload.get("chart_values"))
+    frequency, step = _ecg_timing(record, values)
     for index, value in enumerate(values):
         if not is_measurement_number(value):
-            raise UnreadableMeasurementPayload
+            raise UnreadableMeasurementPayloadError
         yield index, value, frequency, index * step if step is not None else None

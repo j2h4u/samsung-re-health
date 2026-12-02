@@ -5,7 +5,7 @@ import os
 import subprocess
 import uuid
 
-from scripts.smoke_wheel_mcp import _recv_json, _responses, _send_json
+from scripts.smoke_wheel_mcp import _recv_json, _responses, _send_json, _stop_process
 
 
 def main() -> None:
@@ -82,18 +82,7 @@ def main() -> None:
             if json.loads(status["content"][0]["text"])["health_access_token_present"] is not False:
                 raise RuntimeError("Container MCP status unexpectedly reports an access token")
         finally:
-            if proc.stdin:
-                proc.stdin.close()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            reader.join()
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
+            _stop_process(proc, reader, terminate=False, timeout=10)
     finally:
         subprocess.run(
             ["docker", "rm", "--force", container], env=env, check=False, capture_output=True

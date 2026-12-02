@@ -9,33 +9,47 @@ from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .projection_limits import DEADLINE_SECONDS
 from .sql_datasets import dataset_rows, sql_datasets
-from .sql_execution import SqlTable, execute_sql
+from .sql_execution import SqlResult, SqlTable, execute_sql
+
+_MAX_SQL_BYTES = 4096
+_MAX_TABLES = 4
+_MAX_TABLE_NAME = 100
+_MAX_INSTANT_LENGTH = 40
+
+
+def _valid_tables(tables: list[str]) -> bool:
+    return (
+        isinstance(tables, list)
+        and 1 <= len(tables) <= _MAX_TABLES
+        and all(isinstance(name, str) and len(name) <= _MAX_TABLE_NAME for name in tables)
+        and len(set(tables)) == len(tables)
+    )
+
+
+def _valid_instant(value: str) -> bool:
+    return isinstance(value, str) and len(value) <= _MAX_INSTANT_LENGTH
 
 
 def validate_request(sql: str, tables: list[str], since: str, until: str) -> None:
     try:
-        valid_sql = isinstance(sql, str) and bool(sql.strip()) and len(sql.encode("utf-8")) <= 4096
+        valid_sql = (
+            isinstance(sql, str)
+            and bool(sql.strip())
+            and len(sql.encode("utf-8")) <= _MAX_SQL_BYTES
+        )
     except UnicodeError:
         valid_sql = False
     if not valid_sql:
         raise UsageError("SQL must be non-empty and at most 4096 bytes")
-    if (
-        not isinstance(tables, list)
-        or not 1 <= len(tables) <= 4
-        or any(not isinstance(name, str) or len(name) > 100 for name in tables)
-        or len(set(tables)) != len(tables)
-    ):
+    if not _valid_tables(tables):
         raise UsageError("tables must contain 1 to 4 distinct table names")
-    if (
-        not isinstance(since, str)
-        or not isinstance(until, str)
-        or len(since) > 40
-        or len(until) > 40
-    ):
+    if not _valid_instant(since) or not _valid_instant(until):
         raise UsageError("since and until must be ISO-8601 dates or timestamps")
 
 
-def query(config: HealthConfig, *, sql: str, tables: list[str], since: str, until: str) -> dict:
+def query(
+    config: HealthConfig, *, sql: str, tables: list[str], since: str, until: str
+) -> SqlResult:
     deadline = time.monotonic() + DEADLINE_SECONDS
     validate_request(sql, tables, since, until)
     try:

@@ -4,15 +4,68 @@ from __future__ import annotations
 
 import contextlib
 from collections import defaultdict
+from collections.abc import Hashable, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from statistics import fmean, pstdev, stdev
+from typing import NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 from .cache import HealthCache
-from .semantics import SCALAR_MISSING_VALUES, field_semantics
+from .measurement_values import numeric_field_values
+from .semantics import SCALAR_MISSING_VALUES, FieldSemantics, ValidRange, field_semantics
 
 TZ = ZoneInfo("UTC")
 MAX_MS = 9_223_372_036_854_775_807
+MONTHS_PER_YEAR = 12
+ALL_SOURCES = -2
+AWAKE_STAGE = 40001
+REM_STAGE = 40004
+
+
+class FieldValidation(TypedDict):
+    status: str
+    checked_count: int
+    unchecked_count: int
+    violation_count: int
+    rule: NotRequired[dict[str, object]]
+
+
+class FieldSummary(TypedDict):
+    observed_count: int
+    missing_count: int
+    null_count: int
+    types: list[str]
+    statistics: dict[str, object]
+    provenance: Mapping[str, object]
+    meaning: NotRequired[str]
+    unit: NotRequired[str]
+    enum: NotRequired[dict[int, str]]
+    enum_exhaustive: NotRequired[bool]
+    valid_range: NotRequired[ValidRange]
+    max_length: NotRequired[int]
+    validation: NotRequired[FieldValidation]
+
+
+class GenericCoverage(TypedDict):
+    observed_fields: int
+    analyzed_fields: int
+    ignored_fields: list[str]
+    coverage_percent: float
+    officially_documented_fields: int
+    official_schema_convention_fields: int
+    apk_documented_fields: int
+    open_source_documented_fields: int
+    raw_observed_fields: int
+    validation: dict[str, object]
+
+
+class GenericAnalysis(TypedDict):
+    analysis: str
+    manifest_id: str
+    events: int
+    fields: dict[str, FieldSummary]
+    coverage: GenericCoverage
 
 
 def _round(value: float) -> float:
@@ -44,34 +97,46 @@ def _is_sensitive_field(key: str) -> bool:
     )
 
 
-def _validate_field(documented: dict, non_null: list) -> dict:
+def _range_validation(rule: ValidRange, values: list[object]) -> tuple[dict[str, object], int, int]:
+    checked = [
+        value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+    violations = sum(
+        (rule["minimum"] is not None and float(value) < rule["minimum"])
+        or (rule["maximum"] is not None and float(value) > rule["maximum"])
+        for value in checked
+    )
+    return dict(rule), len(checked), violations
+
+
+def _enum_validation(
+    enum: dict[int, str], values: list[object]
+) -> tuple[dict[str, object], int, int]:
+    checked = [value for value in values if isinstance(value, (str, int, float, bool))]
+    return (
+        {"allowed_values": sorted(enum)},
+        len(checked),
+        sum(value not in enum for value in checked),
+    )
+
+
+def _validate_field(documented: FieldSemantics, non_null: list[object]) -> FieldValidation:
     validation_rule: dict[str, object] | None = None
     violation_count = 0
     checked_count = 0
     if "valid_range" in documented:
-        rule = documented["valid_range"]
-        checked = [
-            value
-            for value in non_null
-            if isinstance(value, (int, float)) and not isinstance(value, bool)
-        ]
-        checked_count = len(checked)
-        violation_count = sum(
-            (rule["minimum"] is not None and float(value) < rule["minimum"])
-            or (rule["maximum"] is not None and float(value) > rule["maximum"])
-            for value in checked
+        validation_rule, checked_count, violation_count = _range_validation(
+            documented["valid_range"], non_null
         )
-        validation_rule = dict(rule)
     elif "max_length" in documented:
         checked = [value for value in non_null if isinstance(value, str)]
         checked_count = len(checked)
         violation_count = sum(len(value) > documented["max_length"] for value in checked)
         validation_rule = {"maximum_length": documented["max_length"]}
     elif "enum" in documented and documented.get("enum_exhaustive", True):
-        checked = [value for value in non_null if isinstance(value, (str, int, float, bool))]
-        checked_count = len(checked)
-        violation_count = sum(value not in documented["enum"] for value in checked)
-        validation_rule = {"allowed_values": sorted(documented["enum"])}
+        validation_rule, checked_count, violation_count = _enum_validation(
+            documented["enum"], non_null
+        )
     if validation_rule is not None:
         return {
             "status": "violations_found" if violation_count else "valid",
@@ -88,61 +153,80 @@ def _validate_field(documented: dict, non_null: list) -> dict:
     }
 
 
-def _field_statistics(key: str, non_null: list[object], numeric: list[float]) -> dict:
-    if _is_sensitive_field(key):
-        statistics = {"count": len(non_null), "values_redacted": True}
-        with contextlib.suppress(TypeError):
-            statistics["unique_count"] = len(set(non_null))
-    elif numeric and len(numeric) == len(non_null):
-        statistics = {
-            "count": len(numeric),
-            "sum": _round(sum(numeric)),
-            "mean": _round(fmean(numeric)),
-            "population_standard_deviation": _round(pstdev(numeric)),
-            "sample_standard_deviation": _round(stdev(numeric)) if len(numeric) > 1 else None,
-            "minimum": _round(min(numeric)),
-            "maximum": _round(max(numeric)),
-            "latest": _round(numeric[-1]),
+def _numeric_statistics(numeric: list[float]) -> dict[str, object]:
+    return {
+        "count": len(numeric),
+        "sum": _round(sum(numeric)),
+        "mean": _round(fmean(numeric)),
+        "population_standard_deviation": _round(pstdev(numeric)),
+        "sample_standard_deviation": _round(stdev(numeric)) if len(numeric) > 1 else None,
+        "minimum": _round(min(numeric)),
+        "maximum": _round(max(numeric)),
+        "latest": _round(numeric[-1]),
+    }
+
+
+def _collection_statistics(non_null: list[object]) -> dict[str, object]:
+    if non_null and all(isinstance(value, dict) for value in non_null):
+        objects = cast(list[dict[str, object]], non_null)
+        return {
+            "count": len(non_null),
+            "object_keys": sorted({nested_key for value in objects for nested_key in value}),
         }
-    elif non_null and all(isinstance(value, bool) for value in non_null):
-        statistics = {
+    if non_null and all(isinstance(value, list) for value in non_null):
+        arrays = cast(list[list[object]], non_null)
+        return {
+            "count": len(non_null),
+            "element_count": sum(len(value) for value in arrays),
+        }
+    return {"count": len(non_null)}
+
+
+def _nonnumeric_statistics(non_null: list[object]) -> dict[str, object]:
+    if non_null and all(isinstance(value, bool) for value in non_null):
+        return {
             "count": len(non_null),
             "true": sum(value is True for value in non_null),
             "false": sum(value is False for value in non_null),
         }
-    elif non_null and all(isinstance(value, str) for value in non_null):
-        statistics = {
+    if non_null and all(isinstance(value, str) for value in non_null):
+        return {
             "count": len(non_null),
-            "unique_count": len(set(non_null)),
+            "unique_count": len(set(cast(list[str], non_null))),
             "values_redacted": True,
         }
-    elif non_null and all(isinstance(value, dict) for value in non_null):
-        statistics = {
-            "count": len(non_null),
-            "object_keys": sorted({nested_key for value in non_null for nested_key in value}),
-        }
-    elif non_null and all(isinstance(value, list) for value in non_null):
-        statistics = {
-            "count": len(non_null),
-            "element_count": sum(len(value) for value in non_null),
-        }
-    else:
-        statistics = {"count": len(non_null)}
-    return statistics
+    return _collection_statistics(non_null)
 
 
-def _field_summary(manifest_id: str, key: str, observed: list[object], record_count: int) -> dict:
+def _field_statistics(key: str, non_null: list[object], numeric: list[float]) -> dict[str, object]:
+    if _is_sensitive_field(key):
+        statistics: dict[str, object] = {"count": len(non_null), "values_redacted": True}
+        with contextlib.suppress(TypeError):
+            statistics["unique_count"] = len(set(cast(list[Hashable], non_null)))
+        return statistics
+    if numeric and len(numeric) == len(non_null):
+        return _numeric_statistics(numeric)
+    return _nonnumeric_statistics(non_null)
+
+
+def _numeric_values(values: list[object]) -> list[float]:
+    return [
+        float(value)
+        for value in values
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+
+
+def _field_summary(
+    manifest_id: str, key: str, observed: list[object], record_count: int
+) -> FieldSummary:
     if (missing_value := SCALAR_MISSING_VALUES.get((manifest_id, key))) is not None:
         observed = [None if value == missing_value else value for value in observed]
     non_null = [value for value in observed if value is not None]
     type_names = sorted({type(value).__name__ for value in non_null})
-    numeric = [
-        float(value)
-        for value in non_null
-        if isinstance(value, (int, float)) and not isinstance(value, bool)
-    ]
+    numeric = _numeric_values(non_null)
     statistics = _field_statistics(key, non_null, numeric)
-    result = {
+    result: FieldSummary = {
         "observed_count": len(observed),
         "missing_count": record_count - len(observed),
         "null_count": sum(value is None for value in observed),
@@ -156,15 +240,25 @@ def _field_summary(manifest_id: str, key: str, observed: list[object], record_co
     }
     documented = field_semantics(manifest_id, key)
     if documented is not None:
-        result.update(documented)
+        cast(dict[str, object], result).update(documented)
         result["validation"] = _validate_field(documented, non_null)
     return result
 
 
+def _has_numeric_interval(record: dict[str, object]) -> bool:
+    start, end = record.get("start_time"), record.get("end_time")
+    return (
+        isinstance(start, (int, float))
+        and not isinstance(start, bool)
+        and isinstance(end, (int, float))
+        and not isinstance(end, bool)
+    )
+
+
 def _session_relationship_validation(
-    manifest_id: str, records: list[dict], observed_keys: list[str]
-) -> list[dict]:
-    relationship_validation = []
+    manifest_id: str, records: list[dict[str, object]], observed_keys: list[str]
+) -> list[dict[str, object]]:
+    relationship_validation: list[dict[str, object]] = []
     start_semantics = field_semantics(manifest_id, "start_time")
     end_semantics = field_semantics(manifest_id, "end_time")
     has_official_session_bounds = (
@@ -178,28 +272,40 @@ def _session_relationship_validation(
         and "start_time" in observed_keys
         and "end_time" in observed_keys
     ):
-        comparable = [
-            record
-            for record in records
-            if isinstance(record.get("start_time"), (int, float))
-            and not isinstance(record.get("start_time"), bool)
-            and isinstance(record.get("end_time"), (int, float))
-            and not isinstance(record.get("end_time"), bool)
-        ]
+        comparable = [record for record in records if _has_numeric_interval(record)]
         relationship_validation.append(
             {
                 "rule": "end_time >= start_time",
                 "checked_count": len(comparable),
                 "unchecked_count": len(records) - len(comparable),
                 "violation_count": sum(
-                    record["end_time"] < record["start_time"] for record in comparable
+                    cast(int | float, record["end_time"]) < cast(int | float, record["start_time"])
+                    for record in comparable
                 ),
             }
         )
     return relationship_validation
 
 
-def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
+def _validation_coverage(
+    fields: dict[str, FieldSummary], relationships: list[dict[str, object]]
+) -> dict[str, object]:
+    validations = [field["validation"] for field in fields.values() if "validation" in field]
+    return {
+        "fields_with_applicable_rule": sum(
+            item["status"] != "no_encoded_rule" for item in validations
+        ),
+        "fields_without_encoded_rule": sum(
+            item["status"] == "no_encoded_rule" for item in validations
+        ),
+        "checked_values": sum(item["checked_count"] for item in validations),
+        "unchecked_values": sum(item["unchecked_count"] for item in validations),
+        "violation_count": sum(item["violation_count"] for item in validations),
+        "relationship_rules": relationships,
+    }
+
+
+def summarize_generic(manifest_id: str, records: list[dict[str, object]]) -> GenericAnalysis:
     """Provide useful numeric statistics without assuming a fixed Samsung schema."""
     observed_keys = sorted({key for record in records for key in record})
     fields = {
@@ -213,8 +319,7 @@ def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
     }
     status_counts: dict[str, int] = defaultdict(int)
     for field in fields.values():
-        status_counts[field["provenance"]["status"]] += 1
-    validations = [field["validation"] for field in fields.values() if "validation" in field]
+        status_counts[cast(str, field["provenance"]["status"])] += 1
     relationship_validation = _session_relationship_validation(manifest_id, records, observed_keys)
     return {
         "analysis": "generic",
@@ -231,18 +336,7 @@ def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
             "apk_documented_fields": status_counts["apk_decompiled"],
             "open_source_documented_fields": status_counts["open_source"],
             "raw_observed_fields": status_counts["raw_observed"],
-            "validation": {
-                "fields_with_applicable_rule": sum(
-                    item["status"] != "no_encoded_rule" for item in validations
-                ),
-                "fields_without_encoded_rule": sum(
-                    item["status"] == "no_encoded_rule" for item in validations
-                ),
-                "checked_values": sum(item["checked_count"] for item in validations),
-                "unchecked_values": sum(item["unchecked_count"] for item in validations),
-                "violation_count": sum(item["violation_count"] for item in validations),
-                "relationship_rules": relationship_validation,
-            },
+            "validation": _validation_coverage(fields, relationship_validation),
         },
     }
 
@@ -268,12 +362,12 @@ def period_bounds(
         while month < 1:
             month += 12
             year -= 1
-        while month > 12:
+        while month > MONTHS_PER_YEAR:
             month -= 12
             year += 1
         start = datetime(year, month, 1, tzinfo=target_tz)
-        next_month = 1 if month == 12 else month + 1
-        next_year = year + 1 if month == 12 else year
+        next_month = 1 if month == MONTHS_PER_YEAR else month + 1
+        next_year = year + 1 if month == MONTHS_PER_YEAR else year
         end = datetime(next_year, next_month, 1, tzinfo=target_tz)
     else:
         start_day = anchor_date - timedelta(days=anchor_date.weekday()) + timedelta(weeks=offset)
@@ -286,24 +380,34 @@ def _period_week(day: date, tz: ZoneInfo | None = None) -> tuple[int, int]:
     return period_bounds("week", day, tz=tz)
 
 
-def summarize_activity(rows: list[dict]) -> dict:
-    observed_days = {int(row.get("day_time", row.get("start_time", 0))) for row in rows}
-    by_day: dict[int, dict] = {}
+def summarize_activity(rows: list[dict[str, object]]) -> dict[str, object]:
+    observed_days = {
+        int(cast(int | float | str, row.get("day_time", row.get("start_time", 0)))) for row in rows
+    }
+    by_day: dict[int, dict[str, object]] = {}
     for row in rows:
-        day = int(row.get("day_time", row.get("start_time", 0)))
-        if row.get("source_type") != -2:
+        day = int(cast(int | float | str, row.get("day_time", row.get("start_time", 0))))
+        if row.get("source_type") != ALL_SOURCES:
             continue
         current = by_day.get(day)
-        if current is None or int(row.get("update_time", 0)) >= int(current.get("update_time", 0)):
+        if current is None or int(cast(int | float | str, row.get("update_time", 0))) >= int(
+            cast(int | float | str, current.get("update_time", 0))
+        ):
             by_day[day] = row
     return {
         "days_with_data": len(by_day),
         "days_without_authoritative_all_sources": len(observed_days - set(by_day)),
         "distance_km": round(
-            sum(float(row.get("distance", 0)) for row in by_day.values()) / 1000, 3
+            sum(float(cast(int | float | str, row.get("distance", 0))) for row in by_day.values())
+            / 1000,
+            3,
         ),
-        "steps": int(sum(float(row.get("count", 0)) for row in by_day.values())),
-        "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in by_day.values()), 1),
+        "steps": int(
+            sum(float(cast(int | float | str, row.get("count", 0))) for row in by_day.values())
+        ),
+        "calories_kcal": round(
+            sum(float(cast(int | float | str, row.get("calorie", 0))) for row in by_day.values()), 1
+        ),
         "calculations": {
             "daily_selection": {
                 "kind": "official_aggregation_selection",
@@ -319,63 +423,73 @@ def summarize_activity(rows: list[dict]) -> dict:
     }
 
 
-def compare_activity(current: dict, previous: dict) -> dict:
-    diff = current["distance_km"] - previous["distance_km"]
+def compare_activity(current: dict[str, object], previous: dict[str, object]) -> dict[str, object]:
+    diff = cast(float, current["distance_km"]) - cast(float, previous["distance_km"])
     return {
         "previous_distance_km": previous["distance_km"],
         "previous_days_with_data": previous["days_with_data"],
         "difference_km": round(diff, 3),
-        "change_percent": round(100 * diff / previous["distance_km"], 1)
+        "change_percent": round(100 * diff / cast(float, previous["distance_km"]), 1)
         if previous["distance_km"]
         else None,
         "more_than_previous": diff > 0,
     }
 
 
-def summarize_exercise(rows: list[dict]) -> dict:
-    weighted = [
+def _weighted_heart_rates(rows: list[dict[str, object]]) -> list[tuple[float, float]]:
+    return [
         (
-            float(row["mean_heart_rate"]),
+            float(cast(int | float, row["mean_heart_rate"])),
             float(
-                row.get(
-                    "duration",
-                    max(1, row.get("end_time", 0) - row.get("start_time", 0)),
+                cast(
+                    int | float | str,
+                    row.get(
+                        "duration",
+                        max(
+                            1,
+                            cast(int | float, row.get("end_time", 0))
+                            - cast(int | float, row.get("start_time", 0)),
+                        ),
+                    ),
                 )
             ),
         )
         for row in rows
         if isinstance(row.get("mean_heart_rate"), (int, float))
     ]
+
+
+def _exercise_heart_rate(rows: list[dict[str, object]]) -> dict[str, object]:
+    weighted = _weighted_heart_rates(rows)
     total_weight = sum(weight for _, weight in weighted)
-    mins = [
-        float(row["min_heart_rate"])
-        for row in rows
-        if isinstance(row.get("min_heart_rate"), (int, float))
-    ]
-    maxs = [
-        float(row["max_heart_rate"])
-        for row in rows
-        if isinstance(row.get("max_heart_rate"), (int, float))
-    ]
+    mins = numeric_field_values(rows, "min_heart_rate")
+    maxs = numeric_field_values(rows, "max_heart_rate")
+    if not weighted or not total_weight:
+        return {"available": False}
+    return {
+        "events_with_heart_rate": len(weighted),
+        "duration_weighted_mean_bpm": round(
+            sum(value * weight for value, weight in weighted) / total_weight, 1
+        ),
+        "minimum_bpm": min(mins) if mins else None,
+        "maximum_bpm": max(maxs) if maxs else None,
+    }
+
+
+def summarize_exercise(rows: list[dict[str, object]]) -> dict[str, object]:
     return {
         "analysis": "exercise",
         "events": len(rows),
-        "duration_minutes": round(sum(float(row.get("duration", 0)) for row in rows) / 60_000, 1),
-        "distance_km": round(sum(float(row.get("distance", 0)) for row in rows) / 1000, 3),
-        "calories_kcal": round(sum(float(row.get("calorie", 0)) for row in rows), 1),
-        "heart_rate": (
-            {
-                "events_with_heart_rate": len(weighted),
-                "duration_weighted_mean_bpm": round(
-                    sum(value * weight for value, weight in weighted) / total_weight,
-                    1,
-                ),
-                "minimum_bpm": min(mins) if mins else None,
-                "maximum_bpm": max(maxs) if maxs else None,
-            }
-            if weighted and total_weight
-            else {"available": False}
+        "duration_minutes": round(
+            sum(float(cast(int | float | str, row.get("duration", 0))) for row in rows) / 60_000, 1
         ),
+        "distance_km": round(
+            sum(float(cast(int | float | str, row.get("distance", 0))) for row in rows) / 1000, 3
+        ),
+        "calories_kcal": round(
+            sum(float(cast(int | float | str, row.get("calorie", 0))) for row in rows), 1
+        ),
+        "heart_rate": _exercise_heart_rate(rows),
         "calculations": {
             "events": {
                 "kind": "derived_basic",
@@ -411,9 +525,26 @@ def summarize_exercise(rows: list[dict]) -> dict:
     }
 
 
-def _valid_sleep_stages(start: int, end: int, stages: list[dict], stage_names: dict[int, str]):
+SleepStage = tuple[dict[str, object], int, float, float]
+
+
+class Hypnogram(TypedDict):
+    minutes: dict[str, float]
+    asleep: float
+    in_bed: float
+    awake_periods: int
+    rem_periods: int
+    covered_stage_minutes: float
+    invalid_stage_values: int
+    invalid_stage_intervals: int
+    stage_interval_overlap_count: int
+
+
+def _valid_sleep_stages(
+    start: int, end: int, stages: list[dict[str, object]], stage_names: dict[int, str]
+) -> tuple[list[SleepStage], dict[str, float], int, int]:
     minutes = dict.fromkeys(stage_names.values(), 0.0)
-    valid_stages: list[tuple[dict, int, float, float]] = []
+    valid_stages: list[SleepStage] = []
     invalid_stage_values = invalid_stage_intervals = 0
     for row in stages:
         stage_code = row.get("stage")
@@ -444,7 +575,16 @@ def _valid_sleep_stages(start: int, end: int, stages: list[dict], stage_names: d
     return valid_stages, minutes, invalid_stage_values, invalid_stage_intervals
 
 
-def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
+def _stage_periods(ordered: list[SleepStage], code: int) -> int:
+    return sum(
+        1
+        for index, current in enumerate(ordered)
+        if current[1] == code
+        and (index == 0 or ordered[index - 1][1] != code or current[2] > ordered[index - 1][3])
+    )
+
+
+def reconcile_sleep_stages(start: int, end: int, stages: list[dict[str, object]]) -> Hypnogram:
     """Summarize valid stages clipped to the selected sleep session."""
     stage_names = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
     valid_stages, minutes, invalid_stage_values, invalid_stage_intervals = _valid_sleep_stages(
@@ -454,18 +594,8 @@ def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
     asleep = sum(minutes[key] for key in ("light", "deep", "rem"))
     in_bed = max(0, end - start) / 60_000
     ordered = sorted(valid_stages, key=lambda item: item[2])
-    awake_periods = sum(
-        1
-        for index, current in enumerate(ordered)
-        if current[1] == 40001
-        and (index == 0 or ordered[index - 1][1] != 40001 or current[2] > ordered[index - 1][3])
-    )
-    rem_periods = sum(
-        1
-        for index, current in enumerate(ordered)
-        if current[1] == 40004
-        and (index == 0 or ordered[index - 1][1] != 40004 or current[2] > ordered[index - 1][3])
-    )
+    awake_periods = _stage_periods(ordered, AWAKE_STAGE)
+    rem_periods = _stage_periods(ordered, REM_STAGE)
     merged_stage_intervals: list[list[float]] = []
     stage_interval_overlap_count = 0
     for _, _, interval_start, interval_end in ordered:
@@ -493,55 +623,73 @@ def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
     }
 
 
-def _latest_sleep_episode(records: list[dict]) -> tuple[dict, int, int, object]:
-    record = max(records, key=lambda row: row.get("end_time", row.get("start_time", 0)))
-    start = int(record.get("start_time", 0))
-    end = int(record.get("end_time", start))
+def _latest_sleep_episode(
+    records: list[dict[str, object]],
+) -> tuple[dict[str, object], int, int, object]:
+    record = max(
+        records, key=lambda row: cast(int | float, row.get("end_time", row.get("start_time", 0)))
+    )
+    start = int(cast(int | float | str, record.get("start_time", 0)))
+    end = int(cast(int | float | str, record.get("end_time", start)))
     sleep_id = record.get("datauuid") or record.get("sleep_id")
     return record, start, end, sleep_id
 
 
-def _matching_sleep_stages(stages: list[dict], sleep_id: object) -> list[dict]:
+def _matching_sleep_stages(
+    stages: list[dict[str, object]], sleep_id: object
+) -> list[dict[str, object]]:
     return [row for row in stages if not sleep_id or row.get("sleep_id") == sleep_id]
 
 
-def _sleep_vital_values(rows: list[dict], field: str) -> list[float]:
-    return [float(row[field]) for row in rows if isinstance(row.get(field), (int, float))]
-
-
-def _previous_sleep_episodes(records: list[dict], start: int) -> list[dict]:
+def _previous_sleep_episodes(
+    records: list[dict[str, object]], start: int
+) -> list[dict[str, object]]:
     return sorted(
-        (row for row in records if row.get("end_time", 0) < start),
-        key=lambda row: row.get("end_time", 0),
+        (row for row in records if cast(int | float, row.get("end_time", 0)) < start),
+        key=lambda row: cast(int | float, row.get("end_time", 0)),
         reverse=True,
     )[:7]
 
 
-def _sleep_episode_bounds(records: list[dict]) -> tuple[int, int]:
+def _sleep_episode_bounds(records: list[dict[str, object]]) -> tuple[int, int]:
     return (
-        min(int(row.get("start_time", 0)) for row in records),
-        max(int(row.get("end_time", 0)) for row in records),
+        min(int(cast(int | float | str, row.get("start_time", 0))) for row in records),
+        max(int(cast(int | float | str, row.get("end_time", 0))) for row in records),
     )
 
 
+def _is_asleep_stage(row: dict[str, object]) -> bool:
+    return isinstance(row.get("stage"), int) and row.get("stage") in {40002, 40003, 40004}
+
+
 def _sleep_baseline(
-    previous_source_records: list[dict], prior_stages: list[dict], asleep: float
-) -> dict:
+    previous_source_records: list[dict[str, object]],
+    prior_stages: list[dict[str, object]],
+    asleep: float,
+) -> dict[str, object]:
     asleep_by_id: dict[str, float] = defaultdict(float)
     for row in prior_stages:
-        if isinstance(row.get("stage"), int) and row.get("stage") in {
-            40002,
-            40003,
-            40004,
-        }:
+        if _is_asleep_stage(row):
             asleep_by_id[str(row.get("sleep_id"))] += (
-                max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
+                max(
+                    0,
+                    cast(int | float, row.get("end_time", 0))
+                    - cast(int | float, row.get("start_time", 0)),
+                )
+                / 60_000
             )
-    prior_asleep = []
-    prior_efficiency = []
+    prior_asleep: list[float] = []
+    prior_efficiency: list[float] = []
     for row in previous_source_records:
         value = asleep_by_id.get(str(row.get("datauuid") or row.get("sleep_id")), 0)
-        bed = max(0, row.get("end_time", 0) - row.get("start_time", 0)) / 60_000
+        bed = (
+            max(
+                0,
+                cast(int | float, row.get("end_time", 0))
+                - cast(int | float, row.get("start_time", 0)),
+            )
+            / 60_000
+        )
         if value:
             prior_asleep.append(value)
             if bed:
@@ -561,7 +709,13 @@ def _sleep_baseline(
     }
 
 
-def _sleep_field_coverage(source_record, stages, heart, oxygen_rows, snores):
+def _sleep_field_coverage(
+    source_record: dict[str, object],
+    stages: list[dict[str, object]],
+    heart: list[dict[str, object]],
+    oxygen_rows: list[dict[str, object]],
+    snores: list[dict[str, object]],
+) -> tuple[dict[str, GenericAnalysis], dict[str, object]]:
     sources = {
         "com.samsung.health.sleep": [source_record],
         "com.samsung.health.sleep_stage": stages,
@@ -587,7 +741,7 @@ def _sleep_field_coverage(source_record, stages, heart, oxygen_rows, snores):
     open_source_field_count = sum(
         item["coverage"]["open_source_documented_fields"] for item in field_analysis.values()
     )
-    coverage = {
+    coverage: dict[str, object] = {
         "observed_fields": observed_field_count,
         "analyzed_fields": observed_field_count,
         "ignored_fields": [],
@@ -605,20 +759,33 @@ def _sleep_field_coverage(source_record, stages, heart, oxygen_rows, snores):
     return field_analysis, coverage
 
 
+@dataclass
+class SleepSources:
+    source_record: dict[str, object]
+    stages: list[dict[str, object]]
+    heart: list[dict[str, object]]
+    heart_values: list[float]
+    oxygen_rows: list[dict[str, object]]
+    oxygen_values: list[float]
+    snores: list[dict[str, object]]
+
+
 def _summarize_sleep(
-    source_record,
-    stages,
-    heart,
-    heart_values,
-    oxygen_rows,
-    oxygen_values,
-    snores,
-    hypnogram,
-    baseline,
-    start,
-    end,
-    tz,
-):
+    sources: SleepSources,
+    hypnogram: Hypnogram,
+    baseline: dict[str, object],
+    bounds: tuple[int, int],
+    tz: ZoneInfo,
+) -> dict[str, object]:
+    source_record, stages, heart, oxygen_rows, snores = (
+        sources.source_record,
+        sources.stages,
+        sources.heart,
+        sources.oxygen_rows,
+        sources.snores,
+    )
+    start, end = bounds
+    heart_values, oxygen_values = sources.heart_values, sources.oxygen_values
     asleep = hypnogram["asleep"]
     in_bed = hypnogram["in_bed"]
     field_analysis, coverage = _sleep_field_coverage(
@@ -781,25 +948,29 @@ class HealthAnalysisEngine:
         self.cache = cache
         self.tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
 
-    def generic(self, manifest_id: str, since_ms: int, until_ms: int) -> dict:
-        return summarize_generic(
-            manifest_id,
-            self.cache.records(manifest_id, since_ms=since_ms, until_ms=until_ms),
+    def generic(self, manifest_id: str, since_ms: int, until_ms: int) -> dict[str, object]:
+        return dict(
+            summarize_generic(
+                manifest_id,
+                self.cache.records(manifest_id, since_ms=since_ms, until_ms=until_ms),
+            )
         )
 
-    def generic_latest(self, manifest_id: str) -> dict:
+    def generic_latest(self, manifest_id: str) -> dict[str, object]:
         rows = self.cache.records(manifest_id, since_ms=0, until_ms=MAX_MS)
         if not rows:
-            return summarize_generic(manifest_id, [])
+            return dict(summarize_generic(manifest_id, []))
         latest = max(
             rows,
-            key=lambda row: row.get("end_time", row.get("start_time", row.get("update_time", 0))),
+            key=lambda row: cast(
+                int | float, row.get("end_time", row.get("start_time", row.get("update_time", 0)))
+            ),
         )
-        result = summarize_generic(manifest_id, [latest])
+        result: dict[str, object] = dict(summarize_generic(manifest_id, [latest]))
         result["event"] = "latest"
         return result
 
-    def sleep_latest(self) -> dict:
+    def sleep_latest(self) -> dict[str, object]:
         source_records = self.cache.records("com.samsung.health.sleep", since_ms=0, until_ms=MAX_MS)
         if not source_records:
             return {
@@ -816,42 +987,38 @@ class HealthAnalysisEngine:
         asleep = hypnogram["asleep"]
 
         heart = self.cache.records("com.samsung.health.heart_rate", since_ms=start, until_ms=end)
-        heart_values = _sleep_vital_values(heart, "heart_rate")
+        heart_values = numeric_field_values(heart, "heart_rate")
         oxygen_rows = self.cache.records(
             "com.samsung.health.oxygen_saturation", since_ms=start, until_ms=end
         )
-        oxygen_values = _sleep_vital_values(oxygen_rows, "spo2")
+        oxygen_values = numeric_field_values(oxygen_rows, "spo2")
         snores = self.cache.records(
             "com.samsung.shealth.sleep_snoring", since_ms=start, until_ms=end
         )
 
-        previous_source_records = _previous_sleep_episodes(source_records, start)
-        baseline = {"source_records": 0}
-        if previous_source_records:
-            baseline_start, baseline_end = _sleep_episode_bounds(previous_source_records)
-            prior_stages = self.cache.records(
-                "com.samsung.health.sleep_stage",
-                since_ms=baseline_start,
-                until_ms=baseline_end,
-            )
-            baseline = _sleep_baseline(previous_source_records, prior_stages, asleep)
-
         return _summarize_sleep(
-            source_record,
-            stages,
-            heart,
-            heart_values,
-            oxygen_rows,
-            oxygen_values,
-            snores,
+            SleepSources(
+                source_record, stages, heart, heart_values, oxygen_rows, oxygen_values, snores
+            ),
             hypnogram,
-            baseline,
-            start,
-            end,
+            self._previous_sleep_baseline(source_records, start, asleep),
+            (start, end),
             self.tz,
         )
 
-    def _activity_period(self, since_ms: int, until_ms: int) -> dict:
+    def _previous_sleep_baseline(
+        self, source_records: list[dict[str, object]], start: int, asleep: float
+    ) -> dict[str, object]:
+        previous = _previous_sleep_episodes(source_records, start)
+        if not previous:
+            return {"source_records": 0}
+        baseline_start, baseline_end = _sleep_episode_bounds(previous)
+        prior_stages = self.cache.records(
+            "com.samsung.health.sleep_stage", since_ms=baseline_start, until_ms=baseline_end
+        )
+        return _sleep_baseline(previous, prior_stages, asleep)
+
+    def _activity_period(self, since_ms: int, until_ms: int) -> dict[str, object]:
         rows = self.cache.records(
             "com.samsung.shealth.step_daily_trend", since_ms=since_ms, until_ms=until_ms
         )
@@ -859,8 +1026,8 @@ class HealthAnalysisEngine:
 
     def activity_interval(
         self, since_ms: int, until_ms: int, *, compare_previous: bool = False
-    ) -> dict:
-        result = {
+    ) -> dict[str, object]:
+        result: dict[str, object] = {
             "analysis": "activity",
             "since_ms": since_ms,
             "until_ms": until_ms,
@@ -870,19 +1037,19 @@ class HealthAnalysisEngine:
             width = until_ms - since_ms + 1
             previous = self._activity_period(since_ms - width, until_ms - width)
             result["comparison"] = compare_activity(result, previous)
-            result["calculations"]["comparison"] = {
+            cast(dict[str, object], result["calculations"])["comparison"] = {
                 "kind": "derived_basic",
                 "formula": "current period minus immediately preceding equal-width period; percent = 100 * difference / previous",
             }
         return result
 
-    def activity_week(self, day: date, *, compare_previous: bool = False) -> dict:
+    def activity_week(self, day: date, *, compare_previous: bool = False) -> dict[str, object]:
         since, until = _period_week(day, tz=self.tz)
         result = self.activity_interval(since, until, compare_previous=compare_previous)
         result["period"] = "week"
         return result
 
-    def exercise(self, since_ms: int, until_ms: int) -> dict:
+    def exercise(self, since_ms: int, until_ms: int) -> dict[str, object]:
         rows = self.cache.records(
             "com.samsung.health.exercise", since_ms=since_ms, until_ms=until_ms
         )

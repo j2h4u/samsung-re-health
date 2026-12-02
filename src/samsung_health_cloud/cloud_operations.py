@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 import httpx
 
@@ -19,9 +20,12 @@ from .exporter import JsonlExporter
 from .filters import filter_records
 from .scsp import ScspIdentity
 from .service import SamsungHealthService
-from .state import StateStore
-from .sync import CacheSynchronizer
+from .state import HealthState, StateStore
+from .sync import CacheSynchronizer, SyncError, SyncResult
 from .universal import resolve_manifest
+
+if TYPE_CHECKING:
+    from .models import DeviceProfile
 
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
 
@@ -38,10 +42,27 @@ SDK_CORE_IDS = frozenset(
 )
 
 
+class ExportSummary(TypedDict):
+    exported_manifests: int
+    failed_manifests: int
+    total_records: int
+    errors: list[SyncError]
+    error_count: NotRequired[int]
+
+
 @contextmanager
 def online_session(
-    store, master_state_path, profile, cache_path, max_download_mib, *, data, catalog
-):
+    store: StateStore,
+    master_state_path: Path,
+    profile: DeviceProfile,
+    cache_path: Path,
+    max_download_mib: int | None,
+    *,
+    data: bool,
+    catalog: bool,
+) -> Iterator[
+    tuple[HealthState, CloudDataClient | None, HealthCache | None, list[ManifestInfo] | None]
+]:
     """Initialize cloud access and keep its HTTP client alive for the operation."""
     with httpx.Client(timeout=90.0, follow_redirects=False) as http:
         state = cloud_service(
@@ -59,15 +80,15 @@ def online_session(
 
 
 def sync_manifests(
-    cache,
-    data_client,
-    cloud_authorization,
-    manifests,
+    cache: HealthCache,
+    data_client: CloudDataClient,
+    cloud_authorization: str,
+    manifests: list[ManifestInfo],
     *,
-    force=False,
-    max_age_ms=15 * 60 * 1000,
-    run_id=None,
-):
+    force: bool = False,
+    max_age_ms: int = 15 * 60 * 1000,
+    run_id: str | None = None,
+) -> SyncResult:
     return CacheSynchronizer(cache, data_client, cloud_authorization=cloud_authorization).sync(
         manifests, force=force, max_age_ms=max_age_ms, run_id=run_id
     )
@@ -80,7 +101,7 @@ def synchronize(
     max_download_mib: int | None,
     force: bool = False,
     run_id: str | None = None,
-) -> dict:
+) -> SyncResult:
     """Run a complete cloud sync using explicit configuration and operation options."""
     if max_download_mib is not None and max_download_mib < 1:
         raise UsageError("--max-download-mib must be positive")
@@ -125,9 +146,9 @@ def export_all(
     stop_on_error: bool,
     since_ms: int | None,
     until_ms: int | None,
-) -> dict:
+) -> ExportSummary:
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    summary: dict[str, Any] = {
+    summary: ExportSummary = {
         "exported_manifests": 0,
         "failed_manifests": 0,
         "total_records": 0,
@@ -176,7 +197,15 @@ def analysis_manifests(query: str, manifests: list[ManifestInfo]) -> list[Manife
     return [item for item in manifests if item.manifest_id in ids]
 
 
-def sdk_sync(service, cache, http_client, config, manifest_id, all_types, force):
+def sdk_sync(
+    service: SamsungHealthService,
+    cache: HealthCache,
+    http_client: httpx.Client,
+    config: HealthConfig,
+    manifest_id: str | None,
+    all_types: bool,
+    force: bool,
+) -> SyncResult:
     if manifest_id and all_types:
         raise UsageError("cannot combine specific manifest_id with all_types=True")
     state = service.initialize()
@@ -194,8 +223,16 @@ def sdk_sync(service, cache, http_client, config, manifest_id, all_types, force)
 
 
 def read_documents(
-    data_client, manifest, cloud_authorization, *, page_size, e2ee_state, since_ms, until_ms, limit
-):
+    data_client: CloudDataClient,
+    manifest: ManifestInfo,
+    cloud_authorization: str,
+    *,
+    page_size: int,
+    e2ee_state: str,
+    since_ms: int | None,
+    until_ms: int | None,
+    limit: int | None,
+) -> list[dict[str, object]]:
     records = data_client.iter_documents(
         manifest_id=manifest.manifest_id,
         schema_revision=manifest.schema_revision,
@@ -208,7 +245,9 @@ def read_documents(
     return list(islice(filter_records(records, since_ms=since_ms, until_ms=until_ms), limit))
 
 
-def cloud_data_client(http_client, profile, max_download_mib):
+def cloud_data_client(
+    http_client: httpx.Client, profile: DeviceProfile, max_download_mib: int | None
+) -> CloudDataClient:
     if max_download_mib is not None and max_download_mib < 1:
         raise UsageError("--max-download-mib must be positive")
     return CloudDataClient(
@@ -218,7 +257,9 @@ def cloud_data_client(http_client, profile, max_download_mib):
     )
 
 
-def cloud_service(http_client, store, master_state_path, profile):
+def cloud_service(
+    http_client: httpx.Client, store: StateStore, master_state_path: Path, profile: DeviceProfile
+) -> SamsungHealthService:
     return SamsungHealthService(
         store=store,
         master_state_path=master_state_path,
@@ -227,29 +268,57 @@ def cloud_service(http_client, store, master_state_path, profile):
     )
 
 
-def refresh_analysis(cache, data_client, cloud_authorization, manifests, query):
+def refresh_analysis(
+    cache: HealthCache,
+    data_client: CloudDataClient,
+    cloud_authorization: str,
+    manifests: list[ManifestInfo],
+    query: str,
+) -> None:
     sync_manifests(cache, data_client, cloud_authorization, analysis_manifests(query, manifests))
 
 
-def refresh_data(cache, data_client, cloud_authorization, manifests, query):
+def refresh_data(
+    cache: HealthCache,
+    data_client: CloudDataClient,
+    cloud_authorization: str,
+    manifests: list[ManifestInfo],
+    query: str,
+) -> ManifestInfo:
     manifest = resolve_manifest(manifests, query)
     sync_manifests(cache, data_client, cloud_authorization, [manifest])
     return manifest
 
 
-def refresh_report(cache, data_client, cloud_authorization, manifests, report):
-    selected_ids = {
+def refresh_report(
+    cache: HealthCache,
+    data_client: CloudDataClient,
+    cloud_authorization: str,
+    manifests: list[ManifestInfo],
+    report: str,
+) -> None:
+    report_ids: dict[str, tuple[str, ...]] = {
         "steps": (STEP_DAILY,),
         "sleep": (SLEEP,),
         "heart-rate": (HEART_RATE,),
         "weight": (WEIGHT,),
         "summary": CORE_MANIFEST_IDS,
-    }[report]
+    }
+    selected_ids = report_ids[report]
     selected = [m for m in selected_manifests(manifests) if m.manifest_id in selected_ids]
     sync_manifests(cache, data_client, cloud_authorization, selected)
 
 
-def sync_selected(cache, data_client, cloud_authorization, manifests, *, all_types, force, run_id):
+def sync_selected(
+    cache: HealthCache,
+    data_client: CloudDataClient,
+    cloud_authorization: str,
+    manifests: list[ManifestInfo],
+    *,
+    all_types: bool,
+    force: bool,
+    run_id: str | None,
+) -> SyncResult:
     selected = selected_manifests(manifests, all_types=all_types)
     result = sync_manifests(
         cache, data_client, cloud_authorization, selected, force=force, max_age_ms=0, run_id=run_id

@@ -1,4 +1,6 @@
+import pathlib
 from datetime import date
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -7,15 +9,16 @@ from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.cli import build_parser
+from samsung_health_cloud.cli_parser import CliArgs
 from samsung_health_cloud.cli_reports import analysis_report, daily_report
 
 
-def document(data):
+def document(data: dict[str, object]) -> dict[str, object]:
     return {"data": data, "files": [], "downloadUrls": [], "needToDecrypt": False}
 
 
 @pytest.fixture
-def health(tmp_path):
+def health(tmp_path: pathlib.Path) -> tuple[HealthCache, SamsungHealthLocalClient]:
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     cache.upsert_documents(
@@ -72,9 +75,11 @@ def health(tmp_path):
         ("weight", ["--latest"]),
     ],
 )
-def test_cli_and_client_analysis_share_results(health, query, options):
+def test_cli_and_client_analysis_share_results(
+    health: tuple[HealthCache, SamsungHealthLocalClient], query: str, options: list[str]
+):
     cache, client = health
-    args = build_parser().parse_args(["analyze", query, *options])
+    args = cast(CliArgs, build_parser().parse_args(["analyze", query, *options]))
     cli_result = analysis_report(args, cache, cache.load())
     selected = {"night": "sleep", "distance": "activity"}.get(query, query)
     sdk_result = client.analyze(
@@ -88,14 +93,21 @@ def test_cli_and_client_analysis_share_results(health, query, options):
     assert cli_result == sdk_result
 
 
-def test_summary_cli_and_client_share_date_and_data(health):
+def test_summary_cli_and_client_share_date_and_data(
+    health: tuple[HealthCache, SamsungHealthLocalClient],
+):
     cache, client = health
     assert daily_report("summary", cache, "2026-01-02", "UTC") == client.summary(date(2026, 1, 2))
 
 
-def test_full_exercise_manifest_keeps_cli_generic_envelope(health):
+def test_full_exercise_manifest_keeps_cli_generic_envelope(
+    health: tuple[HealthCache, SamsungHealthLocalClient],
+):
     cache, _ = health
-    args = build_parser().parse_args(["analyze", "com.samsung.health.exercise", "--all-history"])
+    args = cast(
+        CliArgs,
+        build_parser().parse_args(["analyze", "com.samsung.health.exercise", "--all-history"]),
+    )
     result = analysis_report(args, cache, cache.load())
     assert result["since_ms"] == 0
     assert "fields" in result

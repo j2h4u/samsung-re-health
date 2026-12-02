@@ -118,7 +118,11 @@ def test_local_client_read_data(tmp_path: Path):
             fields=None,
         )
         assert projected["count"] == 1
-        assert projected["records"][0]["weight"] == 70.5
+        records = projected["records"]
+        assert isinstance(records, list)
+        first_record = records[0]
+        assert isinstance(first_record, dict)
+        assert first_record["weight"] == 70.5
 
 
 def test_local_client_summary(tmp_path: Path):

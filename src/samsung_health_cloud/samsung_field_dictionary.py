@@ -1,7 +1,7 @@
 """Confirmed Samsung field meanings and version-specific conversions."""
 
 from dataclasses import dataclass
-from typing import Callable, NamedTuple
+from typing import Callable, ClassVar, NamedTuple, NotRequired, Required, TypedDict, cast
 
 from .measurement_values import is_measurement_number
 from .metric_forms import AGES, EXERCISE, STRESS, VITALS
@@ -21,6 +21,31 @@ class Category(NamedTuple):
     status: str
 
 
+class CategoryEntry(TypedDict, total=False):
+    code: int | str
+    label: Required[str]
+    label_ru: str
+    color: str | None
+    color_light: str
+    color_dark: str
+    minimum: int | float
+    maximum: int | float
+    minimum_inclusive: bool
+    maximum_inclusive: bool
+
+
+class ScaleDescription(TypedDict):
+    name: str
+    revision: int
+    evidence: str
+    ordered_categories: list[CategoryEntry]
+    source_version: NotRequired[int | None]
+    source_kind: NotRequired[str]
+    invalid_codes: NotRequired[list[int]]
+    missing_codes: NotRequired[list[int]]
+    classification: NotRequired[dict[str, object]]
+
+
 @dataclass(frozen=True)
 class CategoryScale:
     name: str
@@ -32,7 +57,7 @@ class CategoryScale:
     invalid_codes: tuple[int, ...] = ()
     missing_codes: tuple[int, ...] = ()
 
-    def decode(self, code, version=None) -> Category:
+    def decode(self, code: object, version: object = None) -> Category:
         if code is None or code in self.missing_codes:
             return Category(None, "missing")
         if self.source_version is not None and (
@@ -43,21 +68,27 @@ class CategoryScale:
             return Category(None, "unknown")
         if code in self.invalid_codes:
             return Category(None, "invalid")
-        label = self.labels.get(code)
+        label = self._label(code)
         return Category(label, "rated" if label is not None else "unknown")
 
-    def describe(self) -> dict:
-        description = {
+    def _label(self, code: object) -> str | None:
+        return next((label for key, label in self.labels.items() if key == code), None)
+
+    def describe(self) -> ScaleDescription:
+        description: ScaleDescription = {
             "name": self.name,
             "revision": self.revision,
             "source_version": self.source_version,
             "evidence": self.evidence,
             "ordered_categories": [
-                {
-                    "code": code,
-                    "label": label,
-                    **({"color": self.colors[code]} if self.colors else {}),
-                }
+                cast(
+                    "CategoryEntry",
+                    {
+                        "code": code,
+                        "label": label,
+                        **({"color": self.colors[code]} if self.colors else {}),
+                    },
+                )
                 for code, label in self.labels.items()
             ],
             "invalid_codes": list(self.invalid_codes),
@@ -71,15 +102,15 @@ class CategoryScale:
 class ScoreCategoryScale:
     name: str
     revision: int
-    labels: dict[int, str]
-    colors: dict[int, str]
+    labels: dict[int | float, str]
+    colors: dict[int | float, str | None]
     evidence: str
     upper_inclusive: bool = True
 
-    def _includes_upper(self, upper: int) -> bool:
+    def _includes_upper(self, upper: int | float) -> bool:
         return self.upper_inclusive or upper == next(reversed(self.labels))
 
-    def decode(self, score) -> Category:
+    def decode(self, score: object) -> Category:
         if self.name == "samsung_stress_display":
             label, _, status = STRESS_VARIANT.classify(score)
             return Category(label, status)
@@ -91,19 +122,22 @@ class ScoreCategoryScale:
                     return Category(label, "rated")
         return Category(None, "unknown")
 
-    def describe(self) -> dict:
-        entries = []
-        lower = 0
+    def describe(self) -> ScaleDescription:
+        entries: list[CategoryEntry] = []
+        lower: int | float = 0
         for upper, label in self.labels.items():
             entries.append(
-                {
-                    "label": label,
-                    **({"color": self.colors[upper]} if upper in self.colors else {}),
-                    "minimum": lower,
-                    "minimum_inclusive": not entries or not self.upper_inclusive,
-                    "maximum": upper,
-                    "maximum_inclusive": self._includes_upper(upper),
-                }
+                cast(
+                    "CategoryEntry",
+                    {
+                        "label": label,
+                        **({"color": self.colors[upper]} if upper in self.colors else {}),
+                        "minimum": lower,
+                        "minimum_inclusive": not entries or not self.upper_inclusive,
+                        "maximum": upper,
+                        "maximum_inclusive": self._includes_upper(upper),
+                    },
+                )
             )
             lower = upper
         return {
@@ -119,16 +153,25 @@ class ScoreCategoryScale:
 class AgesScale:
     name: str = "samsung_ages_display"
     revision: int = 1
-    labels = dict(enumerate(AGES_LABELS))
+    labels: ClassVar[dict[int, str]] = dict(enumerate(AGES_LABELS))
 
-    def describe(self):
+    def describe(self) -> ScaleDescription:
         return {
             "name": self.name,
             "revision": self.revision,
             "source_kind": "derived_from_score_or_chart_percent",
             "evidence": "Samsung Health Android 7.1.4.003",
             "ordered_categories": [
-                dict(code=code, label=label, label_ru=ru, color_light=light, color_dark=dark)
+                cast(
+                    "CategoryEntry",
+                    {
+                        "code": code,
+                        "label": label,
+                        "label_ru": ru,
+                        "color_light": light,
+                        "color_dark": dark,
+                    },
+                )
                 for code, label, ru, light, dark in zip(
                     AGES_CODES, AGES_LABELS, AGES_LABELS_RU, AGES_LIGHT, AGES_DARK, strict=True
                 )
@@ -161,7 +204,7 @@ _MYOTEST_SCALE = CategoryScale(
     colors={0: "orange", 1: "green", 2: "blue"},
     invalid_codes=(3,),
 )
-CATEGORY_SCALES = {
+CATEGORY_SCALES: dict[tuple[str, str], CategoryScale | ScoreCategoryScale | AgesScale] = {
     (AGES, "score"): AgesScale(),
     ("com.samsung.health.food_intake", "meal_type"): CategoryScale(
         "samsung_meal_type",
@@ -338,7 +381,7 @@ def myotest_value_fields() -> dict[str, FieldDefinition]:
     """Select only the published exercise/Myotest chart value shape."""
     prefix = "additional_internal.Myotest."
     suffix = ".chart_data.value"
-    result = {}
+    result: dict[str, FieldDefinition] = {}
     for (manifest, field), definition in FIELD_DICTIONARY.items():
         if manifest == EXERCISE and field.startswith(prefix) and field.endswith(suffix):
             data_type = field[len(prefix) : -len(suffix)]

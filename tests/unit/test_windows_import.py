@@ -1,7 +1,9 @@
 import sys
 
+import pytest
 
-def test_windows_import_simulation(monkeypatch):
+
+def test_windows_import_simulation(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sys, "platform", "win32")
     # Simulate missing fcntl on Windows
     monkeypatch.setitem(sys.modules, "fcntl", None)

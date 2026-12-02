@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import cast
 
 _MANIFEST_ID_PATTERN = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+")
 _COUNTRY_PATTERN = re.compile(r"^[A-Z]{3}$")
@@ -12,14 +14,26 @@ _VALID_DEVICE_TYPES = {"phone", "tablet", "wearable", "watch", "generic", "deskt
 _VALID_CLIENT_TAGS = {"ANDROID", "IOS", "TIZEN", "GENERIC"}
 
 
-def document_id(envelope: dict) -> str:
-    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+def document_id(envelope: Mapping[str, object]) -> str:
+    raw_data = envelope.get("data")
+    data = cast("dict[object, object]", raw_data) if isinstance(raw_data, dict) else {}
     for key in ("datauuid", "uuid", "id"):
         value = data.get(key)
         if isinstance(value, str) and value:
             return value
     data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(data_json.encode("utf-8")).hexdigest()
+
+
+def _validate_profile_field(name: str, value: object) -> None:
+    if not isinstance(value, str) or isinstance(value, bool):
+        raise ValueError(f"device profile {name} must be a string")
+    first_control, delete_control = 32, 127
+    if any(ord(c) < first_control or ord(c) == delete_control for c in value):
+        raise ValueError(f"device profile {name} contains invalid control characters")
+    max_length = 100
+    if len(value) < 1 or len(value) > max_length:
+        raise ValueError(f"device profile {name} length must be between 1 and 100")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +61,7 @@ class DeviceProfile:
             ("client_tag", self.client_tag),
         ]
         for name, val in fields:
-            if not isinstance(val, str) or isinstance(val, bool):
-                raise ValueError(f"device profile {name} must be a string")
-            if any(ord(c) < 32 or ord(c) == 127 for c in val):
-                raise ValueError(f"device profile {name} contains invalid control characters")
-            if len(val) < 1 or len(val) > 100:
-                raise ValueError(f"device profile {name} length must be between 1 and 100")
+            _validate_profile_field(name, val)
 
         if not _COUNTRY_PATTERN.fullmatch(self.country_code):
             raise ValueError(

@@ -3,8 +3,27 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import cast
+
+import pytest
 
 from samsung_health_cloud.cache import HealthCache
+
+
+def _sqlite_row(value: object) -> tuple[object, ...]:
+    if not isinstance(value, tuple):
+        raise AssertionError("SQLite rows must be tuples")
+    return cast("tuple[object, ...]", value)
+
+
+def _sqlite_rows(cursor: sqlite3.Cursor) -> list[tuple[object, ...]]:
+    raw_rows: object = cast("object", cursor.fetchall())
+    if not isinstance(raw_rows, list):
+        raise AssertionError("SQLite fetchall must return a list")
+    rows: list[tuple[object, ...]] = []
+    for raw_row in raw_rows:
+        rows.append(_sqlite_row(raw_row))
+    return rows
 
 
 def envelope(
@@ -13,8 +32,8 @@ def envelope(
     start: int,
     end: int | None = None,
     update: int | None = None,
-    **values,
-):
+    **values: object,
+) -> dict[str, object]:
     data = {
         "datauuid": uuid,
         "start_time": start,
@@ -39,9 +58,18 @@ def test_upsert_replaces_same_cloud_document_and_keeps_database_private(tmp_path
     assert [row["count"] for row in rows] == [25]
     assert (tmp_path / "health.sqlite3").stat().st_mode & 0o777 == 0o600
     with closing(sqlite3.connect(tmp_path / "health.sqlite3")) as db, db:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+        columns: set[str] = set()
+        for row in _sqlite_rows(db.execute("PRAGMA table_info(documents)")):
+            name = row[1]
+            assert isinstance(name, str)
+            columns.add(name)
         assert "data_json" not in columns
-        envelope_json = db.execute("SELECT envelope_json FROM documents").fetchone()[0]
+        envelope_row: object = cast(
+            "object", db.execute("SELECT envelope_json FROM documents").fetchone()
+        )
+        assert envelope_row is not None
+        envelope_json = _sqlite_row(envelope_row)[0]
+        assert isinstance(envelope_json, str)
         assert '"count":25' in envelope_json
 
 
@@ -93,9 +121,12 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
         "unfinished": 0,
     }
     with closing(sqlite3.connect(tmp_path / "health.sqlite3")) as db, db:
-        schema = " ".join(
-            row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
-        )
+        schema_parts = []
+        for row in _sqlite_rows(db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")):
+            statement = row[0]
+            assert isinstance(statement, str)
+            schema_parts.append(statement)
+        schema = " ".join(schema_parts)
     assert "authorization" not in schema.lower()
     assert "cloud_token" not in schema.lower()
 
@@ -128,7 +159,12 @@ def test_global_inventory_and_legacy_migration(tmp_path: Path):
         "records_with_download_urls": 1,
     }
     with closing(sqlite3.connect(path)) as db, db:
-        assert [row[2] for row in db.execute("PRAGMA index_info(documents_inventory)")] == [
+        columns = []
+        for row in _sqlite_rows(db.execute("PRAGMA index_info(documents_inventory)")):
+            name = row[2]
+            assert isinstance(name, str)
+            columns.append(name)
+        assert columns == [
             "manifest_id",
             "need_to_decrypt",
             "has_files",
@@ -177,7 +213,9 @@ def test_sync_success_migration_and_legacy_writes(tmp_path: Path):
     ] == 50
 
 
-def test_sync_in_progress_observes_lock_without_waiting(tmp_path: Path, monkeypatch):
+def test_sync_in_progress_observes_lock_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import samsung_health_cloud.file_lock as locks
 
     cache = HealthCache(tmp_path / "health.db")
@@ -209,7 +247,7 @@ def test_current_schema_opens_during_writer_transaction(tmp_path: Path):
             writer.rollback()
 
 
-def test_idle_wal_anchor_keeps_readonly_projection_current_and_allows_checkpoint(tmp_path):
+def test_idle_wal_anchor_keeps_readonly_projection_current_and_allows_checkpoint(tmp_path: Path):
     path = tmp_path / "health.sqlite3"
     cache = HealthCache(path)
     with cache.hold_wal_sidecars():
@@ -218,7 +256,7 @@ def test_idle_wal_anchor_keeps_readonly_projection_current_and_allows_checkpoint
         with closing(sqlite3.connect(path)) as writer:
             writer.execute("INSERT INTO manifests VALUES ('com.samsung.health.steps', 1, 1, 'x')")
             writer.commit()
-            assert tuple(writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+            assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
             assert reader.execute("SELECT manifest_id FROM manifests").fetchall() == [
                 ("com.samsung.health.steps",)

@@ -2,12 +2,22 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from typing import cast
 
-from samsung_health_cloud.analysis_engine import HealthAnalysisEngine, summarize_generic
+from samsung_health_cloud.analysis_engine import (
+    GenericAnalysis,
+    HealthAnalysisEngine,
+    summarize_generic,
+)
 from samsung_health_cloud.cache import HealthCache
 
 
-def add(cache, manifest, uuid, **data):
+def mapping(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return cast(dict[str, object], value)
+
+
+def add(cache: HealthCache, manifest: str, uuid: str, **data: object) -> None:
     cache.upsert_documents(
         manifest,
         [
@@ -33,7 +43,7 @@ def test_generic_analysis_uses_neutral_field_statistics_not_name_based_aggregati
     assert "metrics" not in result
     assert "distributions" not in result
     assert result["fields"]["weight"]["statistics"]["mean"] == 71.0
-    assert result["fields"]["start_time"]["unit"] == "ms_since_epoch"
+    assert result["fields"]["start_time"].get("unit") == "ms_since_epoch"
     assert result["fields"]["tag_id"]["statistics"] == {
         "count": 2,
         "unique_count": 2,
@@ -157,10 +167,12 @@ def test_generic_analysis_attaches_official_semantics_only_to_documented_fields(
     )
 
     assert result["fields"]["count"]["provenance"]["status"] == "official_documentation"
-    assert result["fields"]["count"]["unit"] == "step"
-    assert result["fields"]["distance"]["unit"] == "m"
-    assert result["fields"]["calorie"]["unit"] == "kcal"
-    assert result["fields"]["source_type"]["enum"][-2] == "all_sources_deduplicated"
+    assert result["fields"]["count"].get("unit") == "step"
+    assert result["fields"]["distance"].get("unit") == "m"
+    assert result["fields"]["calorie"].get("unit") == "kcal"
+    enum = result["fields"]["source_type"].get("enum")
+    assert enum is not None
+    assert enum[-2] == "all_sources_deduplicated"
     assert result["fields"]["unknown_future_field"]["provenance"]["status"] == "raw_observed"
     assert result["coverage"]["officially_documented_fields"] == 4
     assert result["coverage"]["raw_observed_fields"] == 1
@@ -172,21 +184,26 @@ def test_documented_ranges_and_enums_are_validated_against_observed_account_valu
         "com.samsung.health.sleep_stage", [{"stage": 40003}, {"stage": 99999}]
     )
 
-    assert weight["fields"]["weight"]["validation"] == {
+    assert weight["fields"]["weight"].get("validation") == {
         "status": "violations_found",
         "rule": {"minimum": 2.0, "maximum": 500.0},
         "checked_count": 2,
         "unchecked_count": 0,
         "violation_count": 1,
     }
-    assert stages["fields"]["stage"]["validation"]["checked_count"] == 2
-    assert stages["fields"]["stage"]["validation"]["violation_count"] == 1
+    stage_validation = stages["fields"]["stage"].get("validation")
+    assert stage_validation is not None
+    assert stage_validation["checked_count"] == 2
+    assert stage_validation["violation_count"] == 1
 
     composition = summarize_generic(
         "com.samsung.health.weight", [{"fat_free": 95.0, "skeletal_muscle": 95.0}]
     )
-    assert composition["fields"]["fat_free"]["validation"]["status"] == "valid"
-    assert composition["fields"]["skeletal_muscle"]["validation"]["violation_count"] == 1
+    fat_validation = composition["fields"]["fat_free"].get("validation")
+    muscle_validation = composition["fields"]["skeletal_muscle"].get("validation")
+    assert fat_validation is not None and muscle_validation is not None
+    assert fat_validation["status"] == "valid"
+    assert muscle_validation["violation_count"] == 1
 
 
 def test_apk_semantics_are_distinct_from_official_docs_and_keep_unknown_units_unknown():
@@ -203,14 +220,15 @@ def test_apk_semantics_are_distinct_from_official_docs_and_keep_unknown_units_un
     oxygen = summarize_generic("com.samsung.health.oxygen_saturation", [{"low_duration": 30}])
 
     assert sleep["fields"]["efficiency"]["provenance"]["status"] == "apk_decompiled"
-    assert sleep["fields"]["efficiency"]["unit"] == "percent"
-    assert sleep["fields"]["sleep_duration"]["unit"] == "min"
+    assert sleep["fields"]["efficiency"].get("unit") == "percent"
+    assert sleep["fields"]["sleep_duration"].get("unit") == "min"
     assert (
-        sleep["fields"]["movement_awakening"]["meaning"] == "Movement-awakenings sleep score factor"
+        sleep["fields"]["movement_awakening"].get("meaning")
+        == "Movement-awakenings sleep score factor"
     )
     assert "unit" not in sleep["fields"]["movement_awakening"]
     assert oxygen["fields"]["low_duration"]["provenance"]["status"] == "samsung_manifest_registry"
-    assert oxygen["fields"]["low_duration"]["unit"] == "s"
+    assert oxygen["fields"]["low_duration"].get("unit") == "s"
     assert sleep["coverage"]["apk_documented_fields"] == 3
 
 
@@ -287,37 +305,41 @@ def test_sleep_analysis_joins_stages_heart_rate_oxygen_and_snoring(tmp_path: Pat
     assert report["time_in_bed_minutes"] == 60
     assert report["asleep_minutes"] == 50
     assert report["stages_minutes"] == {"awake": 10, "light": 20, "deep": 15, "rem": 15}
-    assert report["heart_rate"]["average_bpm"] == 70.0
-    assert report["oxygen"]["average_percent"] == 95.0
-    assert "minimum_percent" not in report["oxygen"]
-    assert "duration_minutes" not in report["snoring"]
+    assert mapping(report["heart_rate"])["average_bpm"] == 70.0
+    assert mapping(report["oxygen"])["average_percent"] == 95.0
+    assert "minimum_percent" not in mapping(report["oxygen"])
+    assert "duration_minutes" not in mapping(report["snoring"])
     assert report["awake_periods_detected"] == 1
     assert "awakenings" not in report
     assert report["reported_efficiency_percent"] == 80.0
     assert "efficiency_percent" not in report
     assert (
-        report["calculations"]["awake_periods_detected"]["formula"]
+        mapping(mapping(report["calculations"])["awake_periods_detected"])["formula"]
         == "count starts of contiguous official AWAKE blocks, including the first interval"
     )
     assert (
-        report["calculations"]["awake_periods_detected"]["not_equivalent_to"]
+        mapping(mapping(report["calculations"])["awake_periods_detected"])["not_equivalent_to"]
         == "number of conscious awakenings"
     )
-    assert report["calculations"]["reported_efficiency_percent"]["kind"] == "direct_account_field"
+    assert (
+        mapping(mapping(report["calculations"])["reported_efficiency_percent"])["kind"]
+        == "direct_account_field"
+    )
     assert "baseline_previous_nights" not in report
-    assert report["baseline_previous_source_records"]["source_records"] == 0
-    assert report["coverage"]["ignored_fields"] == []
-    assert set(report["field_analysis"]) == {
+    assert mapping(report["baseline_previous_source_records"])["source_records"] == 0
+    assert mapping(report["coverage"])["ignored_fields"] == []
+    assert set(mapping(report["field_analysis"])) == {
         "com.samsung.health.sleep",
         "com.samsung.health.sleep_stage",
         "com.samsung.health.heart_rate",
         "com.samsung.health.oxygen_saturation",
         "com.samsung.shealth.sleep_snoring",
     }
+    oxygen_analysis = cast(
+        GenericAnalysis, mapping(report["field_analysis"])["com.samsung.health.oxygen_saturation"]
+    )
     assert (
-        report["field_analysis"]["com.samsung.health.oxygen_saturation"]["fields"]["low_duration"][
-            "provenance"
-        ]["status"]
+        oxygen_analysis["fields"]["low_duration"]["provenance"]["status"]
         == "samsung_manifest_registry"
     )
 
@@ -364,7 +386,7 @@ def test_sleep_stage_coverage_uses_interval_union_and_reports_invalid_values(
         "invalid_intervals": 0,
         "overlap_count": 1,
     }
-    assert report["joins"]["heart_rate"]["join_kind"] == "time_window_only"
+    assert mapping(mapping(report["joins"])["heart_rate"])["join_kind"] == "time_window_only"
 
 
 def test_activity_week_comparison_uses_one_authoritative_daily_total(tmp_path: Path):
@@ -404,11 +426,14 @@ def test_activity_week_comparison_uses_one_authoritative_daily_total(tmp_path: P
     )
 
     assert report["distance_km"] == 9.0
-    assert report["comparison"]["previous_distance_km"] == 3.0
-    assert report["comparison"]["difference_km"] == 6.0
+    assert mapping(report["comparison"])["previous_distance_km"] == 3.0
+    assert mapping(report["comparison"])["difference_km"] == 6.0
     assert report["days_without_authoritative_all_sources"] == 0
-    assert report["calculations"]["daily_selection"]["rule"] == "source_type == -2 only"
-    assert report["field_analysis"]["coverage"]["ignored_fields"] == []
+    assert (
+        mapping(mapping(report["calculations"])["daily_selection"])["rule"]
+        == "source_type == -2 only"
+    )
+    assert mapping(mapping(report["field_analysis"])["coverage"])["ignored_fields"] == []
 
 
 def test_activity_does_not_invent_a_total_when_all_sources_record_is_missing(
@@ -472,14 +497,14 @@ def test_exercise_analysis_weights_average_heart_rate_by_duration(tmp_path: Path
 
     report = HealthAnalysisEngine(c).exercise(0, 10_000)
 
-    assert report["heart_rate"]["duration_weighted_mean_bpm"] == 130.0
-    assert report["heart_rate"]["minimum_bpm"] == 80.0
-    assert report["heart_rate"]["maximum_bpm"] == 180.0
+    assert mapping(report["heart_rate"])["duration_weighted_mean_bpm"] == 130.0
+    assert mapping(report["heart_rate"])["minimum_bpm"] == 80.0
+    assert mapping(report["heart_rate"])["maximum_bpm"] == 180.0
     assert (
-        report["calculations"]["heart_rate.duration_weighted_mean_bpm"]["formula"]
+        mapping(mapping(report["calculations"])["heart_rate.duration_weighted_mean_bpm"])["formula"]
         == "sum(mean_heart_rate * duration) / sum(duration)"
     )
-    assert report["field_analysis"]["coverage"]["ignored_fields"] == []
+    assert mapping(mapping(report["field_analysis"])["coverage"])["ignored_fields"] == []
 
 
 def test_activity_comparison_with_no_previous_distance():
@@ -522,7 +547,9 @@ def test_sleep_reads_current_inputs_before_previous_stages():
         def __init__(self):
             self.reads = []
 
-        def records(self, manifest_id, *, since_ms, until_ms):
+        def records(
+            self, manifest_id: str, *, since_ms: int, until_ms: int
+        ) -> list[dict[str, object]]:
             self.reads.append((manifest_id, since_ms, until_ms))
             if manifest_id == "com.samsung.health.sleep":
                 return [
@@ -532,8 +559,8 @@ def test_sleep_reads_current_inputs_before_previous_stages():
             return []
 
     cache = Cache()
-    report = HealthAnalysisEngine(cache).sleep_latest()
-    assert report["baseline_previous_source_records"]["source_records"] == 1
+    report = HealthAnalysisEngine(cast(HealthCache, cache)).sleep_latest()
+    assert mapping(report["baseline_previous_source_records"])["source_records"] == 1
     assert cache.reads == [
         ("com.samsung.health.sleep", 0, 9_223_372_036_854_775_807),
         ("com.samsung.health.sleep_stage", 120000, 180000),
@@ -549,7 +576,10 @@ def test_sleep_converts_heart_values_before_reading_oxygen():
         def __init__(self):
             self.reads = []
 
-        def records(self, manifest_id, *, since_ms, until_ms):
+        def records(
+            self, manifest_id: str, *, since_ms: int, until_ms: int
+        ) -> list[dict[str, object]]:
+            _ = since_ms, until_ms
             self.reads.append(manifest_id)
             if manifest_id == "com.samsung.health.sleep":
                 return [{"start_time": 120000, "end_time": 180000}]
@@ -561,7 +591,7 @@ def test_sleep_converts_heart_values_before_reading_oxygen():
 
     cache = Cache()
     with pytest.raises(OverflowError):
-        HealthAnalysisEngine(cache).sleep_latest()
+        HealthAnalysisEngine(cast(HealthCache, cache)).sleep_latest()
     assert cache.reads == [
         "com.samsung.health.sleep",
         "com.samsung.health.sleep_stage",
@@ -574,7 +604,10 @@ def test_sleep_converts_previous_episode_bounds_after_reading_current_sources():
         def __init__(self):
             self.reads = []
 
-        def records(self, manifest_id, *, since_ms, until_ms):
+        def records(
+            self, manifest_id: str, *, since_ms: int, until_ms: int
+        ) -> list[dict[str, object]]:
+            _ = since_ms, until_ms
             self.reads.append(manifest_id)
             if manifest_id == "com.samsung.health.sleep":
                 return [
@@ -587,7 +620,7 @@ def test_sleep_converts_previous_episode_bounds_after_reading_current_sources():
 
     cache = Cache()
     with pytest.raises(ValueError):
-        HealthAnalysisEngine(cache).sleep_latest()
+        HealthAnalysisEngine(cast(HealthCache, cache)).sleep_latest()
     assert cache.reads == [
         "com.samsung.health.sleep",
         "com.samsung.health.sleep_stage",

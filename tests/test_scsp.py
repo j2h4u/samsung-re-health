@@ -1,4 +1,5 @@
 import json
+from typing import cast
 
 import httpx
 
@@ -16,10 +17,14 @@ def test_scsp_registers_without_hardware_id_then_issues_redacted_cloud_token():
         assert request.headers["x-sc-uid"] == "uid-1"
         assert "x-sc-pdid" not in request.headers
         if request.url.path.endswith("/register"):
-            payload = json.loads(request.content)
-            assert payload["app"]["version"] == "7.00.6.003"
-            assert payload["device"]["modelName"] == "SM-TEST001"
-            assert payload["device"]["alias"] == "Synthetic Test Device"
+            payload = cast("dict[str, object]", json.loads(request.content))
+            app = payload["app"]
+            device = payload["device"]
+            assert isinstance(app, dict)
+            assert isinstance(device, dict)
+            assert app["version"] == "7.00.6.003"
+            assert device["modelName"] == "SM-TEST001"
+            assert device["alias"] == "Synthetic Test Device"
             return httpx.Response(200, json={"registrationId": "registration-1"})
         assert request.url.path.endswith("/tokens")
         assert request.headers["x-sc-app-version"] == "7.00.6.003"

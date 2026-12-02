@@ -1,5 +1,6 @@
 import fcntl
 import os
+import pathlib
 import stat
 
 import pytest
@@ -9,7 +10,7 @@ from samsung_health_cloud.state import HealthState, StateStore
 
 
 def test_state_store_writes_atomically_with_private_permissions_and_redacted_repr(
-    tmp_path,
+    tmp_path: pathlib.Path,
 ):
     path = tmp_path / "state.json"
     state = HealthState(
@@ -38,7 +39,7 @@ def test_state_store_writes_atomically_with_private_permissions_and_redacted_rep
     assert "<redacted>" in rendered
 
 
-def test_state_store_rejects_overpermissive_parent_permissions(tmp_path):
+def test_state_store_rejects_overpermissive_parent_permissions(tmp_path: pathlib.Path):
     parent = tmp_path / "shared"
     parent.mkdir(mode=0o755)
     parent.chmod(0o755)
@@ -46,7 +47,7 @@ def test_state_store_rejects_overpermissive_parent_permissions(tmp_path):
         StateStore(parent / "state.json").save(HealthState())
 
 
-def test_state_store_holds_an_interprocess_lock(tmp_path):
+def test_state_store_holds_an_interprocess_lock(tmp_path: pathlib.Path):
     store = StateStore(tmp_path / "state.json")
     with store.locked():
         competing_fd = os.open(store.lock_path, os.O_RDWR)
@@ -57,7 +58,7 @@ def test_state_store_holds_an_interprocess_lock(tmp_path):
             os.close(competing_fd)
 
 
-def test_state_store_transaction_allows_unlocked_and_nested_calls(tmp_path):
+def test_state_store_transaction_allows_unlocked_and_nested_calls(tmp_path: pathlib.Path):
     store = StateStore(tmp_path / "state.json")
     with store.locked():
         # Load from transaction
@@ -77,7 +78,7 @@ def test_state_store_transaction_allows_unlocked_and_nested_calls(tmp_path):
     assert final.user_id == "tx-user"
 
 
-def test_state_store_rejects_corrupt_or_overpermissive_state(tmp_path):
+def test_state_store_rejects_corrupt_or_overpermissive_state(tmp_path: pathlib.Path):
     path = tmp_path / "state.json"
     path.write_text("not-json")
     path.chmod(0o600)

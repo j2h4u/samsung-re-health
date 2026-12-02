@@ -5,6 +5,7 @@ import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import NoReturn
 
 import platformdirs
 
@@ -25,18 +26,58 @@ DEFAULT_EXPORT_ROOT = Path.home() / "samsung-health-exports"
 DEFAULT_CACHE = Path(platformdirs.user_data_dir("samsung-health-cloud")) / "health.sqlite3"
 
 
+class CliArgs(argparse.Namespace):
+    """Argument types; command-specific attributes exist only for their subcommand."""
+
+    command: str
+    master_state: Path
+    state: Path
+    cache: Path
+    timezone: str
+    output: str | Path | None
+    device_model: str
+    device_alias: str
+    country_code: str
+    android_sdk: str
+    android_release: str
+    platform_version: str
+    device_type: str
+    country: str
+    locale: str
+    manifests_command: str
+    manifest_id: str
+    filter: str
+    all: bool
+    all_types: bool
+    force: bool
+    page_size: int
+    limit: int
+    offset: int
+    e2ee_state: str
+    since: str | None
+    until: str | None
+    page_token: str | None
+    schema_revision: int
+    output_dir: Path
+    stop_on_error: bool
+    max_download_mib: int | None
+    sync_run_id: str
+    query: str | None
+    envelope: bool
+    period: str | None
+    latest: bool
+    all_history: bool
+    compare: str | None
+
+
 class JsonArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         err = error_envelope("invalid_arguments", message)
-        print(format_output(err, output_format="json"))
+        sys.stdout.write(format_output(err, output_format="json") + "\n")
         sys.exit(2)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = JsonArgumentParser(
-        prog="samsung-re-health",
-        description="Unofficial reverse-engineered Samsung Health Cloud SDK, JSON CLI and MCP server for private-protocol sync and local analysis",
-    )
+def _add_global_arguments(parser: JsonArgumentParser) -> None:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--master-state",
@@ -113,10 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Device type (default: phone)",
     )
 
-    subparsers = parser.add_subparsers(
-        dest="command", required=True, parser_class=JsonArgumentParser
-    )
 
+def _add_account_commands(subparsers: argparse._SubParsersAction[JsonArgumentParser]) -> None:
     subparsers.add_parser("init", help="Initialiser ou renouveler la session Health/SCSP")
     subparsers.add_parser("status", help="Afficher la présence et les échéances des jetons")
     subparsers.add_parser("doctor", help="Vérifier les prérequis locaux sans afficher de secret")
@@ -148,6 +187,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_parser.add_argument("output", type=Path)
 
+
+def _add_record_commands(subparsers: argparse._SubParsersAction[JsonArgumentParser]) -> None:
     read_parser = subparsers.add_parser("read", help="Lire et afficher les documents d’un type")
     read_parser.add_argument("manifest_id")
     read_limit = read_parser.add_mutually_exclusive_group()
@@ -193,6 +234,20 @@ def build_parser() -> argparse.ArgumentParser:
     documents.add_argument("--limit", type=int, default=1)
     documents.add_argument("--page-token")
 
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = JsonArgumentParser(
+        prog="samsung-re-health",
+        description="Unofficial reverse-engineered Samsung Health Cloud SDK, JSON CLI and MCP server for private-protocol sync and local analysis",
+    )
+    _add_global_arguments(parser)
+
+    subparsers = parser.add_subparsers(
+        dest="command", required=True, parser_class=JsonArgumentParser
+    )
+
+    _add_account_commands(subparsers)
+    _add_record_commands(subparsers)
     for name, help_text in (
         ("summary", "Résumé santé consolidé d’une journée"),
         ("steps", "Pas consolidés d’une journée"),

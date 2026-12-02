@@ -5,7 +5,9 @@ import sqlite3
 import time
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
+from multiprocessing.context import ForkContext
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -25,26 +27,35 @@ from samsung_health_cloud.sync_control import request
     ],
 )
 @pytest.mark.parametrize("fault", ["none", "commit", "journal"])
-def test_finish_order_and_failures(tmp_path, monkeypatch, outcome, journal_outcome, fault):
+def test_finish_order_and_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    journal_outcome: str,
+    fault: str,
+):
     store = ScheduleStore(tmp_path / "schedule.sqlite")
     now = datetime.now(UTC)
     run = store.admit(now)
+    assert run is not None
     store.claim(now)
-    events = []
+    events: list[str] = []
 
-    def emit(*args, **kwargs):
+    def emit(*_args: object, **kwargs: object) -> None:
         status = store.status()
-        assert status.latest.id == run.id
-        assert status.latest.outcome == outcome
+        latest = status.latest
+        assert latest is not None
+        assert latest.id == run.id
+        assert latest.outcome == outcome
         assert status.active is None
         if fault == "journal":
             raise RuntimeError("journal failure")
-        events.append(kwargs["outcome"])
+        events.append(cast(str, kwargs["outcome"]))
 
     monkeypatch.setattr(sync_worker.ops_journal, "emit", emit)
     if fault == "commit":
 
-        def fail(*args):
+        def fail(*_args: object) -> None:
             raise RuntimeError("commit failure")
 
         monkeypatch.setattr(store, "finish", fail)
@@ -58,17 +69,23 @@ def test_finish_order_and_failures(tmp_path, monkeypatch, outcome, journal_outco
 
     status = store.status()
     if fault == "commit":
-        assert status.active.id == run.id
+        active = status.active
+        assert active is not None
+        assert active.id == run.id
         assert status.latest is None
         store.recover()
-        assert store.claim(now).id == run.id
+        recovered = store.claim(now)
+        assert recovered is not None and recovered.id == run.id
     else:
-        assert status.latest.outcome == outcome
+        latest = status.latest
+        assert latest is not None and latest.outcome == outcome
         assert status.active is None
     assert events == ([journal_outcome] if fault == "none" else [])
 
 
-def test_launch_failure_keeps_run_for_recovery_without_finished_event(tmp_path, monkeypatch):
+def test_launch_failure_keeps_run_for_recovery_without_finished_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     directory = tmp_path / "worker"
     directory.mkdir(mode=0o700)
     journal = tmp_path / "journal.sqlite"
@@ -76,10 +93,10 @@ def test_launch_failure_keeps_run_for_recovery_without_finished_event(tmp_path, 
     monkeypatch.setattr(
         sync_worker,
         "HealthCache",
-        lambda path: type("Cache", (), {"hold_wal_sidecars": lambda self: nullcontext()})(),
+        lambda _path: type("Cache", (), {"hold_wal_sidecars": lambda _self: nullcontext()})(),
     )
 
-    def fail_start(self):
+    def fail_start(_self: object) -> None:
         raise RuntimeError("launch failure")
 
     monkeypatch.setattr(sync_worker.JobProcess, "start", fail_start)
@@ -88,26 +105,28 @@ def test_launch_failure_keeps_run_for_recovery_without_finished_event(tmp_path, 
         sync_worker.serve(directory)
     store = ScheduleStore(directory / "schedule.sqlite3")
     run = store.status().active
+    assert run is not None
     assert run.state == "running"
     with closing(sqlite3.connect(journal)) as db, db:
         assert db.execute("SELECT event FROM events").fetchall() == [("started",)]
     store.recover()
-    assert store.claim(datetime.now(UTC)).id == run.id
+    claimed = store.claim(datetime.now(UTC))
+    assert claimed is not None and claimed.id == run.id
 
 
-def _slow_sync(*args, **kwargs):
+def _slow_sync(*_args: object, **_kwargs: object) -> dict[str, object]:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     time.sleep(30)
     return {"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}
 
 
-def _serve(path):
+def _serve(path: str) -> None:
     sync_worker.synchronize = _slow_sync
-    child_process.multiprocessing.get_context = lambda method: multiprocessing.context.ForkContext()
+    child_process.multiprocessing.get_context = lambda _method: ForkContext()
     sync_worker.serve(Path(path), timeout=0.4)
 
 
-def test_requests_coalesce_and_timeout_is_recorded(tmp_path, monkeypatch):
+def test_requests_coalesce_and_timeout_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     journal = tmp_path / "journal.sqlite"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
     directory = tmp_path / "worker"
@@ -123,34 +142,42 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path, monkeypatch):
         assert first["run_id"] == second["run_id"]
         time.sleep(1)
         start = time.monotonic()
-        assert request(path, "GET", "/sync/status")["active"]["id"] == first["run_id"]
+        active = cast(dict[str, object], request(path, "GET", "/sync/status")["active"])
+        assert active["id"] == first["run_id"]
         assert time.monotonic() - start < 1
+        status: dict[str, object] = {}
         while time.monotonic() < deadline:
             status = request(path, "GET", "/sync/status")
             if status["latest"]:
                 break
             time.sleep(0.05)
-        assert status["latest"]["id"] == first["run_id"]
-        assert status["latest"]["outcome"] == "timeout"
+        latest = cast(dict[str, object], status["latest"])
+        assert latest["id"] == first["run_id"]
+        assert latest["outcome"] == "timeout"
         assert status["active"] is None
         assert status["next_slot"]
         with closing(sqlite3.connect(journal)) as db, db:
-            rows = db.execute(
-                "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
-            ).fetchall()
+            rows = cast(
+                list[tuple[str, str, str | None, int, str]],
+                db.execute(
+                    "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
+                ).fetchall(),
+            )
         assert [(row[0], row[1], row[2]) for row in rows] == [
             ("started", first["run_id"], None),
             ("finished", first["run_id"], "error"),
         ]
         assert rows[-1][3] >= 0
-        assert json.loads(rows[-1][4]) == {}
+        assert cast(dict[str, object], json.loads(rows[-1][4])) == {}
     finally:
         process.terminate()
         process.join(5)
         assert not process.is_alive()
 
 
-def test_managed_cli_admits_and_rejects_unsupported_flags(monkeypatch, capsys):
+def test_managed_cli_admits_and_rejects_unsupported_flags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     from samsung_health_cloud import cli
 
     calls = []
@@ -165,7 +192,7 @@ def test_managed_cli_admits_and_rejects_unsupported_flags(monkeypatch, capsys):
     assert calls[-1] == ("/private/socket", "GET", "/sync/status")
 
 
-def test_restart_recovers_same_run(tmp_path):
+def test_restart_recovers_same_run(tmp_path: Path):
     directory = tmp_path / "worker"
     context = multiprocessing.get_context("fork")
     first = context.Process(target=_serve, args=(str(directory),))
@@ -185,7 +212,7 @@ def test_restart_recovers_same_run(tmp_path):
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         status = request(path, "GET", "/sync/status")
-        run = status["active"] or status["latest"]
+        run = cast(dict[str, object], status["active"] or status["latest"])
         assert run["id"] == run_id
     finally:
         if first.is_alive():
@@ -196,7 +223,7 @@ def test_restart_recovers_same_run(tmp_path):
             second.join(5)
 
 
-def test_sync_outcomes(monkeypatch):
+def test_sync_outcomes(monkeypatch: pytest.MonkeyPatch):
     outcomes = [
         (
             {"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []},
@@ -223,12 +250,12 @@ def test_sync_outcomes(monkeypatch):
     ]
     for result, expected in outcomes:
         monkeypatch.setattr(
-            sync_worker, "synchronize", lambda *args, result=result, **kwargs: result
+            sync_worker, "synchronize", lambda *_args, result=result, **_kwargs: result
         )
         assert sync_worker._run_child("run")["outcome"] == expected
 
 
-def _success_sync(*args, **kwargs):
+def _success_sync(*_args: object, **_kwargs: object) -> dict[str, object]:
     return {
         "failed_manifests": 0,
         "synced_manifests": 3,
@@ -241,13 +268,15 @@ def _success_sync(*args, **kwargs):
     }
 
 
-def _serve_success(path):
+def _serve_success(path: str) -> None:
     sync_worker.synchronize = _success_sync
-    child_process.multiprocessing.get_context = lambda method: multiprocessing.context.ForkContext()
+    child_process.multiprocessing.get_context = lambda _method: ForkContext()
     sync_worker.serve(Path(path), timeout=3)
 
 
-def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
+def test_successful_sync_emits_one_sanitized_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     journal = tmp_path / "journal.sqlite"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
     directory = tmp_path / "worker"
@@ -260,23 +289,28 @@ def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
         deadline = time.monotonic() + 10
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
+        status: dict[str, object] = {}
         while time.monotonic() < deadline:
             status = request(path, "GET", "/sync/status")
             if status["latest"]:
                 break
             time.sleep(0.05)
-        assert status["latest"]["outcome"] == "success"
-        run_id = status["latest"]["id"]
+        latest = cast(dict[str, object], status["latest"])
+        assert latest["outcome"] == "success"
+        run_id = latest["id"]
         with closing(sqlite3.connect(journal)) as db, db:
-            rows = db.execute(
-                "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
-            ).fetchall()
-        assert [(r[0], r[1], r[2]) for r in rows] == [
+            rows = cast(
+                list[tuple[str, str, str | None, int, str]],
+                db.execute(
+                    "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
+                ).fetchall(),
+            )
+        assert [(row[0], row[1], row[2]) for row in rows] == [
             ("started", run_id, None),
             ("finished", run_id, "ok"),
         ]
         assert rows[-1][3] >= 0
-        assert json.loads(rows[-1][4]) == {
+        assert cast(dict[str, object], json.loads(rows[-1][4])) == {
             "streams_ok": 3,
             "streams_failed": 0,
             "documents_received": 9,

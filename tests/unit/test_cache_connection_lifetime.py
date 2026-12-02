@@ -1,11 +1,15 @@
+import pathlib
 import sqlite3
+from collections.abc import Iterator
 
 import pytest
 
 from samsung_health_cloud.cache import HealthCache
 
 
-def test_cache_closes_connections_and_rolls_back_failed_write(tmp_path, monkeypatch):
+def test_cache_closes_connections_and_rolls_back_failed_write(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     connections = []
     connect = sqlite3.connect
 
@@ -16,8 +20,10 @@ def test_cache_closes_connections_and_rolls_back_failed_write(tmp_path, monkeypa
             self.closed = True
             super().close()
 
-    def tracked_connect(*args, **kwargs):
-        db = connect(*args, **kwargs, factory=TrackedConnection)
+    def tracked_connect(
+        database: str | pathlib.Path, *, timeout: float = 5.0, uri: bool = False
+    ) -> TrackedConnection:
+        db = connect(database, timeout=timeout, uri=uri, factory=TrackedConnection)
         connections.append(db)
         return db
 
@@ -25,8 +31,9 @@ def test_cache_closes_connections_and_rolls_back_failed_write(tmp_path, monkeypa
     cache = HealthCache(tmp_path / "cache.sqlite3")
     cache.upsert_documents("test", [{"data": {"datauuid": "saved"}}])
 
-    def broken_envelopes():
-        yield {"data": {"datauuid": "rolled-back"}}
+    def broken_envelopes() -> Iterator[dict[str, object]]:
+        envelope: dict[str, object] = {"data": {"datauuid": "rolled-back"}}
+        yield envelope
         raise ValueError("failed batch")
 
     with pytest.raises(ValueError, match="failed batch"):
@@ -36,7 +43,9 @@ def test_cache_closes_connections_and_rolls_back_failed_write(tmp_path, monkeypa
     assert all(db.closed for db in connections)
 
 
-def test_cache_closes_connection_when_setup_fails(tmp_path, monkeypatch):
+def test_cache_closes_connection_when_setup_fails(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     cache = HealthCache(tmp_path / "cache.sqlite3")
     connections = []
     connect = sqlite3.connect
@@ -44,15 +53,17 @@ def test_cache_closes_connection_when_setup_fails(tmp_path, monkeypatch):
     class BrokenConnection(sqlite3.Connection):
         closed = False
 
-        def execute(self, *_args, **_kwargs):
+        def execute(self, *_args: object, **_kwargs: object) -> sqlite3.Cursor:
             raise sqlite3.OperationalError("setup failed")
 
         def close(self):
             self.closed = True
             super().close()
 
-    def broken_connect(*args, **kwargs):
-        db = connect(*args, **kwargs, factory=BrokenConnection)
+    def broken_connect(
+        database: str | pathlib.Path, *, timeout: float = 5.0, uri: bool = False
+    ) -> BrokenConnection:
+        db = connect(database, timeout=timeout, uri=uri, factory=BrokenConnection)
         connections.append(db)
         return db
 

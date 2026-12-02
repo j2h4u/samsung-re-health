@@ -33,11 +33,16 @@ def test_mcp_read_records_enforces_hard_limit(tmp_path: Path):
     # Values outside the advertised schema fail closed instead of being coerced.
     result = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 1000})
     assert result["ok"] is False
-    assert result["error"]["code"] == "invalid_arguments"
+    error = result["error"]
+    assert isinstance(error, dict)
+    assert error["code"] == "invalid_arguments"
 
     result = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 50})
     assert result["ok"] is True
-    records = result["data"]["records"]
+    data = result["data"]
+    assert isinstance(data, dict)
+    records = data["records"]
+    assert isinstance(records, list)
     assert len(records) <= 50
 
     # Ensure secrets/tokens/signed URLs in payload are redacted
@@ -52,5 +57,7 @@ def test_mcp_error_handling_does_not_leak_secrets():
     result = invoke_tool(server, "inventory", {"manifest_id": "../../bad_path"})
     assert result["ok"] is False
     assert "error" in result
-    assert "code" in result["error"]
-    assert "message" in result["error"]
+    error = result["error"]
+    assert isinstance(error, dict)
+    assert "code" in error
+    assert "message" in error

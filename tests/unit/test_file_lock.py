@@ -136,7 +136,7 @@ def test_security_rejects_overpermissive_posix_directory(tmp_path: Path):
         verify_directory_security(bad_parent)
 
 
-def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
+def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_file = tmp_path / "win.lock"
     fd = os.open(test_file, os.O_CREAT | os.O_RDWR, 0o600)
 
@@ -160,7 +160,9 @@ def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, monkeypatch):
+def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import errno
     import fcntl
 
@@ -169,7 +171,7 @@ def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, mon
     real_open = os.open
     attempts = []
 
-    def read_only_open(path, flags, *args):
+    def read_only_open(path: str | os.PathLike[str], flags: int, *args: int) -> int:
         if path == lock_path:
             attempts.append(flags)
             if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
@@ -189,7 +191,7 @@ def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_shared_sidecar_creates_missing_lock(tmp_path):
+def test_shared_sidecar_creates_missing_lock(tmp_path: Path):
     lock_path = tmp_path / "target.lock"
     with SidecarLock(lock_path, exclusive=False):
         assert lock_path.is_file()

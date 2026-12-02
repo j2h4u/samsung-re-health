@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 from functools import wraps
-from typing import Any, Self
+from typing import Concatenate, ParamSpec, Self, TypeVar, cast
 
 import httpx
 
@@ -20,19 +21,27 @@ from .state import HealthState, StateStore
 
 __all__ = ["SamsungHealthClient", "SamsungHealthLocalClient"]
 
+P = ParamSpec("P")
+R = TypeVar("R")
+Client = TypeVar("Client", bound="SamsungHealthLocalClient")
 
-def _publication_read(method):
+
+def _publication_read(
+    method: Callable[Concatenate[Client, P], R],
+) -> Callable[Concatenate[Client, P], R]:
     @wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: Client, *args: P.args, **kwargs: P.kwargs) -> R:
         with self._cache.publication_lock():
             return method(self, *args, **kwargs)
 
     return wrapped
 
 
-def _sync_locked(method):
+def _sync_locked(
+    method: Callable[Concatenate[Client, P], R],
+) -> Callable[Concatenate[Client, P], R]:
     @wraps(method)
-    def wrapped(self, *args, **kwargs):
+    def wrapped(self: Client, *args: P.args, **kwargs: P.kwargs) -> R:
         with self._cache.sync_lock():
             return method(self, *args, **kwargs)
 
@@ -79,10 +88,13 @@ class SamsungHealthLocalClient:
 
     @_publication_read
     def inventory(self, manifest_id: str | None = None) -> dict[str, object]:
-        return inventory(
-            self._cache,
-            manifest_id,
-            manifests=self._catalog_store.load() if manifest_id else None,
+        return cast(
+            dict[str, object],
+            inventory(
+                self._cache,
+                manifest_id,
+                manifests=self._catalog_store.load() if manifest_id else None,
+            ),
         )
 
     def cache_status(self) -> dict[str, object]:
@@ -140,7 +152,7 @@ class SamsungHealthLocalClient:
         limit: int = 100,
         offset: int = 0,
         envelope: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, object]]:
         return select_data(
             self._cache,
             self.config,
@@ -195,12 +207,15 @@ class SamsungHealthClient(SamsungHealthLocalClient):
         all_types: bool = False,
         force: bool = False,
     ) -> dict[str, object]:
-        return sdk_sync(
-            self._service,
-            self._cache,
-            self._http_client,
-            self.config,
-            manifest_id,
-            all_types,
-            force,
+        return cast(
+            dict[str, object],
+            sdk_sync(
+                self._service,
+                self._cache,
+                self._http_client,
+                self.config,
+                manifest_id,
+                all_types,
+                force,
+            ),
         )

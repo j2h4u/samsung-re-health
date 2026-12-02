@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from typing import cast
 
 from .metric_definitions import (
+    Registry,
+    RegistryField,
     field_selection_policy,
     metric_unit,
     metric_unit_status,
@@ -25,6 +29,7 @@ from .metric_forms import (
     SLEEP_COACHING_MISSION,
     SLEEP_COACHING_SESSION,
     VITALS,
+    MetricForm,
     metric_form,
 )
 from .relative_rows import RELATIVE_TABLES
@@ -36,6 +41,8 @@ from .semantics import (
     SEMANTICS,
     SLEEP_COMBINED,
 )
+
+FormKey = tuple[str, str, str | None, str | None]
 
 _NUMERIC = {"float", "double", "integer", "int", "long", "short", "number"}
 _INTEGER = {"integer", "int", "long", "short"}
@@ -61,13 +68,13 @@ class SqlColumn:
     sql_type: str
     source_path: str | None = None
     unit: str | None = None
-    enum: dict[int, str] | None = None
+    enum: Mapping[int, str] | Mapping[float, str] | None = None
     meaning: str | None = None
     category_part: str | None = None
     unit_status: str | None = None
 
-    def describe(self) -> dict:
-        result = {
+    def describe(self) -> dict[str, object]:
+        result: dict[str, object] = {
             "name": self.name,
             "type": self.sql_type,
             "source_path": self.source_path,
@@ -91,10 +98,10 @@ class SqlDataset:
     columns: tuple[SqlColumn, ...]
     time_axis: str
     source: str | None = None
-    forms: tuple = ()
+    forms: tuple[MetricForm, ...] = ()
     binary_fields: frozenset[str] = frozenset()
 
-    def describe(self) -> dict:
+    def describe(self) -> dict[str, object]:
         return {
             "name": self.name,
             "manifest_id": None if self.source == "scale_categories" else self.manifest_id,
@@ -124,7 +131,7 @@ CYCLE_DATES = (
 )
 CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
 
-_DOCUMENT_TABLES = {
+_DOCUMENT_TABLES: dict[str, tuple[str, str, tuple[SqlColumn, ...]]] = {
     "com.samsung.shealth.exercise.hr_zone.settings": (
         "exercise_hr_zone_settings",
         "instant",
@@ -329,7 +336,7 @@ def _table_prefix(manifest_id: str) -> str:
     return manifest_id.replace(".", "_")
 
 
-def _category_columns(manifest, field, column_name):
+def _category_columns(manifest: str, field: str, column_name: str) -> tuple[SqlColumn, ...]:
     scale = scales().get((manifest, field))
     if scale is None:
         return ()
@@ -356,7 +363,9 @@ def _category_columns(manifest, field, column_name):
     )
 
 
-def _add_document_and_interval_datasets(result, mid, prefix):
+def _add_document_and_interval_datasets(
+    result: dict[str, SqlDataset], mid: str, prefix: str
+) -> None:
     if mid == EXERCISE:
         name = "exercise_heart_rate_thresholds"
         columns = (
@@ -384,7 +393,7 @@ def _add_document_and_interval_datasets(result, mid, prefix):
     _add_interval_dataset(result, mid, prefix)
 
 
-def _add_relative_datasets(result, mid):
+def _add_relative_datasets(result: dict[str, SqlDataset], mid: str) -> None:
     for (manifest, name), spec in RELATIVE_TABLES.items():
         if manifest != mid:
             continue
@@ -415,7 +424,7 @@ def _add_relative_datasets(result, mid):
         )
 
 
-def _add_interval_dataset(result, mid, prefix):
+def _add_interval_dataset(result: dict[str, SqlDataset], mid: str, prefix: str) -> None:
     if mid in (SLEEP, SLEEP_STAGE, ALERTED_STRESS, ALERTED_HEART_RATE):
         name = prefix + "_intervals"
         cols = (
@@ -438,17 +447,19 @@ def _add_interval_dataset(result, mid, prefix):
             )
         if mid == SLEEP_STAGE:
             cols += (
-                SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
+                SqlColumn("stage", "INTEGER", "stage", enum=_required_semantic_enum(mid, "stage")),
                 *_category_columns(mid, "stage", "stage"),
             )
         result[name] = SqlDataset(mid, name, cols, "instant", "interval")
 
 
-def _add_scalar_dataset(result, schemas, mid, prefix):
+def _add_scalar_dataset(
+    result: dict[str, SqlDataset], schemas: Registry, mid: str, prefix: str
+) -> None:
     scalar_schema = _scalar_schema(schemas, mid)
     fields = _scalar_columns(schemas, mid, scalar_schema)
     if fields and mid != "com.samsung.shealth.exercise.route":
-        basis = metric_form(mid, fields[0].name).time_basis
+        basis = cast(MetricForm, metric_form(mid, fields[0].name)).time_basis
         axis = "day" if basis != "instant" else "instant"
         cols = (
             SqlColumn("record_id", "TEXT"),
@@ -466,13 +477,16 @@ def _add_scalar_dataset(result, schemas, mid, prefix):
         result[name] = SqlDataset(mid, name, cols, basis)
 
 
-def _scalar_schema(schemas, mid):
-    scalar_schema = {}
+def _scalar_schema(schemas: Registry, mid: str) -> dict[str, RegistryField]:
+    scalar_schema: dict[str, RegistryField] = {}
     for item in schemas.get(mid, {}).get("fields", []):
         path = item.get("path")
-        if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
+        if not isinstance(path, list):
             continue
-        scalar_schema[path[0]] = item
+        path_items = cast(list[object], path)
+        if len(path_items) != 1 or not isinstance(path_items[0], str):
+            continue
+        scalar_schema[path_items[0]] = item
     _add_missing_scalar_fields(scalar_schema, mid)
     for manifest, field in scales():
         if manifest == mid and "." not in field:
@@ -480,7 +494,7 @@ def _scalar_schema(schemas, mid):
     return scalar_schema
 
 
-def _add_missing_scalar_fields(scalar_schema, mid):
+def _add_missing_scalar_fields(scalar_schema: dict[str, RegistryField], mid: str) -> None:
     if mid == "com.samsung.health.food_info":
         scalar_schema.setdefault("metric_serving_amount", {"type": "float"})
         scalar_schema.setdefault("metric_serving_unit", {"type": "text"})
@@ -494,14 +508,35 @@ def _add_missing_scalar_fields(scalar_schema, mid):
             scalar_schema.setdefault(field, {"type": "int"})
 
 
-def _scalar_columns(schemas, mid, scalar_schema):
-    fields = []
+def _scalar_columns(
+    schemas: Registry, mid: str, scalar_schema: dict[str, RegistryField]
+) -> list[SqlColumn]:
+    fields: list[SqlColumn] = []
     for field, item in scalar_schema.items():
         fields.extend(_scalar_field_columns(schemas, mid, field, item))
     return fields
 
 
-def _scalar_field_columns(schemas, mid, field, item):
+def _semantic_enum(mid: str, field: str) -> dict[int, str] | None:
+    semantic = SEMANTICS.get((mid, field))
+    return semantic.get("enum") if semantic is not None else None
+
+
+def _required_semantic_enum(mid: str, field: str) -> dict[int, str]:
+    semantic = SEMANTICS[(mid, field)]
+    if "enum" not in semantic:
+        raise KeyError("enum")
+    return semantic["enum"]
+
+
+def _semantic_meaning(mid: str, field: str) -> str | None:
+    semantic = SEMANTICS.get((mid, field))
+    return semantic.get("meaning") if semantic is not None else None
+
+
+def _scalar_field_columns(
+    schemas: Registry, mid: str, field: str, item: RegistryField
+) -> tuple[SqlColumn, ...]:
     kind = str(item.get("type", "")).lower()
     if (mid, field) in {
         ("com.samsung.health.food_info", "metric_serving_unit"),
@@ -523,16 +558,16 @@ def _scalar_field_columns(schemas, mid, field, item):
             "INTEGER" if kind in _INTEGER or categorical else "REAL",
             field,
             unit,
-            SEMANTICS.get((mid, field), {}).get("enum"),
+            _semantic_enum(mid, field),
             _scalar_meaning(mid, field),
             unit_status=metric_unit_status(mid, field, unit),
         ),
     )
 
 
-def _scalar_meaning(mid, field):
+def _scalar_meaning(mid: str, field: str) -> str | None:
     return (
-        SEMANTICS.get((mid, field), {}).get("meaning")
+        _semantic_meaning(mid, field)
         if mid
         in (
             ENERGY_SCORE,
@@ -554,12 +589,13 @@ def _scalar_meaning(mid, field):
     )
 
 
-def _scalar_category(mid, field):
+def _scalar_category(mid: str, field: str) -> bool:
     scale = scales().get((mid, field))
-    return isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get((mid, field), {})
+    semantic = SEMANTICS.get((mid, field))
+    return isinstance(scale, CategoryScale) or (semantic is not None and "enum" in semantic)
 
 
-def _include_scalar(schemas, mid, field, kind, categorical):
+def _include_scalar(schemas: Registry, mid: str, field: str, kind: str, categorical: bool) -> bool:
     if kind not in _NUMERIC and not categorical and scales().get((mid, field)) is None:
         return False
     return (
@@ -569,8 +605,10 @@ def _include_scalar(schemas, mid, field, kind, categorical):
     )
 
 
-def _add_form_datasets(result, schemas, mid, prefix):
-    groups = {}
+def _add_form_datasets(
+    result: dict[str, SqlDataset], schemas: Registry, mid: str, prefix: str
+) -> None:
+    groups: dict[FormKey, list[MetricForm]] = {}
     for (name, _), form in sorted(FORMS.items()):
         if name == mid:
             key = (form.source, form.shape, form.collection_path, form.time_field)
@@ -583,7 +621,7 @@ def _add_form_datasets(result, schemas, mid, prefix):
         result[name] = _form_dataset(schemas, mid, name, key, forms)
 
 
-def _form_dataset_name(mid, prefix, key):
+def _form_dataset_name(mid: str, prefix: str, key: FormKey) -> str:
     source, shape, collection, time_field = key
     if mid == "com.samsung.shealth.stress" and source == "binning_data":
         name = "stress_points"
@@ -598,7 +636,9 @@ def _form_dataset_name(mid, prefix, key):
     return name
 
 
-def _form_dataset(schemas, mid, name, key, forms):
+def _form_dataset(
+    schemas: Registry, mid: str, name: str, key: FormKey, forms: list[MetricForm]
+) -> SqlDataset:
     source, shape, _, _ = key
     cols = [
         SqlColumn("record_id", "TEXT"),
@@ -618,10 +658,12 @@ def _form_dataset(schemas, mid, name, key, forms):
     return SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
 
 
-def _form_columns(schemas, mid, shape, forms):
-    cols = []
+def _form_columns(
+    schemas: Registry, mid: str, shape: str, forms: list[MetricForm]
+) -> list[SqlColumn]:
+    cols: list[SqlColumn] = []
     for form in forms:
-        column_name = form.selector if shape == "summary" else form.value_key
+        column_name = cast(str, form.selector) if shape == "summary" else form.value_key
         declared = next(
             (
                 item
@@ -637,14 +679,14 @@ def _form_columns(schemas, mid, shape, forms):
                 "INTEGER" if form.unit == "boolean" else "REAL",
                 form.field,
                 unit,
-                meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
+                meaning=_semantic_meaning(mid, form.field),
                 unit_status=metric_unit_status(mid, form.field, unit),
             )
         )
     return cols
 
 
-def _add_scale_categories(result, names):
+def _add_scale_categories(result: dict[str, SqlDataset], names: set[str]) -> None:
     if names & {key[0] for key in scales()}:
         columns = (
             "scale_id",
@@ -686,7 +728,7 @@ def _add_scale_categories(result, names):
         )
 
 
-def _mark_non_measurement_columns(result):
+def _mark_non_measurement_columns(result: dict[str, SqlDataset]) -> None:
     for name, dataset in result.items():
         non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
         result[name] = replace(
@@ -700,7 +742,7 @@ def _mark_non_measurement_columns(result):
         )
 
 
-def _add_raw_datasets(result, schemas, names):
+def _add_raw_datasets(result: dict[str, SqlDataset], schemas: Registry, names: set[str]) -> None:
     for mid in sorted(names):
         name = "raw_" + sha256(mid.encode("utf-8")).hexdigest()
         result[name] = SqlDataset(
@@ -718,15 +760,17 @@ def _add_raw_datasets(result, schemas, names):
                 path[0]
                 for field in schemas.get(mid, {}).get("fields", [])
                 if str(field.get("type")).lower() in ("blob", "file")
-                and len(path := field.get("path", [])) == 1
+                and len(path := cast(Sequence[str], field.get("path", []))) == 1
             ),
         )
 
 
-def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dict[str, SqlDataset]:
+def build_sql_datasets(
+    schemas: Registry, names: set[str], *, manifest_id: str | None = None
+) -> dict[str, SqlDataset]:
     if manifest_id is not None:
         names &= {manifest_id}
-    result = {}
+    result: dict[str, SqlDataset] = {}
     for mid in sorted(names):
         prefix = _table_prefix(mid)
         _add_document_and_interval_datasets(result, mid, prefix)

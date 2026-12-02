@@ -10,22 +10,32 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
+from typing import TextIO, TypeGuard, cast
 
 
-def _send_json(proc: subprocess.Popen, msg: dict) -> None:
-    assert proc.stdin is not None
+def _require(condition: object, message: object = "") -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def _send_json(proc: subprocess.Popen[str], msg: dict) -> None:
+    if proc.stdin is None:
+        raise RuntimeError("MCP server stdin is unavailable")
     payload = json.dumps(msg) + "\n"
     proc.stdin.write(payload)
     proc.stdin.flush()
 
 
-def _responses(proc: subprocess.Popen) -> tuple[queue.Queue, threading.Thread]:
-    assert proc.stdout is not None
-    responses: queue.Queue = queue.Queue()
+def _responses(proc: subprocess.Popen[str]) -> tuple[queue.Queue[str | None], threading.Thread]:
+    if proc.stdout is None:
+        raise RuntimeError("MCP server stdout is unavailable")
+    stdout = cast(TextIO, proc.stdout)
+    responses: queue.Queue[str | None] = queue.Queue()
 
     def read_responses() -> None:
-        for line in proc.stdout:
+        for line in stdout:
             responses.put(line)
         responses.put(None)
 
@@ -34,14 +44,234 @@ def _responses(proc: subprocess.Popen) -> tuple[queue.Queue, threading.Thread]:
     return responses, reader
 
 
-def _recv_json(responses: queue.Queue, timeout: float = 30.0) -> dict:
+def _is_object(value: object) -> TypeGuard[dict]:
+    return isinstance(value, dict)
+
+
+def _is_array(value: object) -> TypeGuard[list]:
+    return isinstance(value, list)
+
+
+def _json_object(text: str) -> dict:
+    value = cast(object, json.loads(text))
+    if not _is_object(value):
+        raise ValueError("Expected a JSON object")
+    return value
+
+
+def _json_array(text: str) -> list:
+    value = cast(object, json.loads(text))
+    if not _is_array(value):
+        raise ValueError("Expected a JSON array")
+    return value
+
+
+def _recv_json(responses: queue.Queue[str | None], timeout: float = 30.0) -> dict:
     try:
         line = responses.get(timeout=timeout)
     except queue.Empty as exc:
         raise TimeoutError("timed out waiting for MCP server JSON-RPC response") from exc
     if line is None:
         raise EOFError("MCP server closed stdout before responding")
-    return json.loads(line)
+    return _json_object(line)
+
+
+def _stop_process(
+    proc: subprocess.Popen[str], reader: threading.Thread, *, terminate: bool, timeout: float
+) -> None:
+    if proc.stdin:
+        with suppress(BrokenPipeError):
+            proc.stdin.close()
+    if terminate:
+        proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    reader.join()
+    if proc.stdout:
+        proc.stdout.close()
+    if proc.stderr:
+        proc.stderr.close()
+
+
+def _check_initialize(proc: subprocess.Popen[str], responses: queue.Queue) -> None:
+    # 1. Initialize protocol handshake
+    init_req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "wheel-smoke-client", "version": "1.0.0"},
+        },
+    }
+    _send_json(proc, init_req)
+    init_resp = _recv_json(responses)
+    _require(init_resp.get("jsonrpc") == "2.0", f"invalid jsonrpc: {init_resp}")
+    _require(init_resp.get("id") == 1, f"invalid id: {init_resp}")
+    result = init_resp.get("result", {})
+    _require(result.get("serverInfo", {}).get("name") == "samsung-re-health", "")
+    _require(result.get("serverInfo", {}).get("version") == "0.7.2", "")
+    _require("capabilities" in result, "")
+
+
+def _check_notification(proc: subprocess.Popen[str]) -> None:
+    # 2. Notification without response
+    notif = {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+    }
+    _send_json(proc, notif)
+    # Verify no immediate response is emitted for a notification
+
+
+def _check_tools(proc: subprocess.Popen[str], responses: queue.Queue, opt_ins: bool) -> None:
+    # 3. List tools
+    tools_req = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {},
+    }
+    _send_json(proc, tools_req)
+    tools_resp = _recv_json(responses)
+    _require(tools_resp.get("id") == tools_req["id"], f"invalid tools response id: {tools_resp}")
+    tools = tools_resp.get("result", {}).get("tools", [])
+    # Verify closed schemas and annotations
+    expected_tools = {
+        "status",
+        "types",
+        "inventory",
+        "analyze",
+        "summary",
+        "sync_status",
+    }
+    if opt_ins:
+        expected_tools.update({"query", "read_records", "sync"})
+    tool_names = {t["name"] for t in tools}
+    _require(tool_names == expected_tools and len(tools) == len(expected_tools), tool_names)
+
+    for tool in tools:
+        schema = tool.get("inputSchema", {})
+        _require(schema.get("type") == "object", f"tool {tool['name']} schema not object")
+        _require(
+            schema.get("additionalProperties") is False,
+            f"tool {tool['name']} must have additionalProperties: false",
+        )
+        annotations = tool.get("annotations", {})
+        _require(annotations.get("destructiveHint") is False, "")
+        if tool["name"] == "sync":
+            _require(annotations.get("readOnlyHint") is False, "")
+            _require(annotations.get("idempotentHint") is False, "")
+            _require(annotations.get("openWorldHint") is True, "")
+        elif tool["name"] == "sync_status":
+            _require(annotations.get("readOnlyHint") is True, "")
+            _require(annotations.get("idempotentHint") is True, "")
+            _require(annotations.get("openWorldHint") is False, "")
+        else:
+            _require(annotations.get("readOnlyHint") is True, "")
+            _require(annotations.get("idempotentHint") is True, "")
+            _require(annotations.get("openWorldHint") is False, "")
+
+
+def _call_tool(
+    proc: subprocess.Popen[str],
+    responses: queue.Queue,
+    name: str,
+    request_id: int,
+    arguments: dict,
+) -> dict:
+    _send_json(
+        proc,
+        {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+    )
+    response = _recv_json(responses)
+    _require(response.get("id") == request_id, "")
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        raise ValueError("Expected a JSON object as tool result")
+    return result
+
+
+def _check_types(proc: subprocess.Popen[str], responses: queue.Queue) -> None:
+    # 4. Safe tool call: types
+    types_result = _call_tool(proc, responses, "types", 3, {})
+    _require(types_result.get("isError") is False, "")
+    content_text = types_result.get("content", [{}])[0].get("text", "")
+    types_list = _json_array(content_text)
+    _require(
+        types_list
+        == [
+            {
+                "manifest_id": "com.samsung.health.sleep",
+                "schema_revision": 1,
+                "manifest_version": 1,
+            }
+        ],
+        "",
+    )
+
+
+def _check_status(proc: subprocess.Popen[str], responses: queue.Queue) -> None:
+    # 5. Safe tool call: status
+    status_result = _call_tool(proc, responses, "status", 4, {})
+    _require(status_result.get("isError") is False, "")
+    status_data = _json_object(status_result.get("content", [{}])[0].get("text", "{}"))
+    _require("health_access_token_present" in status_data, "")
+    _require(status_data["health_access_token_present"] is False, "")
+    _require(status_data["master_state_present"] is False, "")
+
+
+def _check_sync_status(proc: subprocess.Popen[str], responses: queue.Queue) -> None:
+    # 6. Safe tool call: sync status without requesting a refresh
+    sync_status_result = _call_tool(proc, responses, "sync_status", 6, {})
+    _require(sync_status_result.get("isError") is False, "")
+    sync_status = _json_object(sync_status_result.get("content", [{}])[0].get("text", "{}"))
+    _require(sync_status["refresh_accepted"] is False, "")
+    _require("sync_in_progress" in sync_status, "")
+    _require(
+        sync_status["sync_states"]
+        == [
+            {
+                "manifest_id": "com.samsung.health.sleep",
+                "last_sync_ms": 1234567890,
+                "last_successful_sync_ms": 1234567890,
+                "schema_revision": 1,
+                "record_count": 0,
+                "error": None,
+                "unfinished": 0,
+            }
+        ],
+        sync_status["sync_states"],
+    )
+
+
+def _check_bad_argument(proc: subprocess.Popen[str], responses: queue.Queue) -> None:
+    # 7. Unknown argument error call
+    bad_result = _call_tool(proc, responses, "status", 5, {"unexpected_unknown_field": 123})
+    _require(bad_result.get("isError") is True, "")
+    err_text = bad_result.get("content", [{}])[0].get("text", "")
+    _require(
+        any(
+            term in err_text.lower()
+            for term in (
+                "validation",
+                "unexpected",
+                "additional properties",
+                "unknown argument",
+                "invalid",
+            )
+        ),
+        f"unexpected error text: {err_text}",
+    )
 
 
 def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: bool = False) -> None:
@@ -60,187 +290,108 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
 
     responses, reader = _responses(proc)
     try:
-        # 1. Initialize protocol handshake
-        init_req = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "wheel-smoke-client", "version": "1.0.0"},
-            },
-        }
-        _send_json(proc, init_req)
-        init_resp = _recv_json(responses)
-        assert init_resp.get("jsonrpc") == "2.0", f"invalid jsonrpc: {init_resp}"
-        assert init_resp.get("id") == 1, f"invalid id: {init_resp}"
-        result = init_resp.get("result", {})
-        assert result.get("serverInfo", {}).get("name") == "samsung-re-health"
-        assert result.get("serverInfo", {}).get("version") == "0.7.2"
-        assert "capabilities" in result
+        _check_initialize(proc, responses)
+        _check_notification(proc)
+        _check_tools(proc, responses, opt_ins)
+        _check_types(proc, responses)
+        _check_status(proc, responses)
+        _check_sync_status(proc, responses)
+        _check_bad_argument(proc, responses)
 
-        # 2. Notification without response
-        notif = {
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-        }
-        _send_json(proc, notif)
-        # Verify no immediate response is emitted for a notification
+    finally:
+        _stop_process(proc, reader, terminate=True, timeout=2.0)
 
-        # 3. List tools
-        tools_req = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/list",
-            "params": {},
-        }
-        _send_json(proc, tools_req)
-        tools_resp = _recv_json(responses)
-        assert tools_resp.get("id") == 2, f"invalid tools response id: {tools_resp}"
-        tools = tools_resp.get("result", {}).get("tools", [])
-        # Verify closed schemas and annotations
-        expected_tools = {
-            "status",
-            "types",
-            "inventory",
-            "analyze",
-            "summary",
-            "sync_status",
-        }
-        if opt_ins:
-            expected_tools.update({"query", "read_records", "sync"})
-        tool_names = {t["name"] for t in tools}
-        assert tool_names == expected_tools and len(tools) == len(expected_tools), tool_names
 
-        for tool in tools:
-            schema = tool.get("inputSchema", {})
-            assert schema.get("type") == "object", f"tool {tool['name']} schema not object"
-            assert schema.get("additionalProperties") is False, (
-                f"tool {tool['name']} must have additionalProperties: false"
-            )
-            annotations = tool.get("annotations", {})
-            assert annotations.get("destructiveHint") is False
-            if tool["name"] == "sync":
-                assert annotations.get("readOnlyHint") is False
-                assert annotations.get("idempotentHint") is False
-                assert annotations.get("openWorldHint") is True
-            elif tool["name"] == "sync_status":
-                assert annotations.get("readOnlyHint") is True
-                assert annotations.get("idempotentHint") is True
-                assert annotations.get("openWorldHint") is False
-            else:
-                assert annotations.get("readOnlyHint") is True
-                assert annotations.get("idempotentHint") is True
-                assert annotations.get("openWorldHint") is False
+def _install_wheel(target_wheel: Path, venv_dir: Path, venv_python: Path) -> None:
+    import shutil
 
-        # 4. Safe tool call: types
-        call_types = {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "types", "arguments": {}},
-        }
-        _send_json(proc, call_types)
-        types_resp = _recv_json(responses)
-        assert types_resp.get("id") == 3
-        types_result = types_resp.get("result", {})
-        assert types_result.get("isError") is False
-        content_text = types_result.get("content", [{}])[0].get("text", "")
-        types_list = json.loads(content_text)
-        assert types_list == [
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        subprocess.run(
+            [uv_bin, "venv", "--python", sys.executable, str(venv_dir)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                uv_bin,
+                "pip",
+                "install",
+                f"{target_wheel}[mcp]",
+                "--python",
+                str(venv_python),
+            ],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+        subprocess.run(
+            [str(venv_python), "-m", "pip", "install", f"{target_wheel}[mcp]"],
+            check=True,
+            capture_output=True,
+        )
+
+
+def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
+    canonical_cli = venv_dir / "bin" / "samsung-re-health"
+    canonical_mcp = venv_dir / "bin" / "samsung-re-health-mcp"
+    legacy_cli_1 = venv_dir / "bin" / "samsung-health"
+    legacy_cli_2 = venv_dir / "bin" / "samsung-health-cloud"
+    legacy_mcp = venv_dir / "bin" / "samsung-health-mcp"
+    print("1. Verifying existence of canonical and compatibility entry point binaries...")
+    for ep in (canonical_cli, canonical_mcp, legacy_cli_1, legacy_cli_2, legacy_mcp):
+        _require(ep.exists(), f"Expected entry point binary missing: {ep}")
+
+    print("2. Verifying canonical CLI executable behavior...")
+    ver_res = subprocess.run(
+        [str(canonical_cli), "--version"],
+        capture_output=True,
+        text=True,
+        env=smoke_env,
+        check=True,
+    )
+    _require("samsung-re-health 0.7.2" in ver_res.stdout, "")
+    _require("deprecated" not in ver_res.stderr, "")
+
+    cmd_res = subprocess.run(
+        [str(canonical_cli), "types"],
+        capture_output=True,
+        text=True,
+        env=smoke_env,
+        check=True,
+    )
+    cli_types = _json_object(cmd_res.stdout)
+    _require(cli_types["ok"] is True, "")
+    _require(
+        cli_types["data"]
+        == [
             {
                 "manifest_id": "com.samsung.health.sleep",
                 "schema_revision": 1,
                 "manifest_version": 1,
+                "push_id": "",
             }
-        ]
+        ],
+        "",
+    )
+    _require("deprecated" not in cmd_res.stderr, "")
 
-        # 5. Safe tool call: status
-        call_status = {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "status", "arguments": {}},
-        }
-        _send_json(proc, call_status)
-        status_resp = _recv_json(responses)
-        assert status_resp.get("id") == 4
-        status_result = status_resp.get("result", {})
-        assert status_result.get("isError") is False
-        status_data = json.loads(status_result.get("content", [{}])[0].get("text", "{}"))
-        assert "health_access_token_present" in status_data
-        assert status_data["health_access_token_present"] is False
-        assert status_data["master_state_present"] is False
-
-        # 6. Safe tool call: sync status without requesting a refresh
-        call_sync_status = {
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {"name": "sync_status", "arguments": {}},
-        }
-        _send_json(proc, call_sync_status)
-        sync_status_resp = _recv_json(responses)
-        assert sync_status_resp.get("id") == 6
-        sync_status_result = sync_status_resp.get("result", {})
-        assert sync_status_result.get("isError") is False
-        sync_status = json.loads(sync_status_result.get("content", [{}])[0].get("text", "{}"))
-        assert sync_status["refresh_accepted"] is False
-        assert "sync_in_progress" in sync_status
-        assert sync_status["sync_states"] == [
-            {
-                "manifest_id": "com.samsung.health.sleep",
-                "last_sync_ms": 1234567890,
-                "last_successful_sync_ms": 1234567890,
-                "schema_revision": 1,
-                "record_count": 0,
-                "error": None,
-                "unfinished": 0,
-            }
-        ], sync_status["sync_states"]
-
-        # 7. Unknown argument error call
-        bad_call = {
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
-                "name": "status",
-                "arguments": {"unexpected_unknown_field": 123},
-            },
-        }
-        _send_json(proc, bad_call)
-        bad_resp = _recv_json(responses)
-        assert bad_resp.get("id") == 5
-        bad_result = bad_resp.get("result", {})
-        assert bad_result.get("isError") is True
-        err_text = bad_result.get("content", [{}])[0].get("text", "")
-        assert any(
-            term in err_text.lower()
-            for term in (
-                "validation",
-                "unexpected",
-                "additional properties",
-                "unknown argument",
-                "invalid",
-            )
-        ), f"unexpected error text: {err_text}"
-
-    finally:
-        if proc.stdin:
-            proc.stdin.close()
-        proc.terminate()
-        try:
-            proc.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        reader.join()
-        if proc.stdout:
-            proc.stdout.close()
-        if proc.stderr:
-            proc.stderr.close()
+    print("3. Verifying legacy CLI compatibility aliases with deprecation notices...")
+    for legacy_cli in (legacy_cli_1, legacy_cli_2):
+        legacy_result = subprocess.run(
+            [str(legacy_cli), "types"],
+            capture_output=True,
+            text=True,
+            env=smoke_env,
+            check=True,
+        )
+        _require(_json_object(legacy_result.stdout)["ok"] is True, "")
+        _require(
+            f"Warning: '{legacy_cli.name}' CLI command is deprecated; please use 'samsung-re-health'."
+            in legacy_result.stderr,
+            "",
+        )
 
 
 def main() -> int:
@@ -261,43 +412,7 @@ def main() -> int:
         venv_dir = temp_dir / "venv"
         venv_python = venv_dir / "bin" / "python"
 
-        # Canonical entry points
-        canonical_cli = venv_dir / "bin" / "samsung-re-health"
-        canonical_mcp = venv_dir / "bin" / "samsung-re-health-mcp"
-
-        # Legacy compatibility entry points
-        legacy_cli_1 = venv_dir / "bin" / "samsung-health"
-        legacy_cli_2 = venv_dir / "bin" / "samsung-health-cloud"
-        legacy_mcp = venv_dir / "bin" / "samsung-health-mcp"
-
-        import shutil
-
-        uv_bin = shutil.which("uv")
-        if uv_bin:
-            subprocess.run(
-                [uv_bin, "venv", "--python", sys.executable, str(venv_dir)],
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(
-                [
-                    uv_bin,
-                    "pip",
-                    "install",
-                    f"{target_wheel}[mcp]",
-                    "--python",
-                    str(venv_python),
-                ],
-                check=True,
-                capture_output=True,
-            )
-        else:
-            subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
-            subprocess.run(
-                [str(venv_python), "-m", "pip", "install", f"{target_wheel}[mcp]"],
-                check=True,
-                capture_output=True,
-            )
+        _install_wheel(target_wheel, venv_dir, venv_python)
 
         smoke_env = {
             "PATH": f"{venv_dir / 'bin'}:{os.environ.get('PATH', '')}",
@@ -333,67 +448,10 @@ with closing(cache._connect()) as db, db:
             text=True,
         )
 
-        print("1. Verifying existence of canonical and compatibility entry point binaries...")
-        for ep in (canonical_cli, canonical_mcp, legacy_cli_1, legacy_cli_2, legacy_mcp):
-            assert ep.exists(), f"Expected entry point binary missing: {ep}"
+        _check_entry_points(venv_dir, smoke_env)
 
-        print("2. Verifying canonical CLI executable behavior...")
-        ver_res = subprocess.run(
-            [str(canonical_cli), "--version"],
-            capture_output=True,
-            text=True,
-            env=smoke_env,
-            check=True,
-        )
-        assert "samsung-re-health 0.7.2" in ver_res.stdout
-        assert "deprecated" not in ver_res.stderr
-
-        cmd_res = subprocess.run(
-            [str(canonical_cli), "types"],
-            capture_output=True,
-            text=True,
-            env=smoke_env,
-            check=True,
-        )
-        cli_types = json.loads(cmd_res.stdout)
-        assert cli_types["ok"] is True
-        assert cli_types["data"] == [
-            {
-                "manifest_id": "com.samsung.health.sleep",
-                "schema_revision": 1,
-                "manifest_version": 1,
-                "push_id": "",
-            }
-        ]
-        assert "deprecated" not in cmd_res.stderr
-
-        print("3. Verifying legacy CLI compatibility aliases with deprecation notices...")
-        leg1_res = subprocess.run(
-            [str(legacy_cli_1), "types"],
-            capture_output=True,
-            text=True,
-            env=smoke_env,
-            check=True,
-        )
-        assert json.loads(leg1_res.stdout)["ok"] is True
-        assert (
-            "Warning: 'samsung-health' CLI command is deprecated; please use 'samsung-re-health'."
-            in leg1_res.stderr
-        )
-
-        leg2_res = subprocess.run(
-            [str(legacy_cli_2), "types"],
-            capture_output=True,
-            text=True,
-            env=smoke_env,
-            check=True,
-        )
-        assert json.loads(leg2_res.stdout)["ok"] is True
-        assert (
-            "Warning: 'samsung-health-cloud' CLI command is deprecated; please use 'samsung-re-health'."
-            in leg2_res.stderr
-        )
-
+        canonical_mcp = venv_dir / "bin" / "samsung-re-health-mcp"
+        legacy_mcp = venv_dir / "bin" / "samsung-health-mcp"
         print("4. Running canonical stdio MCP smoke (default 6 tools)...")
         smoke_mcp_server([str(canonical_mcp)], smoke_env, opt_ins=False)
 

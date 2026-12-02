@@ -2,6 +2,7 @@ import base64
 import gzip
 import json
 from datetime import date
+from typing import cast
 
 import pytest
 
@@ -13,20 +14,32 @@ from samsung_health_cloud.metric_forms import (
     HRV,
     RECOVERY_HEART_RATE,
     STRESS,
+    MetricForm,
     UnreadableMeasurementPayload,
     iter_measurements,
     metric_form,
 )
 
 
-def packed(value):
+def packed(value: object) -> str:
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
+
+
+def required_form(manifest: str, field: str) -> MetricForm:
+    form = metric_form(manifest, field)
+    assert form is not None
+    return form
+
+
+def member(value: object, key: str) -> object:
+    assert isinstance(value, dict)
+    return cast("dict[object, object]", value)[key]
 
 
 def test_scalar_and_timed_series():
     t = 1700000000000
     assert list(
-        iter_measurements({"start_time": t, "weight": 70}, metric_form("weight", "weight"))
+        iter_measurements({"start_time": t, "weight": 70}, required_form("weight", "weight"))
     ) == [(t, 70)]
     record = {
         "binning_data": packed(
@@ -37,20 +50,20 @@ def test_scalar_and_timed_series():
             ]
         )
     }
-    assert list(iter_measurements(record, metric_form(STRESS, "binning_data.score"))) == [
+    assert list(iter_measurements(record, required_form(STRESS, "binning_data.score"))) == [
         (t, 12),
         (t + 1, 20),
     ]
     assert list(
         iter_measurements(
             {"binning_data": packed([{"start_time": t, "rmssd": 13.5}])},
-            metric_form(HRV, "binning_data.rmssd"),
+            required_form(HRV, "binning_data.rmssd"),
         )
     ) == [(t, 13.5)]
     assert list(
         iter_measurements(
             {"live_data": packed([{"start_time": t, "heart_rate": 110}])},
-            metric_form(EXERCISE, "live_data.heart_rate"),
+            required_form(EXERCISE, "live_data.heart_rate"),
         )
     ) == [(t, 110)]
     assert metric_form(EXERCISE, "live_data.unknown") is None
@@ -58,7 +71,7 @@ def test_scalar_and_timed_series():
 
 def test_recovery_heart_rate_and_descriptive_only_forms():
     t = 1700000000000
-    form = metric_form(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")
+    form = required_form(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")
     assert form.unit == "bpm"
     assert list(
         iter_measurements(
@@ -98,9 +111,11 @@ def test_recovery_heart_rate_and_descriptive_only_forms():
         ("com.samsung.health.floors_climbed", "raw_data", "floor", "end_time", 3),
     ],
 )
-def test_verified_point_time_fields(manifest, source, field, time_field, value):
+def test_verified_point_time_fields(
+    manifest: str, source: str, field: str, time_field: str, value: int | float
+):
     t = 1700000000000
-    form = metric_form(manifest, f"{source}.{field}")
+    form = required_form(manifest, f"{source}.{field}")
     record = {source: packed([{time_field: t, field: value, "start_time": 4}])}
     assert list(iter_measurements(record, form)) == [(t, value)]
 
@@ -125,7 +140,7 @@ def test_exercise_location_projections_exclude_coordinates():
         ("altitude", [(t, 123.5), (t + 1, 124.0)]),
         ("accuracy", [(t, 4.2)]),
     ):
-        form = metric_form(EXERCISE, f"location_data.{field}")
+        form = required_form(EXERCISE, f"location_data.{field}")
         assert form.shape == "points"
         assert form.time_field == "start_time"
         assert form.unit is None
@@ -155,11 +170,13 @@ def test_summary_does_not_assign_dates_to_chart_points():
             }
         ),
     }
-    form = metric_form(EXERCISE, "additional_internal.Myotest.asymmetry.overall_score")
+    form = required_form(EXERCISE, "additional_internal.Myotest.asymmetry.overall_score")
     assert list(iter_measurements(record, form)) == [(t, 42)]
     assert metric_form(EXERCISE, "additional_internal.Myotest.asymmetry.chart_data.value") is None
     with pytest.raises(UnreadableMeasurementPayload):
-        list(iter_measurements({"binning_data": "bad"}, metric_form(STRESS, "binning_data.score")))
+        list(
+            iter_measurements({"binning_data": "bad"}, required_form(STRESS, "binning_data.score"))
+        )
     assert list(iter_measurements({}, form)) == []
     assert list(iter_measurements({"additional_internal": packed({"data": []})}, form)) == []
     with pytest.raises(UnreadableMeasurementPayload):
@@ -167,12 +184,14 @@ def test_summary_does_not_assign_dates_to_chart_points():
 
 
 def test_discovery_exposes_nested_forms_and_scalar_shapes():
+    from samsung_health_cloud.metric_definitions import Registry
     from samsung_health_cloud.metric_discovery import field_detail, search
 
-    schemas = {STRESS: {"fields": [{"path": ["binning_data"], "type": "string"}]}}
+    schemas: Registry = {STRESS: {"fields": [{"path": ["binning_data"], "type": "string"}]}}
     matches = search(schemas, "available", "binning_data.score", 50, 0)["matches"]
     assert any(
-        m["field"] == "binning_data.score" and m["measurement_form"] == "intervals" for m in matches
+        m.get("field") == "binning_data.score" and m.get("measurement_form") == "intervals"
+        for m in matches
     )
     detail = field_detail(schemas, STRESS, "binning_data.score", False, True, True, True, False)
     assert detail["measurement_form"] == {
@@ -183,25 +202,25 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
         "provenance": "observed_local_payload",
         "unit": "score",
     }
-    assert detail["local"]["available"] is None
+    assert member(detail["local"], "available") is None
     assert detail["grouped_analysis_supported"] is True
     detail = field_detail({}, "weight", "weight", True, True, True, True, True)
-    assert detail["measurement_form"]["shape"] == "scalar"
+    assert member(detail["measurement_form"], "shape") == "scalar"
     detail = field_detail(
         {}, "com.samsung.shealth.vitality_score", "total_score", True, True, True, True, True
     )
-    assert detail["measurement_form"]["time_field"] == "day_time"
-    assert detail["measurement_form"]["time_basis"] == "utc_midnight_date"
+    assert member(detail["measurement_form"], "time_field") == "day_time"
+    assert member(detail["measurement_form"], "time_basis") == "utc_midnight_date"
 
 
 def test_daily_dates_validate_source_and_ages_accepts_non_midnight():
-    daily = metric_form("com.samsung.shealth.vitality_score", "total_score")
-    ages = metric_form("com.samsung.health.advanced_glycation_endproduct", "score")
+    daily = required_form("com.samsung.shealth.vitality_score", "total_score")
+    ages = required_form("com.samsung.health.advanced_glycation_endproduct", "score")
     midnight = 1704067200000
-    assert metric_form(HEART_HEALTH_SCORE, "total_score").time_basis == "utc_midnight_date"
+    assert required_form(HEART_HEALTH_SCORE, "total_score").time_basis == "utc_midnight_date"
     for manifest in DAILY:
         assert list(
-            iter_measurements({"day_time": midnight, "value": 1}, metric_form(manifest, "value"))
+            iter_measurements({"day_time": midnight, "value": 1}, required_form(manifest, "value"))
         ) == [(date(2024, 1, 1), 1)]
     assert list(iter_measurements({"day_time": midnight, "total_score": 42}, daily)) == [
         (date(2024, 1, 1), 42)

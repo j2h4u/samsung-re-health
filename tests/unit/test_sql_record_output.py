@@ -2,6 +2,8 @@ import base64
 import gzip
 import json
 
+import pytest
+
 from samsung_health_cloud.record_output import project_sql_record
 
 
@@ -32,7 +34,7 @@ def test_generic_projection_removes_private_fields_recursively():
     }
 
 
-def test_embedded_json_is_sanitized_and_opaque_binary_is_omitted(monkeypatch):
+def test_embedded_json_is_sanitized_and_opaque_binary_is_omitted(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("samsung_health_cloud.record_output.MAX_INFLATED", 32 * 1024)
     compressed = base64.b64encode(
         gzip.compress(json.dumps({"value": 3, "longitude": 4}).encode())

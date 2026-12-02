@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import socketserver
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import TypedDict, cast
 
 from . import ops_journal
 from .cache import HealthCache
@@ -16,10 +18,15 @@ from .cloud_operations import synchronize
 from .config import HealthConfig
 from .file_lock import SidecarLock, verify_directory_security
 from .schedule_policy import SYNC_POLICY, CalendarSchedule
-from .schedule_store import ScheduleStore
+from .schedule_store import Run, ScheduleStore
 
 
-def _run_child(run_id: str):
+class WorkerResult(TypedDict):
+    outcome: str
+    counts: dict[str, int]
+
+
+def _run_child(run_id: str) -> WorkerResult:
     result = synchronize(
         HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id
     )
@@ -29,26 +36,27 @@ def _run_child(run_id: str):
         outcome = "partial" if result["synced_manifests"] or result["skipped_fresh"] else "error"
     else:
         outcome = "success"
-    names = {
-        "streams_ok": "synced_manifests",
-        "streams_failed": "failed_manifests",
-        "documents_received": "fetched_records",
-        "documents_written": "written_records",
-        "bytes_downloaded": "downloaded_bytes",
+    values: dict[str, int | None] = {
+        "streams_ok": result.get("synced_manifests"),
+        "streams_failed": result.get("failed_manifests"),
+        "documents_received": result.get("fetched_records"),
+        "documents_written": result.get("written_records"),
+        "bytes_downloaded": result.get("downloaded_bytes"),
     }
     counts = {
-        name: result[key]
-        for name, key in names.items()
-        if type(result.get(key)) is int and 0 <= result[key] <= 2**63 - 1
+        name: value
+        for name, value in values.items()
+        if type(value) is int and 0 <= value <= 2**63 - 1
     }
     return {"outcome": outcome, "counts": counts}
 
 
-def _finish(store: ScheduleStore, run_id: str, started: float, result) -> None:
+def _finish(store: ScheduleStore, run_id: str, started: float, result: object) -> None:
     if isinstance(result, dict):
+        result = cast(WorkerResult, result)
         outcome, counts = result["outcome"], result["counts"]
     else:
-        outcome, counts = result, {}
+        outcome, counts = cast(str, result), {}
     store.finish(run_id, outcome, datetime.now(UTC))
     journal_outcome = {"success": "ok", "partial": "partial", "budget_exhausted": "partial"}.get(
         outcome, "error"
@@ -63,18 +71,20 @@ def _finish(store: ScheduleStore, run_id: str, started: float, result) -> None:
     )
 
 
-class _Handler(BaseHTTPRequestHandler):
-    server: _Server
+def _json_datetime(value: object) -> str:
+    return cast(datetime, value).isoformat()
 
+
+class _Handler(BaseHTTPRequestHandler):
     def setup(self) -> None:
         super().setup()
-        self.connection.settimeout(1)
+        cast(socket.socket, self.connection).settimeout(1)
 
-    def log_message(self, _format: str, *_args: object) -> None:
+    def log_message(self, format: str, *_args: object) -> None:
         pass
 
     def _send(self, status: int, body: dict[str, object]) -> None:
-        data = json.dumps(body, default=lambda value: value.isoformat()).encode()
+        data = json.dumps(body, default=_json_datetime).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -85,15 +95,15 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path != "/sync":
             self._send(404, {"error": "not found"})
             return
-        run = self.server.store.admit(datetime.now(UTC))
+        run = cast(Run, cast(_Server, self.server).store.admit(datetime.now(UTC)))
         self._send(202, {"run_id": run.id, "state": run.state})
 
     def do_GET(self) -> None:
         if self.path != "/sync/status":
             self._send(404, {"error": "not found"})
             return
-        status = asdict(self.server.store.status())
-        status["next_slot"] = self.server.schedule.next_slot(datetime.now(UTC))
+        status = asdict(cast(_Server, self.server).store.status())
+        status["next_slot"] = cast(_Server, self.server).schedule.next_slot(datetime.now(UTC))
         self._send(200, status)
 
 

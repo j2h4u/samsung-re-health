@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import SupportsInt, cast
 
 import httpx
 
@@ -96,7 +97,7 @@ class ScspIdentity:
         try:
             token_type = str(payload["tokenType"])
             access_token = str(payload["accessToken"])
-            expires_at = int(payload["expiresAt"])
+            expires_at = int(cast(SupportsInt, payload["expiresAt"]))
         except (KeyError, TypeError, ValueError) as exc:
             raise SamsungHealthCloudError("SCSP token response missing expected fields") from exc
         if not token_type or not access_token:

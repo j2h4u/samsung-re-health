@@ -1,15 +1,26 @@
 """Measurement forms and pure projections from cached records."""
 
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import cast
 
 from .measurement_values import is_epoch_millis, is_measurement_number
 from .stored_payloads import decode_payload
 
 
-class UnreadableMeasurementPayload(ValueError):
+class UnreadableMeasurementPayloadError(ValueError):
     """A present measurement source could not be projected."""
+
+
+UnreadableMeasurementPayload = UnreadableMeasurementPayloadError
+
+
+def measurement_list(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise UnreadableMeasurementPayloadError
+    return cast("list[object]", value)
 
 
 @dataclass(frozen=True)
@@ -108,7 +119,7 @@ for _key in ("training_load", "recovery_time", "accumulated_training_load"):
         _field, "points", "binning_data", _key, time_field="time_in_millis", scan_all=True
     )
 DESCRIBED_FORMS: dict[tuple[str, str], MetricForm] = {}
-HEART_RATE_THRESHOLDS = {
+HEART_RATE_THRESHOLDS: dict[str, tuple[str | None, str]] = {
     "type": (None, "Original Samsung threshold mode; unknown integer codes are preserved"),
     "at": ("bpm", "Aerobic threshold"),
     "ant": ("bpm", "Anaerobic threshold"),
@@ -256,7 +267,9 @@ def metric_form(manifest_id: str, field: str) -> MetricForm | None:
     return None
 
 
-def measurement_payload(record: dict, form: MetricForm):
+def measurement_payload(
+    record: Mapping[str, object], form: MetricForm
+) -> dict[object, object] | list[object] | None:
     """Decode and validate the common source shape for a confirmed nested form."""
     source = record.get(form.source)
     if source is None:
@@ -264,14 +277,22 @@ def measurement_payload(record: dict, form: MetricForm):
     try:
         payload = decode_payload(source, recursive=form.shape == "summary")
     except ValueError as exc:
-        raise UnreadableMeasurementPayload from exc
+        raise UnreadableMeasurementPayloadError from exc
     if form.shape == "summary":
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-            raise UnreadableMeasurementPayload
-        return payload
+        if not isinstance(payload, dict):
+            raise UnreadableMeasurementPayloadError
+        summary = cast("dict[object, object]", payload)
+        if not isinstance(summary.get("data"), list):
+            raise UnreadableMeasurementPayloadError
+        return summary
+    return _measurement_collection(payload, form)
+
+
+def _measurement_collection(payload: object, form: MetricForm) -> list[object] | None:
     if form.collection_path is not None:
         if not isinstance(payload, dict):
-            raise UnreadableMeasurementPayload
+            raise UnreadableMeasurementPayloadError
+        payload = cast("dict[object, object]", payload)
         if (
             form == FORMS[(RECOVERY_HEART_RATE, "heart_rate.chart_data.heart_rate")]
             and "chart_data" not in payload
@@ -282,54 +303,79 @@ def measurement_payload(record: dict, form: MetricForm):
         if payload is None and form.field == HOURLY_MOVEMENT:
             return None
     if not isinstance(payload, list):
-        raise UnreadableMeasurementPayload
-    return payload
+        raise UnreadableMeasurementPayloadError
+    return cast("list[object]", payload)
 
 
-def iter_measurements(record: dict, form: MetricForm, *, include_unrated=False):
+def iter_measurements(
+    record: Mapping[str, object], form: MetricForm, *, include_unrated: bool = False
+) -> Iterator[tuple[date | int, object]]:
     """Yield measurement instants or UTC calendar dates and finite values."""
     if form.shape == "scalar":
-        value = record.get(form.value_key)
-        if not include_unrated and not is_measurement_number(value):
-            return
-        if form.time_basis != "instant":
-            day_time = record.get("day_time")
-            if is_epoch_millis(day_time) and (
-                form.time_basis == "utc_date" or day_time % 86_400_000 == 0
-            ):
-                with suppress(OverflowError, OSError, ValueError):
-                    yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
-            return
-        time = record.get(form.time_field or "start_time")
-        if is_epoch_millis(time):
-            yield time, value
+        yield from _scalar_measurements(record, form, include_unrated=include_unrated)
         return
     payload = measurement_payload(record, form)
     if payload is None:
         return
     if form.shape == "summary":
-        for service in payload["data"]:
-            if not isinstance(service, dict) or service.get("service_name") != "Myotest":
-                continue
-            metrics = service.get("advanced_metrics")
-            if not isinstance(metrics, list):
-                continue
-            for metric in metrics:
-                if isinstance(metric, dict) and metric.get("data_type") == form.selector:
-                    value = metric.get(form.value_key)
-                    time = record.get("start_time")
-                    if is_epoch_millis(time) and is_measurement_number(value):
-                        yield time, value
+        yield from _summary_measurements(record, form, cast("dict[object, object]", payload))
         return
-    for item in payload:
+    for item in cast("list[object]", payload):
         if isinstance(item, dict):
-            time, value = item.get(form.time_field or "start_time"), item.get(form.value_key)
+            item_data = cast("dict[object, object]", item)
+            time, value = (
+                item_data.get(form.time_field or "start_time"),
+                item_data.get(form.value_key),
+            )
             value = measurement_value(form, value)
             if is_epoch_millis(time) and (include_unrated or is_measurement_number(value)):
                 yield time, value
 
 
-def measurement_value(form: MetricForm, value):
+def _scalar_measurements(
+    record: Mapping[str, object], form: MetricForm, *, include_unrated: bool
+) -> Iterator[tuple[date | int, object]]:
+    value = record.get(form.value_key)
+    if not include_unrated and not is_measurement_number(value):
+        return
+    if form.time_basis != "instant":
+        day_time = record.get("day_time")
+        if is_epoch_millis(day_time) and (
+            form.time_basis == "utc_date" or day_time % 86_400_000 == 0
+        ):
+            with suppress(OverflowError, OSError, ValueError):
+                yield datetime.fromtimestamp(day_time / 1000, UTC).date(), value
+        return
+    time = record.get(form.time_field or "start_time")
+    if is_epoch_millis(time):
+        yield time, value
+
+
+def _summary_measurements(
+    record: Mapping[str, object], form: MetricForm, payload: dict[object, object]
+) -> Iterator[tuple[int, object]]:
+    for service in cast("list[object]", payload["data"]):
+        if not isinstance(service, dict):
+            continue
+        service_data = cast("dict[object, object]", service)
+        if service_data.get("service_name") != "Myotest":
+            continue
+        metrics = service_data.get("advanced_metrics")
+        if not isinstance(metrics, list):
+            continue
+        for metric in cast("list[object]", metrics):
+            if (
+                isinstance(metric, dict)
+                and (metric_data := cast("dict[object, object]", metric)).get("data_type")
+                == form.selector
+            ):
+                value = metric_data.get(form.value_key)
+                time = record.get("start_time")
+                if is_epoch_millis(time) and is_measurement_number(value):
+                    yield time, value
+
+
+def measurement_value(form: MetricForm, value: object) -> object:
     if form.field == HOURLY_MOVEMENT:
         return int(value) if type(value) is bool else None
     return value

@@ -7,9 +7,14 @@ import re
 import sqlite3
 import sys
 import uuid
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
+
+_MAX_SETTING = 1_000_000
+_MAX_MANIFEST_LENGTH = 120
 
 _COMPONENTS = {"mcp", "sync", "catalog", "registry"}
 _EVENTS = {
@@ -35,6 +40,7 @@ _TOOLS = {
     "read_records",
     "sync",
 }
+_ENUM_FIELDS = {"tool": _TOOLS, "group_by": {"day", "week", "month", "year"}}
 _COUNTS = {
     "documents_received",
     "documents_written",
@@ -65,34 +71,46 @@ def new_run_id() -> str:
 def _positive_setting(name: str, default: int) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
-        return value if 0 < value <= 1_000_000 else default
+        return value if 0 < value <= _MAX_SETTING else default
     except ValueError:
         return default
 
 
-def _valid_fields(fields: dict) -> bool:
-    for key, value in fields.items():
-        if key in _COUNTS:
-            if type(value) is not int or not 0 <= value <= 2**63 - 1:
-                return False
-        elif key == "changed":
-            if type(value) is not bool:
-                return False
-        elif key == "tool":
-            if not isinstance(value, str) or value not in _TOOLS:
-                return False
-        elif key == "group_by":
-            if not isinstance(value, str) or value not in {"day", "week", "month", "year"}:
-                return False
-        elif key == "manifest_id":
-            if not isinstance(value, str) or len(value) > 120 or not _MANIFEST.fullmatch(value):
-                return False
-        elif key == "error_kind":
-            if not isinstance(value, str) or not _ERROR.fullmatch(value):
-                return False
-        else:
+def _valid_field(key: str, value: object) -> bool:
+    if key in _COUNTS:
+        return type(value) is int and 0 <= value <= 2**63 - 1
+    if key == "changed":
+        return type(value) is bool
+    if key in _ENUM_FIELDS:
+        return isinstance(value, str) and value in _ENUM_FIELDS[key]
+    if key in {"manifest_id", "error_kind"}:
+        if not isinstance(value, str):
             return False
-    return True
+        if key == "manifest_id":
+            return len(value) <= _MAX_MANIFEST_LENGTH and bool(_MANIFEST.fullmatch(value))
+        return bool(_ERROR.fullmatch(value))
+    return False
+
+
+def _valid_fields(fields: dict[str, object]) -> bool:
+    return all(_valid_field(key, value) for key, value in fields.items())
+
+
+def _valid_event_identity(
+    component: str, event: str, run_id: str | None, outcome: str | None
+) -> bool:
+    return (
+        isinstance(component, str)
+        and component in _COMPONENTS
+        and isinstance(event, str)
+        and event in _EVENTS
+        and (run_id is None or (isinstance(run_id, str) and bool(_RUN.fullmatch(run_id))))
+        and (outcome is None or (isinstance(outcome, str) and outcome in _OUTCOMES))
+    )
+
+
+def _valid_duration(duration_ms: int | None) -> bool:
+    return duration_ms is None or (type(duration_ms) is int and 0 <= duration_ms <= 2**63 - 1)
 
 
 def emit(
@@ -102,24 +120,14 @@ def emit(
     run_id: str | None = None,
     outcome: str | None = None,
     duration_ms: int | None = None,
-    **fields,
+    **fields: object,
 ) -> None:
     path = os.environ.get("SAMSUNG_HEALTH_JOURNAL_PATH")
     if not path:
         return
-    if (
-        not isinstance(component, str)
-        or component not in _COMPONENTS
-        or not isinstance(event, str)
-        or event not in _EVENTS
-        or (run_id is not None and (not isinstance(run_id, str) or not _RUN.fullmatch(run_id)))
-        or (outcome is not None and (not isinstance(outcome, str) or outcome not in _OUTCOMES))
-        or (
-            duration_ms is not None
-            and (type(duration_ms) is not int or not 0 <= duration_ms <= 2**63 - 1)
-        )
-        or not _valid_fields(fields)
-    ):
+    if not _valid_event_identity(component, event, run_id, outcome):
+        return
+    if not _valid_duration(duration_ms) or not _valid_fields(fields):
         return
     now = datetime.now(UTC)
     max_age = min(_positive_setting("SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS", 14), 365_000)
@@ -165,27 +173,20 @@ def _timestamp(value: str) -> str:
         raise argparse.ArgumentTypeError("expected an ISO timestamp") from exc
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Search the local operational journal")
-    parser.add_argument("--since", type=_timestamp)
-    parser.add_argument("--until", type=_timestamp)
-    parser.add_argument("--component", choices=sorted(_COMPONENTS))
-    parser.add_argument("--event", choices=sorted(_EVENTS))
-    parser.add_argument("--tool", choices=sorted(_TOOLS))
-    parser.add_argument("--outcome", choices=sorted(_OUTCOMES))
-    parser.add_argument("--min-duration-ms", type=int)
-    parser.add_argument("--limit", type=int, default=100)
-    args = parser.parse_args()
-    if args.limit < 1 or (args.min_duration_ms is not None and args.min_duration_ms < 0):
-        parser.error("limit must be positive and duration must be nonnegative")
-    path = os.environ.get("SAMSUNG_HEALTH_JOURNAL_PATH")
-    if not path or not Path(path).is_file():
-        return 0
-    cutoff = (
-        datetime.now(UTC)
-        - timedelta(days=min(_positive_setting("SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS", 14), 365_000))
-    ).isoformat()
-    clauses, params = ["timestamp >= ?"], [cutoff]
+class _JournalArgs(argparse.Namespace):
+    since: str | None
+    until: str | None
+    component: str | None
+    event: str | None
+    tool: str | None
+    outcome: str | None
+    min_duration_ms: int | None
+    limit: int
+
+
+def _search_filters(args: _JournalArgs, cutoff: str) -> tuple[list[str], list[str | int]]:
+    clauses: list[str] = ["timestamp >= ?"]
+    params: list[str | int] = [cutoff]
     for column, operator, value in (
         ("timestamp", ">=", args.since),
         ("timestamp", "<=", args.until),
@@ -201,6 +202,30 @@ def main() -> int:
         clauses.append("json_extract(fields, '$.tool') = ?")
         params.append(args.tool)
     params.append(args.limit)
+    return clauses, params
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Search the local operational journal")
+    parser.add_argument("--since", type=_timestamp)
+    parser.add_argument("--until", type=_timestamp)
+    parser.add_argument("--component", choices=sorted(_COMPONENTS))
+    parser.add_argument("--event", choices=sorted(_EVENTS))
+    parser.add_argument("--tool", choices=sorted(_TOOLS))
+    parser.add_argument("--outcome", choices=sorted(_OUTCOMES))
+    parser.add_argument("--min-duration-ms", type=int)
+    parser.add_argument("--limit", type=int, default=100)
+    args = parser.parse_args(namespace=_JournalArgs())
+    if args.limit < 1 or (args.min_duration_ms is not None and args.min_duration_ms < 0):
+        parser.error("limit must be positive and duration must be nonnegative")
+    path = os.environ.get("SAMSUNG_HEALTH_JOURNAL_PATH")
+    if not path or not Path(path).is_file():
+        return 0
+    cutoff = (
+        datetime.now(UTC)
+        - timedelta(days=min(_positive_setting("SAMSUNG_HEALTH_JOURNAL_MAX_AGE_DAYS", 14), 365_000))
+    ).isoformat()
+    clauses, params = _search_filters(args, cutoff)
     try:
         with closing(
             sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=0.1)
@@ -209,9 +234,14 @@ def main() -> int:
             query = "SELECT timestamp, component, event, run_id, outcome, duration_ms, fields FROM events"
             if clauses:
                 query += " WHERE " + " AND ".join(clauses)
-            for row in db.execute(query + " ORDER BY timestamp DESC, id DESC LIMIT ?", params):
-                result = dict(row)
-                result.update(json.loads(result.pop("fields")))
+            rows = cast(
+                "Iterator[sqlite3.Row]",
+                iter(db.execute(query + " ORDER BY timestamp DESC, id DESC LIMIT ?", params)),
+            )
+            for row in rows:
+                result = dict(cast("Mapping[str, object]", row))
+                fields = cast("str", result.pop("fields"))
+                result.update(cast("dict[str, object]", json.loads(fields)))
                 print(json.dumps(result, separators=(",", ":")))
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"Cannot read operational journal: {type(exc).__name__}", file=sys.stderr)

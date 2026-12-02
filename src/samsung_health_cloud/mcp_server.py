@@ -4,6 +4,7 @@ import argparse
 import os
 import time
 from pathlib import Path
+from typing import cast
 
 from . import ops_journal
 from .config import HealthConfig
@@ -19,17 +20,25 @@ __all__ = [
     "run_stdio_server",
 ]
 
+MAX_PORT = 65535
+HTTP_DEFAULT_PORT = 80
 
-def main(argv: list[str] | None = None) -> int:
-    import sys
 
-    prog_name = os.path.basename(sys.argv[0]) if sys.argv else "samsung-re-health-mcp"
-    if "samsung-health-mcp" in prog_name and "samsung-re-health-mcp" not in prog_name:
-        print(
-            "Warning: 'samsung-health-mcp' MCP command is deprecated; please use 'samsung-re-health-mcp'.",
-            file=sys.stderr,
-        )
+class _ServerArgs(argparse.Namespace):
+    transport: str
+    host: str | None
+    port: int | None
+    allowed_host: list[str]
+    timezone: str | None
+    master_state: Path | None
+    state: Path | None
+    cache: Path | None
+    allow_records: bool
+    allow_sync: bool
+    sync_trigger_socket: str | None
 
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="samsung-re-health-mcp",
         description="Unofficial reverse-engineered Samsung Health SDK, JSON CLI & MCP server",
@@ -72,18 +81,44 @@ def main(argv: list[str] | None = None) -> int:
         help="Opt-in to enable background refresh through a local Unix socket",
     )
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _validate_http_options(parser: argparse.ArgumentParser, args: _ServerArgs) -> None:
     if args.transport == "stdio" and (
-        args.host is not None or args.port is not None or args.allowed_host
+        any((args.host is not None, args.port is not None, args.allowed_host))
     ):
         parser.error("HTTP options require --transport streamable-http")
-    if args.port is not None and not 1 <= args.port <= 65535:
+    if args.port is not None and not 1 <= args.port <= MAX_PORT:
         parser.error("--port must be between 1 and 65535")
     if args.host in {"0.0.0.0", "::"} and not args.allowed_host:
         parser.error("a wildcard bind address requires --allowed-host")
     if any("*" in value for value in args.allowed_host):
         parser.error("--allowed-host requires an exact HTTP Host header value")
 
+
+def _run_server(server: SamsungHealthMcpServer, args: _ServerArgs) -> int:
+    if args.transport == "stdio":
+        return run_stdio_server(server)
+    host = args.host or "127.0.0.1"
+    port = args.port or 8000
+    authority = f"[{host}]" if ":" in host else host
+    bind_host_header = authority if port == HTTP_DEFAULT_PORT else f"{authority}:{port}"
+    return run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+
+    prog_name = Path(sys.argv[0]).name if sys.argv else "samsung-re-health-mcp"
+    if "samsung-health-mcp" in prog_name and "samsung-re-health-mcp" not in prog_name:
+        sys.stderr.write(
+            "Warning: 'samsung-health-mcp' MCP command is deprecated; please use 'samsung-re-health-mcp'.\n"
+        )
+
+    parser = _parser()
+    args = cast(_ServerArgs, parser.parse_args(argv, namespace=_ServerArgs()))
+    _validate_http_options(parser, args)
     config = HealthConfig(
         master_state_path=args.master_state,
         state_path=args.state,
@@ -103,14 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     ops_journal.emit("mcp", "started", run_id=run_id)
     outcome = "cancelled"
     try:
-        if args.transport == "stdio":
-            result = run_stdio_server(server)
-        else:
-            host = args.host or "127.0.0.1"
-            port = args.port or 8000
-            authority = f"[{host}]" if ":" in host else host
-            bind_host_header = authority if port == 80 else f"{authority}:{port}"
-            result = run_http_server(server, host, port, [bind_host_header, *args.allowed_host])
+        result = _run_server(server, args)
         outcome = "ok" if result == 0 else "error"
         return result
     except Exception:

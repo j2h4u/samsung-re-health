@@ -1,6 +1,7 @@
-from contextlib import closing
-
 """Published revisions remain unchanged and reuse matching sync checkpoints."""
+
+import pathlib
+from contextlib import closing
 
 import httpx
 
@@ -10,7 +11,7 @@ from samsung_health_cloud.data import CloudDataClient
 from samsung_health_cloud.sync import CacheSynchronizer
 
 
-def test_published_revision_reuses_checkpoint(tmp_path):
+def test_published_revision_reuses_checkpoint(tmp_path: pathlib.Path):
     manifest = ManifestInfo("com.samsung.health.exercise", 17, 1)
     cache = HealthCache(tmp_path / "cache.sqlite3")
     with closing(cache._connect()) as db, db:
@@ -26,7 +27,7 @@ def test_published_revision_reuses_checkpoint(tmp_path):
     cache.apply_events(manifest.manifest_id, [], [], 123, 17)
     requests = []
 
-    def handler(request):
+    def handler(request: httpx.Request):
         requests.append(request)
         return httpx.Response(
             200, json={"updated": [], "deleted": [], "checkPoint": 124, "hasNext": False}

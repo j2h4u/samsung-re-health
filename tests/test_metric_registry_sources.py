@@ -52,13 +52,15 @@ def test_discovers_valid_names_from_local_sources_and_sorts_unique(tmp_path: Pat
     ]
 
 
-def test_archive_discovery_uses_central_directory_only(tmp_path: Path, monkeypatch) -> None:
+def test_archive_discovery_uses_central_directory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     archives = tmp_path / "archives"
     archives.mkdir()
     with zipfile.ZipFile(archives / "samsunghealth_export.zip", "w") as archive:
         archive.writestr("com.samsung.health.steps.20260508123456.csv", "health rows")
 
-    def forbidden(*_args, **_kwargs):
+    def forbidden(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("archive member data must not be opened")
 
     monkeypatch.setattr(zipfile.ZipFile, "open", forbidden)
@@ -68,7 +70,7 @@ def test_archive_discovery_uses_central_directory_only(tmp_path: Path, monkeypat
 
 
 def test_archive_with_many_unrelated_members_stays_within_export_cap(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_sources, "_MAX_ARCHIVE_MEMBERS", 6)
     archives = tmp_path / "archives"
@@ -108,7 +110,9 @@ def test_apk_rejects_entities_and_invalid_root_ids(tmp_path: Path, xml: str) -> 
         discover(tmp_path / "missing.sqlite", tmp_path / "missing-archives", sources)
 
 
-def test_apk_enforces_aggregate_manifest_xml_size_limit(tmp_path: Path, monkeypatch) -> None:
+def test_apk_enforces_aggregate_manifest_xml_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(registry_sources, "_MAX_XML_BYTES", 64)
     sources = tmp_path / "sources"
     sources.mkdir()
@@ -155,7 +159,9 @@ def test_cli_emits_json_names_without_opening_exports(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
-def test_7z_archive_names_only_and_member_limit(tmp_path: Path, monkeypatch) -> None:
+def test_7z_archive_names_only_and_member_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import shutil
 
     binary = shutil.which("7zz") or shutil.which("7za")
@@ -217,8 +223,12 @@ def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_pa
         text=True,
         check=True,
     )
-    report = json.loads(result.stdout)
-    assert report["missing_from_registry"]["apk"] == ["com.samsung.health.a"]
-    assert report["missing_from_registry"]["archive"] == ["com.samsung.health.steps"]
-    assert report["missing_from_registry"]["name_lists"] == []
-    assert report["account_presence"] == "unverified"
+    assert json.loads(result.stdout) == {
+        "missing_from_registry": {
+            "cache": [],
+            "apk": ["com.samsung.health.a"],
+            "archive": ["com.samsung.health.steps"],
+            "name_lists": [],
+        },
+        "account_presence": "unverified",
+    }

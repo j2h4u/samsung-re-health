@@ -78,11 +78,11 @@ def test_load_master_credentials_rejects_untrusted_authority(tmp_path: Path):
     )
     target.chmod(0o600)
 
-    with pytest.raises(SamsungHealthCloudError, match="authority|host|domain|server"):
+    with pytest.raises(SamsungHealthCloudError, match=r"authority|host|domain|server"):
         load_master_credentials(target)
 
 
-def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch):
+def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     custom_injected = tmp_path / "injected.json"
     assert resolve_master_state_path(custom_injected) == custom_injected
 
@@ -108,7 +108,7 @@ def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch):
 )
 def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     platform: str,
     master_relative: Path,
     legacy_relative: Path,
@@ -119,7 +119,7 @@ def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     xdg_config = tmp_path / "xdg-config"
     appdata = tmp_path / "roaming-appdata"
     monkeypatch.setattr(credentials.sys, "platform", platform)
-    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda _cls: home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
     monkeypatch.setenv("APPDATA", str(appdata))
 
@@ -134,12 +134,14 @@ def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     assert legacy_find_state_path() == root / legacy_relative
 
 
-def test_windows_shared_paths_fall_back_to_roaming_profile(tmp_path: Path, monkeypatch):
+def test_windows_shared_paths_fall_back_to_roaming_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from samsung_health_cloud import credentials
 
     home = tmp_path / "home"
     monkeypatch.setattr(credentials.sys, "platform", "win32")
-    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda _cls: home))
     monkeypatch.delenv("APPDATA", raising=False)
 
     expected = home / "AppData" / "Roaming"
@@ -198,7 +200,9 @@ def test_load_master_credentials_rejects_bool_numbers(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_credentials_read_with_existing_lock_on_read_only_filesystem(tmp_path, monkeypatch):
+def test_credentials_read_with_existing_lock_on_read_only_filesystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import errno
 
     target = tmp_path / "master.json"
@@ -208,7 +212,7 @@ def test_credentials_read_with_existing_lock_on_read_only_filesystem(tmp_path, m
     lock_path.touch(mode=0o600)
     real_open = os.open
 
-    def read_only_open(path, flags, *args):
+    def read_only_open(path: str | os.PathLike[str], flags: int, *args: int) -> int:
         if Path(path).parent == tmp_path and flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
             raise OSError(errno.EROFS, "read-only filesystem")
         return real_open(path, flags, *args)

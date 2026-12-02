@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_device_profile_field_validation(field: str, bad_value: str):
         DeviceProfile(**kwargs)
 
 
-def test_health_config_from_env_profile_overrides(monkeypatch):
+def test_health_config_from_env_profile_overrides(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SAMSUNG_HEALTH_DEVICE_MODEL", "SM-TEST999")
     monkeypatch.setenv("SAMSUNG_HEALTH_DEVICE_ALIAS", "Custom Test Alias")
     monkeypatch.setenv("SAMSUNG_HEALTH_COUNTRY_CODE", "FRA")
@@ -65,7 +66,7 @@ def test_health_config_from_env_profile_overrides(monkeypatch):
     assert p.device_type == "tablet"
 
 
-def test_health_config_from_env_invalid_profile_raises_usage_error(monkeypatch):
+def test_health_config_from_env_invalid_profile_raises_usage_error(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SAMSUNG_HEALTH_COUNTRY_CODE", "invalid_long_code")
     with pytest.raises(UsageError, match="device profile"):
         HealthConfig.from_env()
@@ -93,15 +94,21 @@ def test_cli_device_profile_options_propagation(tmp_path: Path):
     assert exit_code == 0
 
 
-def test_cli_invalid_device_profile_option_produces_json_error(capsys):
+def test_cli_invalid_device_profile_option_produces_json_error(capsys: pytest.CaptureFixture[str]):
     exit_code = cli.main(["--country-code", "bad_code", "status"])
     assert exit_code == 2
 
     captured = capsys.readouterr()
-    payload = json.loads(captured.out)
+    payload = cast("object", json.loads(captured.out))
+    assert isinstance(payload, dict)
+    payload = cast("dict[str, object]", payload)
     assert payload["ok"] is False
-    assert payload["error"]["code"] in ("invalid_arguments", "usage_error")
-    assert "country_code" in payload["error"]["message"].lower()
+    error = payload["error"]
+    assert isinstance(error, dict)
+    assert error["code"] in ("invalid_arguments", "usage_error")
+    message = error["message"]
+    assert isinstance(message, str)
+    assert "country_code" in message.lower()
 
 
 def test_service_receives_custom_device_profile(tmp_path: Path):
@@ -115,18 +122,18 @@ def test_service_receives_custom_device_profile(tmp_path: Path):
     captured_profile = []
 
     class MockScsp(ScspIdentity):
-        def __init__(self, client, profile=None):
+        def __init__(self, client: httpx.Client, profile: DeviceProfile):
             super().__init__(client, profile=profile)
             captured_profile.append(self.profile)
 
-        def register(self, **kwargs):
+        def register(self, **_kwargs: object) -> str:
             return "reg-1"
 
-        def issue_token(self, **kwargs):
+        def issue_token(self, **_kwargs: object) -> CloudToken:
             return CloudToken("Bearer test-token", 2000000000)
 
     class MockHealthAuth:
-        def issue(self, **kwargs):
+        def issue(self, **_kwargs: object) -> HealthToken:
             return HealthToken("acc", "ref", "uid-1", 100, 200, "bearer")
 
     custom_profile = DeviceProfile(
@@ -156,7 +163,7 @@ def test_service_receives_custom_device_profile(tmp_path: Path):
 
 def test_public_repo_has_no_hardcoded_specific_samsung_models():
     repo_root = Path(__file__).parent.parent.parent
-    forbidden = ["".join(["SM-S", "928B"]), "".join(["SM-S", "938B"])]
+    forbidden = [f"SM-S{928}B", f"SM-S{938}B"]
     for path in repo_root.rglob("*"):
         if any(
             ignored in path.parts
@@ -168,6 +175,8 @@ def test_public_repo_has_no_hardcoded_specific_samsung_models():
                 "dist",
                 "build",
                 ".agy",
+                "reports",
+                ".clone-reports",
             )
         ):
             continue

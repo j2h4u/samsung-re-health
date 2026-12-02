@@ -2,15 +2,18 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from statistics import fmean
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from .cache import HealthCache
+from .measurement_values import numeric_field_values
 
 UTC = ZoneInfo("UTC")
 STEP_DAILY = "com.samsung.shealth.step_daily_trend"
 SLEEP = "com.samsung.health.sleep"
 HEART_RATE = "com.samsung.health.heart_rate"
 WEIGHT = "com.samsung.health.weight"
+ALL_SOURCES = -2
 
 
 def _ms(value: datetime) -> int:
@@ -22,7 +25,7 @@ def _day_bounds(day: date, tz: ZoneInfo = UTC) -> tuple[int, int]:
     return _ms(start), _ms(start + timedelta(days=1)) - 1
 
 
-def _summarize_steps(day, records) -> dict:
+def _summarize_steps(day: date, records: list[dict[str, object]]) -> dict[str, object]:
     if not records:
         return {
             "date": day.isoformat(),
@@ -31,7 +34,7 @@ def _summarize_steps(day, records) -> dict:
             "calories_kcal": None,
             "availability_reason": "no Samsung daily trend source record",
         }
-    all_sources = [row for row in records if row.get("source_type") == -2]
+    all_sources = [row for row in records if row.get("source_type") == ALL_SOURCES]
     if not all_sources:
         return {
             "date": day.isoformat(),
@@ -40,12 +43,14 @@ def _summarize_steps(day, records) -> dict:
             "calories_kcal": None,
             "availability_reason": "no authoritative Samsung all-sources record (source_type == -2)",
         }
-    best = max(all_sources, key=lambda row: int(row.get("update_time") or 0))
+    best = max(
+        all_sources, key=lambda row: int(cast(str | int | float, row.get("update_time") or 0))
+    )
     return {
         "date": day.isoformat(),
-        "steps": int(best.get("count") or 0),
-        "distance_m": round(float(best.get("distance") or 0), 1),
-        "calories_kcal": round(float(best.get("calorie") or 0), 1),
+        "steps": int(cast(str | int | float, best.get("count") or 0)),
+        "distance_m": round(float(cast(str | int | float, best.get("distance") or 0)), 1),
+        "calories_kcal": round(float(cast(str | int | float, best.get("calorie") or 0)), 1),
         "calculations": {
             "record_selection": {
                 "kind": "official_aggregation_selection",
@@ -70,26 +75,27 @@ def _summarize_steps(day, records) -> dict:
     }
 
 
-def _summarize_sleep(day, records) -> dict:
-    intervals = sorted(
-        (int(row["start_time"]), int(row["end_time"]))
-        for row in records
-        if isinstance(row.get("start_time"), (int, float))
-        and isinstance(row.get("end_time"), (int, float))
-        and row["end_time"] > row["start_time"]
-    )
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[list[int]]:
     merged: list[list[int]] = []
     for interval_start, interval_end in intervals:
         if merged and interval_start <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], interval_end)
         else:
             merged.append([interval_start, interval_end])
-    duration = round(sum(end_ms - start_ms for start_ms, end_ms in merged) / 60_000)
-    efficiencies = [
-        float(row["efficiency"])
+    return merged
+
+
+def _summarize_sleep(day: date, records: list[dict[str, object]]) -> dict[str, object]:
+    intervals = sorted(
+        (int(cast(int | float, row["start_time"])), int(cast(int | float, row["end_time"])))
         for row in records
-        if isinstance(row.get("efficiency"), (int, float))
-    ]
+        if isinstance(row.get("start_time"), (int, float))
+        and isinstance(row.get("end_time"), (int, float))
+        and cast(int | float, row["end_time"]) > cast(int | float, row["start_time"])
+    )
+    merged = _merge_intervals(intervals)
+    duration = round(sum(end_ms - start_ms for start_ms, end_ms in merged) / 60_000)
+    efficiencies = numeric_field_values(records, "efficiency")
     return {
         "date": day.isoformat(),
         "duration_minutes": duration if intervals else None,
@@ -120,12 +126,8 @@ def _summarize_sleep(day, records) -> dict:
     }
 
 
-def _summarize_heart_rate(day, records) -> dict:
-    values = [
-        float(row["heart_rate"])
-        for row in records
-        if isinstance(row.get("heart_rate"), (int, float))
-    ]
+def _summarize_heart_rate(day: date, records: list[dict[str, object]]) -> dict[str, object]:
+    values = numeric_field_values(records, "heart_rate")
     return {
         "date": day.isoformat(),
         "samples": len(values),
@@ -154,7 +156,7 @@ def _summarize_heart_rate(day, records) -> dict:
     }
 
 
-def _summarize_latest_weight(records, tz) -> dict:
+def _summarize_latest_weight(records: list[dict[str, object]], tz: ZoneInfo) -> dict[str, object]:
     if not records:
         return {
             "weight_kg": None,
@@ -163,11 +165,15 @@ def _summarize_latest_weight(records, tz) -> dict:
         }
     latest = max(
         records,
-        key=lambda row: int(row.get("start_time") or row.get("create_time") or 0),
+        key=lambda row: int(
+            cast(str | int | float, row.get("start_time") or row.get("create_time") or 0)
+        ),
     )
-    measured_ms = int(latest.get("start_time") or latest.get("create_time") or 0)
+    measured_ms = int(
+        cast(str | int | float, latest.get("start_time") or latest.get("create_time") or 0)
+    )
     return {
-        "weight_kg": round(float(latest["weight"]), 2)
+        "weight_kg": round(float(cast(int | float, latest["weight"])), 2)
         if isinstance(latest.get("weight"), (int, float))
         else None,
         "measured_at": datetime.fromtimestamp(measured_ms / 1000, tz).isoformat()
@@ -197,29 +203,29 @@ class HealthAnalytics:
         self.cache = cache
         self.tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
 
-    def steps(self, day: date) -> dict:
+    def steps(self, day: date) -> dict[str, object]:
         since, until = _day_bounds(day, self.tz)
         records = self.cache.records(STEP_DAILY, since_ms=since, until_ms=until)
         return _summarize_steps(day, records)
 
-    def sleep(self, day: date) -> dict:
+    def sleep(self, day: date) -> dict[str, object]:
         # A sleep day is the night that wakes on `day`, including late morning sleep.
         start = datetime.combine(day - timedelta(days=1), time(12), self.tz)
         end = datetime.combine(day, time(18), self.tz)
         records = self.cache.records(SLEEP, since_ms=_ms(start), until_ms=_ms(end))
         return _summarize_sleep(day, records)
 
-    def heart_rate(self, day: date) -> dict:
+    def heart_rate(self, day: date) -> dict[str, object]:
         since, until = _day_bounds(day, self.tz)
         records = self.cache.records(HEART_RATE, since_ms=since, until_ms=until)
         return _summarize_heart_rate(day, records)
 
-    def latest_weight(self, *, until: date | None = None) -> dict:
+    def latest_weight(self, *, until: date | None = None) -> dict[str, object]:
         end = _day_bounds(until, self.tz)[1] if until else 9_223_372_036_854_775_807
         records = self.cache.records(WEIGHT, since_ms=0, until_ms=end)
         return _summarize_latest_weight(records, self.tz)
 
-    def summary(self, day: date) -> dict:
+    def summary(self, day: date) -> dict[str, object]:
         return {
             "date": day.isoformat(),
             "steps": self.steps(day),

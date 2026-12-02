@@ -1,7 +1,14 @@
 """Request routing and cache-backed selection for health analysis."""
 
+from __future__ import annotations
+
 import time
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, Unpack, cast
+from zoneinfo import ZoneInfo
 
 from .analysis_engine import MAX_MS, period_bounds
 from .analysis_measurements import observations
@@ -15,15 +22,50 @@ from .metric_definitions import (
     metric_unit_status,
 )
 from .metric_forms import (
-    UnreadableMeasurementPayload,
+    UnreadableMeasurementPayloadError,
     metric_form,
 )
 from .samsung_field_dictionary import CATEGORY_SCALES, AgesScale, ScoreCategoryScale
 from .semantics import SCALAR_MISSING_VALUES
 from .universal import resolve_manifest
 
+if TYPE_CHECKING:
+    from .analysis_engine import HealthAnalysisEngine
+    from .analytics import HealthAnalytics
+    from .cache import HealthCache
+    from .grouped_analysis import Scale
+    from .metric_definitions import Registry
+    from .metric_forms import MetricForm
+    from .models import ManifestInfo
+    from .samsung_field_dictionary import CategoryScale
 
-def daily_analysis(analytics, command, day):
+
+class AnalysisConfig(Protocol):
+    @property
+    def timezone(self) -> ZoneInfo: ...
+
+
+class GroupedConfig(AnalysisConfig, Protocol):
+    @property
+    def cache_path(self) -> Path: ...
+
+
+class Catalog(Protocol):
+    def load(self) -> list[ManifestInfo]: ...
+
+
+class AnalysisOptions(TypedDict):
+    period: str | None
+    latest: bool
+    since: str | None
+    until: str | None
+    all_history: bool
+    compare: str | None
+    today: NotRequired[date | None]
+    specialized: NotRequired[bool]
+
+
+def daily_analysis(analytics: HealthAnalytics, command: str, day: date) -> dict[str, object]:
     if command == "steps":
         return analytics.steps(day)
     if command == "sleep":
@@ -38,22 +80,22 @@ def daily_analysis(analytics, command, day):
 
 
 def analyze_request(
-    cache,
-    engine,
-    catalog_store,
-    config,
-    health_type,
+    cache: HealthCache,
+    engine: HealthAnalysisEngine,
+    catalog_store: Catalog,
+    config: AnalysisConfig,
+    health_type: str,
     *,
-    group_by=None,
-    field=None,
-    _stats=None,
-    **options,
-):
+    group_by: str | None = None,
+    field: str | None = None,
+    _stats: dict[str, int] | None = None,
+    **options: Unpack[AnalysisOptions],
+) -> dict[str, object]:
     if group_by is not None or field is not None:
-        return analyze_grouped(
+        return cast(Callable[..., dict[str, object]], analyze_grouped)(
             cache,
             catalog_store,
-            config,
+            cast(GroupedConfig, config),
             health_type,
             group_by=group_by,
             field=field,
@@ -63,28 +105,42 @@ def analyze_request(
     return analyze_health(engine, catalog_store, config, health_type, **options)
 
 
-def analyze_grouped(
-    cache,
-    catalog_store,
-    config,
-    health_type,
-    *,
-    period,
-    latest,
-    since,
-    until,
-    all_history,
-    compare,
-    group_by,
-    field,
-    _stats,
-):
+def _validate_grouped_options(
+    group_by: str | None,
+    field: str | None,
+    since: str | None,
+    until: str | None,
+    selectors: tuple[object, ...],
+) -> None:
     if group_by not in ("day", "week", "month", "year") or not field or not since or not until:
         raise UsageError(
             "grouped analysis requires group_by (day, week, month, or year), field, since and until"
         )
-    if period or latest or all_history or compare:
+    if any(selectors):
         raise UsageError("grouped analysis does not accept period, latest, all_history or compare")
+
+
+def analyze_grouped(
+    cache: HealthCache,
+    catalog_store: Catalog,
+    config: GroupedConfig,
+    health_type: str,
+    *,
+    period: str | None,
+    latest: bool,
+    since: str | None,
+    until: str | None,
+    all_history: bool,
+    compare: str | None,
+    group_by: str | None,
+    field: str | None,
+    _stats: dict[str, int] | None,
+) -> dict[str, object]:
+    _validate_grouped_options(group_by, field, since, until, (period, latest, all_history, compare))
+    since = cast(str, since)
+    until = cast(str, until)
+    field = cast(str, field)
+    group_by = cast(str, group_by)
     start = parse_instant_ms(since, timezone=config.timezone)
     end = parse_until_ms(until, timezone=config.timezone)
     if start > end:
@@ -133,24 +189,94 @@ def analyze_grouped(
     )
 
 
-def analyze_measurement_field(
-    cache, config, manifest, field, start, end, group_by, since, until, _stats
-):
-    form = metric_form(manifest, field)
-    if form is None:
-        raise UsageError("unsupported measurement field")
-    scale = CATEGORY_SCALES.get((manifest, field))
-    scope = "records" if form.shape == "scalar" else "points"
-    include_numeric = scale is None or isinstance(scale, (ScoreCategoryScale, AgesScale))
-    missing_value = SCALAR_MISSING_VALUES.get((manifest, field))
+@dataclass
+class _MeasurementReader:
+    records: Iterator[dict[str, object]]
+    form: MetricForm
+    scale: CategoryScale | ScoreCategoryScale | AgesScale | None
+    scope: str
+    include_numeric: bool
+    missing_value: object
+    timed: bool
+    unreadable_records: int = 0
+    read_ns: int = 0
+    records_processed: int = 0
 
-    schemas, _ = load_registry(config.cache_path)
+    def __iter__(self) -> Iterator[tuple[date | int, object]]:
+        iterator = iter(self.records)
+        while True:
+            read_start = time.monotonic_ns() if self.timed else 0
+            try:
+                record = next(iterator)
+            except StopIteration:
+                if self.timed:
+                    self.read_ns += time.monotonic_ns() - read_start
+                break
+            if self.timed:
+                self.read_ns += time.monotonic_ns() - read_start
+                self.records_processed += 1
+            try:
+                yield from observations(
+                    record,
+                    self.form,
+                    self.scale,
+                    scope=self.scope,
+                    include_numeric=self.include_numeric,
+                    missing_value=self.missing_value,
+                )
+            except UnreadableMeasurementPayloadError:
+                self.unreadable_records += 1
+
+
+def _validate_field_selection(
+    cache: HealthCache,
+    manifest: str,
+    field: str,
+    form: MetricForm,
+    scale: CategoryScale | ScoreCategoryScale | AgesScale | None,
+    schemas: Registry,
+) -> None:
     if form.shape == "scalar" and scale is None:
         policy = field_selection_policy(manifest, field, schemas)
         if policy == "invalid" or (
             policy == "observed" and field not in cache.numeric_fields(manifest, [field])
         ):
             raise UsageError("field selection is not approved for this manifest and field")
+
+
+def _measurement_unit(manifest: str, field: str, schemas: Registry) -> str | None:
+    declared = next(
+        (
+            item
+            for item in schemas.get(manifest, {}).get("fields", [])
+            if item.get("path") == field.split(".")
+        ),
+        None,
+    )
+    return metric_unit(manifest, field, declared)
+
+
+def analyze_measurement_field(
+    cache: HealthCache,
+    config: GroupedConfig,
+    manifest: str,
+    field: str,
+    start: int,
+    end: int,
+    group_by: str,
+    since: str,
+    until: str,
+    _stats: dict[str, int] | None,
+) -> dict[str, object]:
+    form = metric_form(manifest, field)
+    if form is None:
+        raise UsageError("unsupported measurement field")
+    scale = CATEGORY_SCALES.get((manifest, field))
+    scope = "records" if form.shape == "scalar" else "points"
+    include_numeric = scale is None or isinstance(scale, (ScoreCategoryScale, AgesScale))
+
+    schemas, _ = load_registry(config.cache_path)
+    _validate_field_selection(cache, manifest, field, form, scale, schemas)
     cache_start, cache_end = start, end
     if form.time_basis != "instant":
         cache_start, cache_end = utc_date_bounds(start, end, config.timezone)
@@ -160,82 +286,65 @@ def analyze_measurement_field(
         until_ms=cache_end,
         scan_all=form.scan_all,
     )
-    unreadable_records = 0
-    read_ns = 0
-    records_processed = 0
+    reader = _MeasurementReader(
+        records,
+        form,
+        scale,
+        scope,
+        include_numeric,
+        SCALAR_MISSING_VALUES.get((manifest, field)),
+        _stats is not None,
+    )
 
-    def measurements():
-        nonlocal unreadable_records, read_ns, records_processed
-        iterator = iter(records)
-        while True:
-            read_start = time.monotonic_ns() if _stats is not None else 0
-            try:
-                record = next(iterator)
-            except StopIteration:
-                if _stats is not None:
-                    read_ns += time.monotonic_ns() - read_start
-                break
-            if _stats is not None:
-                read_ns += time.monotonic_ns() - read_start
-                records_processed += 1
-            try:
-                yield from observations(record, form, scale, scope, include_numeric, missing_value)
-            except UnreadableMeasurementPayload:
-                unreadable_records += 1
-
+    scales: dict[str, Scale] | None = {scope: cast("Scale", scale)} if scale else None
     compute_start = time.monotonic_ns() if _stats is not None else 0
     try:
         buckets = grouped_analysis(
-            measurements(),
+            reader,
             since_ms=start,
             until_ms=end,
             group_by=group_by,
             timezone=config.timezone,
-            category_scales={scope: scale} if scale else None,
+            category_scales=scales,
             include_numeric=include_numeric,
         )
     finally:
         if _stats is not None:
             elapsed = time.monotonic_ns() - compute_start
             _stats.update(
-                read_ms=read_ns // 1_000_000,
-                compute_ms=max(0, elapsed - read_ns) // 1_000_000,
-                records_processed=records_processed,
+                read_ms=reader.read_ns // 1_000_000,
+                compute_ms=max(0, elapsed - reader.read_ns) // 1_000_000,
+                records_processed=reader.records_processed,
             )
-    result = {
+    result: dict[str, object] = {
         "manifest_id": manifest,
         "field": field,
-        "unit": metric_unit(
-            manifest,
-            field,
-            next(
-                (
-                    item
-                    for item in schemas.get(manifest, {}).get("fields", [])
-                    if item.get("path") == field.split(".")
-                ),
-                None,
-            ),
-        ),
+        "unit": _measurement_unit(manifest, field, schemas),
         "group_by": group_by,
         "timezone": str(config.timezone),
         "since": since,
         "until": until,
         "buckets": buckets,
     }
-    result["unit_status"] = metric_unit_status(manifest, field, result["unit"])
+    result["unit_status"] = metric_unit_status(manifest, field, cast(str | None, result["unit"]))
     if scale:
         result["category_scales"] = {scope: scale.describe()}
-    if unreadable_records:
-        result["unreadable_records"] = unreadable_records
+    if reader.unreadable_records:
+        result["unreadable_records"] = reader.unreadable_records
     return result
 
 
 def exercise_previous_bounds(
-    since_ms, until_ms, *, period=None, today=None, timezone=None, bounded=True
-):
+    since_ms: int,
+    until_ms: int,
+    *,
+    period: str | None = None,
+    today: date | None = None,
+    timezone: ZoneInfo | None = None,
+    bounded: bool = True,
+) -> tuple[int, int]:
     if period:
-        return period_bounds(period, today, offset=-1, tz=timezone)
+        return period_bounds(period, cast(date, today), offset=-1, tz=timezone)
     if not bounded:
         raise UsageError("exercise comparison requires a bounded interval")
     width = until_ms - since_ms + 1
@@ -243,8 +352,16 @@ def exercise_previous_bounds(
 
 
 def analyze_exercise(
-    engine, since_ms, until_ms, *, compare, period=None, today=None, timezone=None, bounded=True
-):
+    engine: HealthAnalysisEngine,
+    since_ms: int,
+    until_ms: int,
+    *,
+    compare: str | None,
+    period: str | None = None,
+    today: date | None = None,
+    timezone: ZoneInfo | None = None,
+    bounded: bool = True,
+) -> dict[str, object]:
     previous = (
         exercise_previous_bounds(
             since_ms, until_ms, period=period, today=today, timezone=timezone, bounded=bounded
@@ -258,27 +375,23 @@ def analyze_exercise(
     return result
 
 
-def _analysis_bounds(period, today, timezone, since_ms, until_ms, *, explicit_range):
+def _analysis_bounds(
+    period: str | None,
+    today: date,
+    timezone: ZoneInfo,
+    since_ms: int | None,
+    until_ms: int | None,
+    *,
+    explicit_range: bool,
+) -> tuple[int, int]:
     if explicit_range:
         return since_ms if since_ms is not None else 0, until_ms if until_ms is not None else MAX_MS
     return period_bounds(period or "week", today, tz=timezone)
 
 
-def analyze_health(
-    engine,
-    catalog_store,
-    config,
-    health_type,
-    *,
-    period,
-    latest,
-    since,
-    until,
-    all_history,
-    compare,
-    today=None,
-    specialized=True,
-):
+def _validate_analysis_options(
+    period: str | None, compare: str | None, selectors: tuple[bool, bool, bool]
+) -> None:
     if compare is not None and compare != "previous":
         raise UsageError(
             f"unsupported compare value: {compare!r}, only \x27previous\x27 is supported"
@@ -287,63 +400,135 @@ def analyze_health(
         raise UsageError(f"unsupported period: {period!r}, must be one of: day, week, month")
 
     # Validate option exclusivity
-    active_selectors = sum((bool(latest), bool(period), bool(since or until), bool(all_history)))
+    active_selectors = sum((bool(period), *selectors))
     if active_selectors > 1:
         raise UsageError(
             "options --latest, --period, --since/--until, and --all-history are mutually exclusive"
         )
 
-    norm_type = health_type.lower().replace("-", "_")
 
-    tz_str = str(config.timezone)
-    since_ms = parse_instant_ms(since, timezone=tz_str) if since else None
-    until_ms = parse_until_ms(until, timezone=tz_str) if until else None
-
+def _parse_analysis_range(
+    since: str | None, until: str | None, timezone: str
+) -> tuple[int | None, int | None]:
+    since_ms = parse_instant_ms(since, timezone=timezone) if since else None
+    until_ms = parse_until_ms(until, timezone=timezone) if until else None
     if since_ms is not None and until_ms is not None and since_ms > until_ms:
         raise UsageError("since timestamp must not be after until timestamp")
+    return since_ms, until_ms
+
+
+@dataclass(frozen=True)
+class _BoundedSelection:
+    period: str | None
+    today: date
+    timezone: ZoneInfo
+    since_ms: int | None
+    until_ms: int | None
+    explicit_range: bool
+    compare: str | None
+    since: str | None
+    until: str | None
+
+
+def _bounded_analysis(
+    engine: HealthAnalysisEngine, norm_type: str, selection: _BoundedSelection, latest: bool
+) -> dict[str, object]:
+    if latest:
+        kind = (
+            "exercise" if norm_type in ("exercise", "com.samsung.health.exercise") else "activity"
+        )
+        raise UsageError(f"{kind} analysis does not support --latest")
+    if norm_type in ("activity", "steps", "com.samsung.shealth.step_daily_trend"):
+        bounds = _analysis_bounds(
+            selection.period,
+            selection.today,
+            selection.timezone,
+            selection.since_ms,
+            selection.until_ms,
+            explicit_range=selection.explicit_range,
+        )
+        return engine.activity_interval(*bounds, compare_previous=(selection.compare == "previous"))
+    sel_period = None if selection.explicit_range else selection.period or "week"
+    start, end = _analysis_bounds(
+        sel_period,
+        selection.today,
+        selection.timezone,
+        selection.since_ms,
+        selection.until_ms,
+        explicit_range=sel_period is None,
+    )
+    return analyze_exercise(
+        engine,
+        start,
+        end,
+        compare=selection.compare,
+        period=sel_period,
+        today=selection.today,
+        timezone=selection.timezone,
+        bounded=bool(selection.since and selection.until),
+    )
+
+
+def _sleep_analysis(
+    engine: HealthAnalysisEngine, selectors: tuple[object, ...]
+) -> dict[str, object]:
+    if any(selectors):
+        raise UsageError("sleep analysis only supports --latest or default (no range selectors)")
+    return engine.sleep_latest()
+
+
+def analyze_health(
+    engine: HealthAnalysisEngine,
+    catalog_store: Catalog,
+    config: AnalysisConfig,
+    health_type: str,
+    *,
+    period: str | None,
+    latest: bool,
+    since: str | None,
+    until: str | None,
+    all_history: bool,
+    compare: str | None,
+    today: date | None = None,
+    specialized: bool = True,
+) -> dict[str, object]:
+    _validate_analysis_options(
+        period, compare, (bool(latest), bool(since or until), bool(all_history))
+    )
+    norm_type = health_type.lower().replace("-", "_")
+    if not specialized:
+        norm_type = ""
+
+    since_ms, until_ms = _parse_analysis_range(since, until, str(config.timezone))
 
     today = today or datetime.now(tz=config.timezone).date()
+    explicit_range = bool(all_history or since or until)
 
-    if specialized and norm_type in ("sleep", "com.samsung.health.sleep"):
-        if period or since or until or all_history or compare:
-            raise UsageError(
-                "sleep analysis only supports --latest or default (no range selectors)"
-            )
-        return engine.sleep_latest()
+    if norm_type in ("sleep", "com.samsung.health.sleep"):
+        return _sleep_analysis(engine, (period, since, until, all_history, compare))
 
-    if specialized and norm_type in ("activity", "steps", "com.samsung.shealth.step_daily_trend"):
-        if latest:
-            raise UsageError("activity analysis does not support --latest")
-        bounds = _analysis_bounds(
-            period,
-            today,
-            config.timezone,
-            since_ms,
-            until_ms,
-            explicit_range=bool(all_history or since or until),
-        )
-        return engine.activity_interval(*bounds, compare_previous=(compare == "previous"))
-    if specialized and norm_type in ("exercise", "com.samsung.health.exercise"):
-        if latest:
-            raise UsageError("exercise analysis does not support --latest")
-        sel_period = None if all_history or since or until else period or "week"
-        s, u = _analysis_bounds(
-            sel_period,
-            today,
-            config.timezone,
-            since_ms,
-            until_ms,
-            explicit_range=sel_period is None,
-        )
-        return analyze_exercise(
+    if norm_type in (
+        "activity",
+        "steps",
+        "com.samsung.shealth.step_daily_trend",
+        "exercise",
+        "com.samsung.health.exercise",
+    ):
+        return _bounded_analysis(
             engine,
-            s,
-            u,
-            compare=compare,
-            period=sel_period,
-            today=today,
-            timezone=config.timezone,
-            bounded=bool(since and until),
+            norm_type,
+            _BoundedSelection(
+                period,
+                today,
+                config.timezone,
+                since_ms,
+                until_ms,
+                explicit_range,
+                compare,
+                since,
+                until,
+            ),
+            latest,
         )
     # Generic manifest analysis
     resolved = resolve_manifest(catalog_store.load(), health_type)
@@ -357,6 +542,6 @@ def analyze_health(
         config.timezone,
         since_ms,
         until_ms,
-        explicit_range=bool(all_history or since or until),
+        explicit_range=explicit_range,
     )
     return engine.generic(resolved.manifest_id, *bounds)

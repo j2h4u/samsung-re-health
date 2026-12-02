@@ -1,8 +1,11 @@
 import json
+import pathlib
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
+from typing import cast
 
 import httpx
 import pytest
@@ -21,28 +24,33 @@ def test_deadline_terminates_child():
     process = JobProcess(_block, (), 0.1)
     process.start()
     end = time.monotonic() + 5
-    outcome = None
+    outcome: object | None = None
     while outcome is None and time.monotonic() < end:
         outcome = process.poll()
         time.sleep(0.02)
     assert outcome == "timeout"
+    assert process.process is not None
     assert not process.process.is_alive()
 
 
-def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(tmp_path, monkeypatch):
-    started = []
+def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    started: list[float] = []
 
     class Process:
-        def __init__(self, target, args, timeout):
+        def __init__(
+            self, _target: Callable[..., object], _args: tuple[object, ...], timeout: float
+        ) -> None:
             started.append(timeout)
 
-        def start(self):
+        def start(self) -> None:
             pass
 
-        def poll(self):
+        def poll(self) -> str:
             return "error"
 
-        def close(self):
+        def close(self) -> None:
             pass
 
     monkeypatch.setattr(metadata_worker, "JobProcess", Process)
@@ -62,8 +70,9 @@ def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(tmp_pat
     now = datetime(2026, 12, 1, 22, 5, tzinfo=UTC)
     worker.tick(now)
     worker.tick(now)
-    assert worker.store.status().latest.outcome == "error"
-    assert worker.store.status().handled_slot == now
+    status = worker.store.status()
+    assert status.latest is not None and status.latest.outcome == "error"
+    assert status.handled_slot == now
     worker.close()
 
     restarted = metadata_worker.MetadataWorker(*args)
@@ -75,7 +84,10 @@ def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(tmp_pat
 
 @pytest.mark.parametrize("description_fails", [False, True])
 def test_worker_shares_resolution_and_reports_before_updating(
-    tmp_path, monkeypatch, capsys, description_fails
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    description_fails: bool,
 ):
     active = "com.samsung.health.active"
     new = "com.samsung.health.new"
@@ -105,15 +117,17 @@ def test_worker_shares_resolution_and_reports_before_updating(
         },
     }
     output.write_text(json.dumps(previous))
-    requests = []
-    events = []
+    requests: list[tuple[str, list[str]]] = []
+    events: list[tuple[tuple[str, str], dict[str, object]]] = []
 
-    def samsung(request):
+    def samsung(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
         assert request.headers["Authorization"] == "synthetic"
         mode = request.url.params["meta_only"]
-        names = json.loads(request.content)["manifest_ids"]
+        names = cast(
+            list[str], cast(dict[str, object], json.loads(request.content))["manifest_ids"]
+        )
         requests.append((mode, names))
         if mode == "false":
             assert events[-1][0] == ("catalog", "finished")
@@ -138,15 +152,14 @@ def test_worker_shares_resolution_and_reports_before_updating(
 
     real_client = httpx.Client
 
-    def client(**kwargs):
-        kwargs.setdefault("transport", httpx.MockTransport(samsung))
-        return real_client(**kwargs)
+    def client(*, trust_env: bool = True) -> httpx.Client:
+        return real_client(trust_env=trust_env, transport=httpx.MockTransport(samsung))
 
     monkeypatch.setattr(httpx, "Client", client)
     monkeypatch.setattr(
         metadata_worker.metric_registry.ops_journal,
         "emit",
-        lambda *args, **kwargs: events.append((args, kwargs)),
+        lambda component, event, **fields: events.append(((component, event), fields)),
     )
     result = metadata_worker._execute(cache, sources, auth, output)
 
@@ -155,10 +168,14 @@ def test_worker_shares_resolution_and_reports_before_updating(
         ("true", [parent]),
         ("false", [active, new, parent]),
     ]
-    report, update = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert report["counts"]["higher"] == 1
-    assert sum(report["counts"].values()) == 1
-    assert report["actionable"]["higher"][0]["name"] == active
+    report, update = [
+        cast(dict[str, object], json.loads(line)) for line in capsys.readouterr().out.splitlines()
+    ]
+    counts = cast(dict[str, int], report["counts"])
+    actionable = cast(dict[str, list[dict[str, object]]], report["actionable"])
+    assert counts["higher"] == 1
+    assert sum(counts.values()) == 1
+    assert actionable["higher"][0]["name"] == active
     assert [kind for kind, _ in events] == [
         ("registry", "started"),
         ("catalog", "started"),
@@ -173,10 +190,11 @@ def test_worker_shares_resolution_and_reports_before_updating(
     else:
         assert result == "success"
         assert update["updated"] == 3
-        assert set(json.loads(output.read_text())["schemas"]) == {active, cached, new, parent}
+        registry = cast(dict[str, object], json.loads(output.read_text()))
+        assert set(cast(dict[str, object], registry["schemas"])) == {active, cached, new, parent}
 
 
-def test_worker_rejects_invalid_local_metadata(tmp_path):
+def test_worker_rejects_invalid_local_metadata(tmp_path: pathlib.Path):
     cache = tmp_path / "cache.sqlite3"
     with closing(sqlite3.connect(cache)) as db, db:
         db.execute("CREATE TABLE unrelated (value)")
@@ -188,7 +206,9 @@ def test_worker_rejects_invalid_local_metadata(tmp_path):
     )
 
 
-def test_worker_extracts_only_metadata_without_archive_scan(tmp_path, monkeypatch):
+def test_worker_extracts_only_metadata_without_archive_scan(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     cache = tmp_path / "cache.sqlite3"
     with closing(sqlite3.connect(cache)) as db, db:
         db.execute(
@@ -200,15 +220,25 @@ def test_worker_extracts_only_metadata_without_archive_scan(tmp_path, monkeypatc
     sources = tmp_path / "sources"
     sources.mkdir()
     (sources / "names.txt").write_text("com.samsung.health.steps\n")
-    captured = {}
+    captured: dict[str, object] = {}
 
-    def update(names, authorization, output, *, catalog_data):
-        captured.update(names=json.loads(names), catalog=json.loads(catalog_data))
+    def update(
+        names: str,
+        _authorization: pathlib.Path,
+        _output: pathlib.Path,
+        *,
+        catalog_data: str | None,
+    ) -> int:
+        assert catalog_data is not None
+        captured["names"] = cast(list[str], json.loads(names))
+        captured["catalog"] = cast(list[dict[str, object]], json.loads(catalog_data))
         return 0
 
     discover = metadata_worker.discover
 
-    def local_discover(cache_path, archive_dir, source_dir):
+    def local_discover(
+        cache_path: pathlib.Path, archive_dir: pathlib.Path | None, source_dir: pathlib.Path
+    ) -> list[str]:
         assert archive_dir is None
         return discover(cache_path, archive_dir, source_dir)
 

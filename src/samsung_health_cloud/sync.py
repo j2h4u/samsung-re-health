@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Iterable
+from typing import NotRequired, TypedDict, cast
 
 from . import ops_journal
 from .auth import SamsungHealthCloudError
@@ -12,15 +13,60 @@ from .exceptions import DownloadBudgetExceeded, DuplicateSnapshotCursor, SavedSn
 from .file_lock import SidecarLock
 from .sync_pages import EventPage as EventPage
 from .sync_pages import InvalidSyncPage as InvalidSyncPage
+from .sync_pages import PageClient, event_pages, snapshot_pages
 from .sync_pages import SnapshotPage as SnapshotPage
-from .sync_pages import event_pages, snapshot_pages
+
+
+class SyncError(TypedDict):
+    manifest_id: str
+    error: str
+
+
+class SyncResult(TypedDict):
+    synced_manifests: int
+    bootstrapped_manifests: int
+    event_pages: int
+    skipped_fresh: int
+    failed_manifests: int
+    unavailable_manifests: int
+    fetched_records: int
+    written_records: int
+    pruned_records: int
+    errors: list[SyncError]
+    downloaded_bytes: NotRequired[int]
+
+
+class _ManifestField(TypedDict, total=False):
+    manifest_id: str
+
+
+def _manifest_field(manifest_id: str) -> _ManifestField:
+    if re.fullmatch(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+", manifest_id):
+        return {"manifest_id": manifest_id}
+    return {}
+
+
+def _unavailable(exc: SamsungHealthCloudError) -> bool:
+    return not isinstance(exc, SavedSnapshotCursorRejected) and "HTTP 404" in str(exc)
+
+
+def _sync_error_message(exc: SamsungHealthCloudError) -> str:
+    if isinstance(exc, DownloadBudgetExceeded):
+        return "download budget exhausted"
+    if isinstance(exc, SavedSnapshotCursorRejected):
+        return "saved snapshot cursor rejected"
+    if isinstance(exc, DuplicateSnapshotCursor):
+        return "snapshot cursor repeated"
+    if isinstance(exc, InvalidSyncPage):
+        return "invalid cloud sync page"
+    return "SamsungHealthCloudError: sync failed"
 
 
 class CacheSynchronizer:
     def __init__(
         self,
         cache: HealthCache,
-        data_client,
+        data_client: PageClient,
         *,
         cloud_authorization: str,
         now_ms: Callable[[], int] | None = None,
@@ -37,7 +83,7 @@ class CacheSynchronizer:
         max_age_ms: int = 0,
         force: bool = False,
         run_id: str | None = None,
-    ) -> dict:
+    ) -> SyncResult:
         own_run = run_id is None
         run_id = run_id or ops_journal.new_run_id()
         started = time.monotonic()
@@ -67,15 +113,18 @@ class CacheSynchronizer:
                             "streams_failed": result["failed_manifests"],
                             "documents_received": result["fetched_records"],
                             "documents_written": result["written_records"],
-                            "bytes_downloaded": getattr(self.data_client, "downloaded_bytes", 0),
+                            "bytes_downloaded": cast(
+                                int, getattr(self.data_client, "downloaded_bytes", 0)
+                            ),
                         }
                         if result is not None
                         else {}
                     ),
                 )
 
-    def _bootstrap(self, manifest: ManifestInfo, result: dict) -> int:
+    def _bootstrap(self, manifest: ManifestInfo, result: SyncResult) -> int:
         progress = self.cache.snapshot_progress(manifest.manifest_id, manifest.schema_revision)
+        snapshot_started: int | None = None
         for snapshot in snapshot_pages(
             self.data_client, manifest, self.cloud_authorization, progress
         ):
@@ -87,9 +136,12 @@ class CacheSynchronizer:
                 snapshot.next_token,
             )
             result["fetched_records"] += len(snapshot.documents)
-        return snapshot.started
+            snapshot_started = snapshot.started
+        if snapshot_started is None:
+            raise RuntimeError("snapshot yielded no pages")
+        return snapshot_started
 
-    def _pull_changes(self, manifest: ManifestInfo, checkpoint: int, result: dict) -> None:
+    def _pull_changes(self, manifest: ManifestInfo, checkpoint: int, result: SyncResult) -> None:
         for events in event_pages(self.data_client, manifest, self.cloud_authorization, checkpoint):
             written, pruned = self.cache.apply_events(
                 manifest.manifest_id,
@@ -103,7 +155,7 @@ class CacheSynchronizer:
             result["fetched_records"] += len(events.documents)
             result["event_pages"] += 1
 
-    def _sync_stream(self, manifest: ManifestInfo, result: dict) -> None:
+    def _sync_stream(self, manifest: ManifestInfo, result: SyncResult) -> None:
         checkpoint = self.cache.checkpoint(manifest.manifest_id, manifest.schema_revision)
         if checkpoint is None:
             checkpoint = self._bootstrap(manifest, result)
@@ -117,6 +169,30 @@ class CacheSynchronizer:
         )
         result["synced_manifests"] += 1
 
+    def _record_failure(
+        self, manifest: ManifestInfo, result: SyncResult, now: int, message: str
+    ) -> None:
+        self.cache.mark_synced(
+            manifest.manifest_id,
+            schema_revision=manifest.schema_revision,
+            synced_at=now,
+            record_count=self.cache.total_records(manifest.manifest_id),
+            error=message,
+        )
+        result["failed_manifests"] += 1
+        result["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
+
+    def _is_fresh(
+        self, manifest: ManifestInfo, status: dict[str, object], now: int, max_age_ms: int
+    ) -> bool:
+        return (
+            status["unfinished"] == 0
+            and self.cache.checkpoint(manifest.manifest_id, manifest.schema_revision) is not None
+            and status["schema_revision"] == manifest.schema_revision
+            and status["error"] is None
+            and now - cast(int, status["last_sync_ms"]) <= max_age_ms
+        )
+
     def _sync(
         self,
         manifests: Iterable[ManifestInfo],
@@ -124,8 +200,8 @@ class CacheSynchronizer:
         max_age_ms: int = 0,
         force: bool = False,
         run_id: str,
-    ) -> dict:
-        result = {
+    ) -> SyncResult:
+        result: SyncResult = {
             "synced_manifests": 0,
             "bootstrapped_manifests": 0,
             "event_pages": 0,
@@ -139,30 +215,18 @@ class CacheSynchronizer:
         }
         now = self.now_ms()
         for manifest in manifests:
-            safe_manifest = (
-                {"manifest_id": manifest.manifest_id}
-                if re.fullmatch(
-                    r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+", manifest.manifest_id
-                )
-                else {}
-            )
+            safe_manifest = _manifest_field(manifest.manifest_id)
             stream_started = time.monotonic()
             stream_outcome = "error"
-            counts_before = {key: result[key] for key in ("fetched_records", "written_records")}
-            bytes_before = getattr(self.data_client, "downloaded_bytes", 0)
+            counts_before = {
+                "fetched_records": result["fetched_records"],
+                "written_records": result["written_records"],
+            }
+            bytes_before = cast(int, getattr(self.data_client, "downloaded_bytes", 0))
             ops_journal.emit("sync", "stream_started", run_id=run_id, **safe_manifest)
             try:
                 status = self.cache.sync_status(manifest.manifest_id)
-                if (
-                    not force
-                    and status
-                    and status["unfinished"] == 0
-                    and self.cache.checkpoint(manifest.manifest_id, manifest.schema_revision)
-                    is not None
-                    and status["schema_revision"] == manifest.schema_revision
-                    and status["error"] is None
-                    and now - status["last_sync_ms"] <= max_age_ms
-                ):
+                if not force and status and self._is_fresh(manifest, status, now, max_age_ms):
                     result["skipped_fresh"] += 1
                     stream_outcome = "skipped"
                     continue
@@ -171,7 +235,7 @@ class CacheSynchronizer:
                     self._sync_stream(manifest, result)
                     stream_outcome = "ok"
                 except SamsungHealthCloudError as exc:
-                    if not isinstance(exc, SavedSnapshotCursorRejected) and "HTTP 404" in str(exc):
+                    if _unavailable(exc):
                         message = "unavailable: HTTP 404"
                         self.cache.mark_synced(
                             manifest.manifest_id,
@@ -184,26 +248,8 @@ class CacheSynchronizer:
                         stream_outcome = "skipped"
                         continue
                     budget_exhausted = isinstance(exc, DownloadBudgetExceeded)
-                    message = (
-                        "download budget exhausted"
-                        if budget_exhausted
-                        else "saved snapshot cursor rejected"
-                        if isinstance(exc, SavedSnapshotCursorRejected)
-                        else "snapshot cursor repeated"
-                        if isinstance(exc, DuplicateSnapshotCursor)
-                        else "invalid cloud sync page"
-                        if isinstance(exc, InvalidSyncPage)
-                        else "SamsungHealthCloudError: sync failed"
-                    )
-                    self.cache.mark_synced(
-                        manifest.manifest_id,
-                        schema_revision=manifest.schema_revision,
-                        synced_at=now,
-                        record_count=self.cache.total_records(manifest.manifest_id),
-                        error=message,
-                    )
-                    result["failed_manifests"] += 1
-                    result["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
+                    message = _sync_error_message(exc)
+                    self._record_failure(manifest, result, now, message)
                     if budget_exhausted:
                         ops_journal.emit(
                             "sync",
@@ -215,15 +261,7 @@ class CacheSynchronizer:
                         break
                 except Exception as exc:  # noqa: BLE001 - per-manifest isolation; never include request/token details
                     message = f"{type(exc).__name__}: sync failed"
-                    self.cache.mark_synced(
-                        manifest.manifest_id,
-                        schema_revision=manifest.schema_revision,
-                        synced_at=now,
-                        record_count=self.cache.total_records(manifest.manifest_id),
-                        error=message,
-                    )
-                    result["failed_manifests"] += 1
-                    result["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
+                    self._record_failure(manifest, result, now, message)
             except (KeyboardInterrupt, SystemExit):
                 stream_outcome = "cancelled"
                 raise
@@ -234,7 +272,7 @@ class CacheSynchronizer:
                     run_id=run_id,
                     outcome=stream_outcome,
                     duration_ms=int((time.monotonic() - stream_started) * 1000),
-                    bytes_downloaded=getattr(self.data_client, "downloaded_bytes", 0)
+                    bytes_downloaded=cast(int, getattr(self.data_client, "downloaded_bytes", 0))
                     - bytes_before,
                     documents_received=result["fetched_records"] - counts_before["fetched_records"],
                     documents_written=result["written_records"] - counts_before["written_records"],

@@ -3,21 +3,33 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from . import ops_journal
 from .account_operations import health_status
-from .catalog_application import discovery_inventory
+from .catalog_application import DiscoveryRequest, discovery_inventory
 from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
 from .local_operations import refresh_status
 from .mcp_context import call_run_id, call_stats
-from .mcp_contracts import ToolContracts
+from .mcp_contracts import ToolContracts, ToolInfo
 from .state import StateStore
 from .sync_control import request as sync_request
 
+MAX_IDENTIFIER_LENGTH = 100
+MAX_DATE_LENGTH = 30
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
+
+
+def _invalid_optional_manifest_id(manifest_id: str | None) -> bool:
+    return bool(
+        manifest_id
+        and (
+            len(manifest_id) > MAX_IDENTIFIER_LENGTH
+            or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
+        )
+    )
 
 
 class SamsungHealthMcpServer:
@@ -52,14 +64,16 @@ class SamsungHealthMcpServer:
             refresh_enabled=bool(sync_trigger_socket),
         )
 
-    def _tool_status(self, **_kwargs: Any) -> Any:
+    def _tool_status(self, **_kwargs: object) -> object:
         return {
             **health_status(StateStore(self.config.state_path)),
             "master_state_present": self.config.master_state_path.exists(),
         }
 
-    def _tool_types(self, query: str | None = None, **_kwargs: Any) -> Any:
-        if query and (len(query) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(query)):
+    def _tool_types(self, query: str | None = None, **_kwargs: object) -> object:
+        if query and (
+            len(query) > MAX_IDENTIFIER_LENGTH or not _MANIFEST_ID_PATTERN.fullmatch(query)
+        ):
             raise UsageError("invalid manifest query parameter")
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.types(query=query)
@@ -72,26 +86,19 @@ class SamsungHealthMcpServer:
         field: str | None = None,
         limit: int = 50,
         offset: int = 0,
-        **_kwargs: Any,
-    ) -> Any:
-        if manifest_id and (
-            len(manifest_id) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
-        ):
+        **_kwargs: object,
+    ) -> object:
+        if _invalid_optional_manifest_id(manifest_id):
             raise UsageError("invalid manifest ID parameter")
         with SamsungHealthLocalClient(config=self.config) as client:
             return discovery_inventory(
                 client.cache,
                 self.config.cache_path,
                 self.allow_records,
-                manifest_id=manifest_id,
-                group=group,
-                query=query,
-                field=field,
-                limit=limit,
-                offset=offset,
+                DiscoveryRequest(manifest_id, group, query, field, limit, offset),
             )
 
-    def _tool_query(self, sql: str, tables: list[str], since: str, until: str) -> Any:
+    def _tool_query(self, sql: str, tables: list[str], since: str, until: str) -> object:
         from .sql_worker import run_query_worker
 
         return run_query_worker(self.config, sql=sql, tables=tables, since=since, until=until)
@@ -107,11 +114,11 @@ class SamsungHealthMcpServer:
         compare: str | None = None,
         group_by: str | None = None,
         field: str | None = None,
-        **_kwargs: Any,
-    ) -> Any:
+        **_kwargs: object,
+    ) -> object:
         if (
             not health_type
-            or len(health_type) > 100
+            or len(health_type) > MAX_IDENTIFIER_LENGTH
             or not _MANIFEST_ID_PATTERN.fullmatch(health_type)
         ):
             raise UsageError("invalid health_type parameter")
@@ -131,13 +138,14 @@ class SamsungHealthMcpServer:
                 **({"_stats": call_stats.get()} if call_stats.get() is not None else {}),
             )
 
-    def _tool_summary(self, day: str | None = None, **_kwargs: Any) -> Any:
-        if day and len(day) > 30:
+    def _tool_summary(self, day: str | None = None, **_kwargs: object) -> object:
+        if day and len(day) > MAX_DATE_LENGTH:
             raise UsageError("invalid date parameter length")
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.summary(day=day)
 
-    def _tool_sync_status(self, refresh: bool = False, **_kwargs: Any) -> Any:
+    def _tool_sync_status(self, refresh: bool = False, **_kwargs: object) -> object:
+        refresh_run: dict[str, object] = {}
         if refresh:
             run_id = call_run_id.get()
             ops_journal.emit("mcp", "refresh_requested", run_id=run_id, outcome="accepted")
@@ -156,9 +164,9 @@ class SamsungHealthMcpServer:
                 **({"refresh_run_id": refresh_run["run_id"]} if refresh else {}),
             }
 
-    def _request_refresh(self) -> dict:
+    def _request_refresh(self) -> dict[str, object]:
         try:
-            return sync_request(self.sync_trigger_socket, "POST", "/sync")
+            return sync_request(cast(str | Path, self.sync_trigger_socket), "POST", "/sync")
         except (OSError, ValueError) as exc:
             raise SamsungHealthError(
                 "Refresh request failed; check that the local refresh service is running and accessible."
@@ -173,11 +181,11 @@ class SamsungHealthMcpServer:
         offset: int = 0,
         field: str | None = None,
         fields: list[str] | None = None,
-        **_kwargs: Any,
-    ) -> Any:
+        **_kwargs: object,
+    ) -> object:
         if (
             not manifest_id
-            or len(manifest_id) > 100
+            or len(manifest_id) > MAX_IDENTIFIER_LENGTH
             or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
         ):
             raise UsageError("invalid manifest_id parameter")
@@ -200,11 +208,9 @@ class SamsungHealthMcpServer:
         self,
         manifest_id: str | None = None,
         force: bool = False,
-        **_kwargs: Any,
-    ) -> Any:
-        if manifest_id and (
-            len(manifest_id) > 100 or not _MANIFEST_ID_PATTERN.fullmatch(manifest_id)
-        ):
+        **_kwargs: object,
+    ) -> object:
+        if _invalid_optional_manifest_id(manifest_id):
             raise UsageError("invalid manifest_id parameter")
         with SamsungHealthClient(config=self.config) as client:
             return client.sync(
@@ -228,13 +234,13 @@ def create_mcp_server(
     )
 
 
-def list_registered_tools(server: SamsungHealthMcpServer) -> list[dict[str, Any]]:
+def list_registered_tools(server: SamsungHealthMcpServer) -> list[ToolInfo]:
     return server.tools.list_tools()
 
 
 def invoke_tool(
-    server: SamsungHealthMcpServer, name: str, arguments: dict[str, Any]
-) -> dict[str, Any]:
+    server: SamsungHealthMcpServer, name: str, arguments: dict[str, object]
+) -> dict[str, object]:
     if (
         call_run_id.get() is not None
         or not server.tools.has_tool(name)

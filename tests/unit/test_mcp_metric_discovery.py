@@ -1,5 +1,7 @@
 import json
+import pathlib
 from contextlib import closing
+from typing import cast
 
 import pytest
 
@@ -7,13 +9,24 @@ from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-from samsung_health_cloud.metric_definitions import field_selection_policy
+from samsung_health_cloud.metric_definitions import RegistrySchema, field_selection_policy
 
 WEIGHT = "com.samsung.health.weight"
 SCORE = "com.samsung.shealth.vitality_score"
 
 
-def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
+def _object(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    assert all(isinstance(key, str) for key in value)
+    return cast(dict[str, object], value)
+
+
+def _array(value: object) -> list[object]:
+    assert isinstance(value, list)
+    return cast(list[object], value)
+
+
+def test_energy_activity_units_and_daily_values_are_consistent(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     with closing(cache._connect()) as db, db:
@@ -79,7 +92,7 @@ def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
         HealthConfig(cache_path=path, timezone="America/Los_Angeles"), allow_records=True
     )
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
@@ -87,10 +100,10 @@ def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
     inventory = call("inventory", {"manifest_id": SCORE})
     table = next(
         t
-        for t in inventory["sql_tables"]
-        if t["name"] == "com_samsung_shealth_vitality_score_scalars"
+        for t in _array(_object(inventory)["sql_tables"])
+        if _object(t)["name"] == "com_samsung_shealth_vitality_score_scalars"
     )
-    columns = {c["name"]: c for c in table["columns"]}
+    columns = {_object(c)["name"]: c for c in _array(_object(table)["columns"])}
     for field, unit in units.items():
         detail = call("inventory", {"manifest_id": SCORE, "field": field})
         result = call(
@@ -103,27 +116,36 @@ def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
                 "until": "2024-01-02",
             },
         )
-        assert detail["unit"] == columns[field]["unit"] == result["unit"] == unit
         assert (
-            detail["unit_status"]
-            == columns[field]["unit_status"]
-            == result["unit_status"]
+            _object(detail)["unit"]
+            == _object(_object(columns)[field])["unit"]
+            == _object(result)["unit"]
+            == unit
+        )
+        assert (
+            _object(detail)["unit_status"]
+            == _object(_object(columns)[field])["unit_status"]
+            == _object(result)["unit_status"]
             == ("known" if unit else "unknown")
         )
-        assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0), (0, None)]
-    rows = call(
-        "query",
-        {
-            "sql": "SELECT day, mvpa_time FROM com_samsung_shealth_vitality_score_scalars ORDER BY day",
-            "tables": [table["name"]],
-            "since": "2024-01-01",
-            "until": "2024-01-02",
-        },
+        assert [
+            (_object(b)["count"], _object(b)["mean"]) for b in _array(_object(result)["buckets"])
+        ] == [(1, 0), (0, None)]
+    rows = _object(
+        call(
+            "query",
+            {
+                "sql": "SELECT day, mvpa_time FROM com_samsung_shealth_vitality_score_scalars ORDER BY day",
+                "tables": [_object(table)["name"]],
+                "since": "2024-01-01",
+                "until": "2024-01-02",
+            },
+        )
     )["rows"]
     assert rows == [["2024-01-01", 0], ["2024-01-02", None]]
 
 
-def test_discovery_and_selected_records(tmp_path):
+def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     seed_published_catalog(path)
@@ -139,7 +161,7 @@ def test_discovery_and_selected_records(tmp_path):
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
 
-    def field(name, description):
+    def field(name: str, description: str):
         return {
             "path": [name],
             "type": "float",
@@ -174,41 +196,160 @@ def test_discovery_and_selected_records(tmp_path):
     )
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         return invoke_tool(server, tool, args)["data"]
 
-    assert call("inventory", {})["records"] == 1
-    assert call("inventory", {"manifest_id": "weight"})["records"] == 1
-    assert call("inventory", {"query": "energy score"})["matches"][0]["field"] == "total_score"
-    assert call("inventory", {"group": "Healthcare"})["types"] == [WEIGHT]
-    assert call("inventory", {"group": "Ungrouped"})["types"] == ["unknown.type"]
-    matches = call("inventory", {"query": " BODY-fat "})["matches"]
-    assert call("inventory", {"query": "Body—Fat"})["matches"] == matches
-    assert matches[0]["manifest_id"] == WEIGHT and matches[0]["field"] == "body_fat"
-    assert {m["manifest_id"] for m in matches} == {WEIGHT, "unknown.type"}
+    assert _object(call("inventory", {}))["records"] == 1
+    assert _object(call("inventory", {"manifest_id": "weight"}))["records"] == 1
+    assert (
+        _object(
+            _array(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(
+                                    _object(
+                                        _object(
+                                            _object(
+                                                _object(
+                                                    _object(
+                                                        call("inventory", {"query": "energy score"})
+                                                    )
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )["matches"]
+            )[0]
+        )["field"]
+        == "total_score"
+    )
+    assert _object(call("inventory", {"group": "Healthcare"}))["types"] == [WEIGHT]
+    assert _object(call("inventory", {"group": "Ungrouped"}))["types"] == ["unknown.type"]
+    matches = _object(call("inventory", {"query": " BODY-fat "}))["matches"]
+    assert _object(call("inventory", {"query": "Body—Fat"}))["matches"] == matches
+    assert (
+        _object(_array(_array(_array(_array(_array(_array(_array(_array(_array(matches)))))))))[0])[
+            "manifest_id"
+        ]
+        == WEIGHT
+        and _object(
+            _array(_array(_array(_array(_array(_array(_array(_array(_array(matches)))))))))[0]
+        )["field"]
+        == "body_fat"
+    )
+    assert {_object(m)["manifest_id"] for m in _array(matches)} == {WEIGHT, "unknown.type"}
     detail = call("inventory", {"manifest_id": WEIGHT, "field": "body_fat"})
-    assert detail["unit"] == "percent" and detail["schema_revision"] == 4
-    assert detail["formula"]["expression"] == "body fat mass / total body mass * 100"
-    assert detail["local"]["available"] and detail["read_records"]["available"]
+    assert _object(detail)["unit"] == "percent" and _object(detail)["schema_revision"] == 4
+    assert (
+        _object(_object(detail)["formula"])["expression"] == "body fat mass / total body mass * 100"
+    )
+    assert (
+        _object(_object(detail)["local"])["available"]
+        and _object(_object(detail)["read_records"])["available"]
+    )
     score = call("inventory", {"manifest_id": SCORE, "field": "total_score"})
-    assert not score["local"]["available"] and not score["read_records"]["available"]
-    assert score["energy_score"]["components"] == ["sleep", "activity", "heart rate"]
-    record = call("read_records", {"manifest_id": "weight", "field": "body_fat", "limit": 1})[
-        "records"
-    ][0]
+    assert (
+        not _object(_object(score)["local"])["available"]
+        and not _object(_object(score)["read_records"])["available"]
+    )
+    assert _object(_object(score)["energy_score"])["components"] == [
+        "sleep",
+        "activity",
+        "heart rate",
+    ]
+    record = _array(
+        _object(
+            _object(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(
+                                    _object(
+                                        _object(
+                                            _object(
+                                                call(
+                                                    "read_records",
+                                                    {
+                                                        "manifest_id": "weight",
+                                                        "field": "body_fat",
+                                                        "limit": 1,
+                                                    },
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )["records"]
+    )[0]
     assert record == {"start_time": 1700000000000, "body_fat": 22.5}
     assert not invoke_tool(
         server, "read_records", {"manifest_id": "weight", "field": "private_note"}
     )["ok"]
     disabled = create_mcp_server(HealthConfig(cache_path=path))
-    assert not invoke_tool(disabled, "inventory", {"manifest_id": WEIGHT, "field": "body_fat"})[
-        "data"
-    ]["read_records"]["available"]
+    assert not _object(
+        _object(
+            _object(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(
+                                    _object(
+                                        _object(
+                                            _object(
+                                                _object(
+                                                    invoke_tool(
+                                                        disabled,
+                                                        "inventory",
+                                                        {
+                                                            "manifest_id": WEIGHT,
+                                                            "field": "body_fat",
+                                                        },
+                                                    )
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )["data"]
+        )["read_records"]
+    )["available"]
     registry.unlink()
-    assert call("inventory", {})["discovery"]["registry"] == "unavailable"
+    assert (
+        _object(
+            _object(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(_object(_object(_object(_object(call("inventory", {}))))))
+                            )
+                        )
+                    )
+                )
+            )["discovery"]
+        )["registry"]
+        == "unavailable"
+    )
 
 
-def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path):
+def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     with closing(cache._connect()) as db, db:
@@ -265,22 +406,27 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
         HealthConfig(cache_path=path, timezone="America/Los_Angeles"), allow_records=True
     )
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
 
     total = call("inventory", {"manifest_id": SCORE, "field": "total_score"})
-    assert total["energy_score"]["component_fields"] == labels
-    found = call("inventory", {"query": "Energy Score"})["matches"]
-    assert {match["field"] for match in found} == {"total_score", *labels}
-    assert found[0]["field"] == "total_score"
+    assert _object(_object(total)["energy_score"])["component_fields"] == labels
+    found = _object(call("inventory", {"query": "Energy Score"}))["matches"]
+    assert {_object(match)["field"] for match in _array(found)} == {"total_score", *labels}
+    assert (
+        _object(_array(_array(_array(_array(_array(_array(_array(_array(_array(found)))))))))[0])[
+            "field"
+        ]
+        == "total_score"
+    )
     window = {"since": "2024-01-01", "until": "2024-01-02"}
     table = "com_samsung_shealth_vitality_score_scalars"
     for field, label in labels.items():
         detail = call("inventory", {"manifest_id": SCORE, "field": field})
-        assert detail["display_name"] == f"Energy Score: {label}"
-        assert detail["unit"] == "score" and detail["grouped_analysis_supported"]
+        assert _object(detail)["display_name"] == f"Energy Score: {label}"
+        assert _object(detail)["unit"] == "score" and _object(detail)["grouped_analysis_supported"]
         result = call(
             "analyze", {"health_type": SCORE, "field": field, "group_by": "week", **window}
         )
@@ -292,12 +438,12 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
                 **window,
             },
         )
-        bucket = result["buckets"][0]
-        assert sql["rows"] == [[bucket["count"], bucket["mean"]]]
-        assert bucket["count"] == (1 if field == "shrv_score" else 2)
+        bucket = _array(_object(result)["buckets"])[0]
+        assert _object(sql)["rows"] == [[_object(bucket)["count"], _object(bucket)["mean"]]]
+        assert _object(bucket)["count"] == (1 if field == "shrv_score" else 2)
 
 
-def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
+def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.sleep_combined"
@@ -333,23 +479,25 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2023-12-31", "until": "2023-12-31"}
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
 
     for field, value in values.items():
         detail = call("inventory", {"manifest_id": manifest, "field": field})
-        assert detail["unit"] == ("count" if field == "sleep_cycle" else "percent")
-        assert detail["measurement_form"]["time_field"] == "start_time"
+        assert _object(detail)["unit"] == ("count" if field == "sleep_cycle" else "percent")
+        assert _object(_object(detail)["measurement_form"])["time_field"] == "start_time"
         result = call(
             "analyze", {"health_type": manifest, "field": field, "group_by": "day", **window}
         )
-        assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, value)]
+        assert [
+            (_object(b)["count"], _object(b)["mean"]) for b in _array(_object(result)["buckets"])
+        ] == [(1, value)]
     rows = call(
         "query", {"sql": f"SELECT {', '.join(values)} FROM {table}", "tables": [table], **window}
     )
-    assert rows["rows"] == [list(values.values())]
+    assert _object(rows)["rows"] == [list(values.values())]
 
 
 @pytest.mark.parametrize(
@@ -416,7 +564,13 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
         ),
     ],
 )
-def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, values, missing, units):
+def test_confirmed_scalar_metrics_agree_between_mcp_tools(
+    tmp_path: pathlib.Path,
+    stream: str,
+    values: dict[str, int | float],
+    missing: set[str],
+    units: tuple[str | None, ...],
+):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     mid = stream if stream.startswith("com.samsung.") else "com.samsung.health." + stream
@@ -452,7 +606,7 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2024-01-01", "until": "2024-01-01"}
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
@@ -460,11 +614,14 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     expected = {field: None if field in missing else value for field, value in values.items()}
     for (field, value), unit in zip(expected.items(), units, strict=True):
         detail = call("inventory", {"manifest_id": mid, "field": field})
-        assert detail["unit"] == unit
-        assert detail["local"]["available"] == (value is not None)
+        assert _object(detail)["unit"] == unit
+        assert _object(_object(detail)["local"])["available"] == (value is not None)
         result = call("analyze", {"health_type": mid, "field": field, "group_by": "week", **window})
-        (bucket,) = result["buckets"]
-        assert (bucket["count"], bucket["mean"]) == (int(value is not None), value)
+        (bucket,) = _array(_object(result)["buckets"])
+        assert (_object(bucket)["count"], _object(bucket)["mean"]) == (
+            int(value is not None),
+            value,
+        )
     sql = call(
         "query",
         {
@@ -473,14 +630,16 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
             **window,
         },
     )
-    assert sql["rows"] == [list(expected.values())]
-    (record,) = call("read_records", {"manifest_id": mid, "fields": list(values), **window})[
-        "records"
-    ]
-    assert {field: record[field] for field in values} == expected
+    assert _object(sql)["rows"] == [list(expected.values())]
+    (record,) = _array(
+        _object(call("read_records", {"manifest_id": mid, "fields": list(values), **window}))[
+            "records"
+        ]
+    )
+    assert {field: _object(record)[field] for field in values} == expected
 
 
-def test_vitals_counts_graph_positions_by_label(tmp_path):
+def test_vitals_counts_graph_positions_by_label(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.vitals.daily"
@@ -502,10 +661,15 @@ def test_vitals_counts_graph_positions_by_label(tmp_path):
         {"health_type": manifest, "field": "shr_level_pos", "group_by": "month", **window},
     )
     assert observed["ok"], observed
-    distribution = observed["data"]["buckets"][0]["category_distributions"]["records"]
-    assert distribution["rated_count"] == 6
-    assert distribution["missing_count"] == distribution["unknown_count"] == 1
-    assert [(item["label"], item["count"]) for item in distribution["categories"]] == [
+    distribution = _object(
+        _object(_array(_object(_object(observed)["data"])["buckets"])[0])["category_distributions"]
+    )["records"]
+    assert _object(distribution)["rated_count"] == 6
+    assert _object(distribution)["missing_count"] == _object(distribution)["unknown_count"] == 1
+    assert [
+        (_object(item)["label"], _object(item)["count"])
+        for item in _array(_object(distribution)["categories"])
+    ] == [
         ("Below personal range", 2),
         ("Within personal range", 2),
         ("Above personal range", 2),
@@ -520,10 +684,10 @@ def test_vitals_counts_graph_positions_by_label(tmp_path):
         },
     )
     assert sql["ok"], sql
-    assert sql["data"]["rows"][-2:] == [[-1, None], [21, None]]
+    assert _array(_object(_object(sql)["data"])["rows"])[-2:] == [[-1, None], [21, None]]
 
 
-def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):
+def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.training_load.daily"
@@ -564,19 +728,25 @@ def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     window = {"since": "2024-01-01", "until": "2024-01-01"}
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
 
-    found = call("inventory", {"query": "Daily Cardio Load"})["matches"]
-    assert {match["field"] for match in found} == {"accumulated_training_load", "recovery_time"}
+    found = _object(call("inventory", {"query": "Daily Cardio Load"}))["matches"]
+    assert {_object(match)["field"] for match in _array(found)} == {
+        "accumulated_training_load",
+        "recovery_time",
+    }
     detail = call("inventory", {"manifest_id": manifest, "field": "recovery_time"})
-    assert detail["unit"] == "min" and detail["measurement_form"]["time_field"] == "time"
+    assert (
+        _object(detail)["unit"] == "min"
+        and _object(_object(detail)["measurement_form"])["time_field"] == "time"
+    )
     result = call(
         "analyze", {"health_type": manifest, "field": "recovery_time", "group_by": "day", **window}
     )
-    assert result["buckets"][0]["mean"] == 90
+    assert _object(_array(_object(result)["buckets"])[0])["mean"] == 90
     sql = call(
         "query",
         {
@@ -585,14 +755,14 @@ def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):
             **window,
         },
     )
-    assert sql["rows"] == [[t, 1.5]]
-    records = call("read_records", {"manifest_id": manifest, "field": "recovery_time", **window})[
-        "records"
-    ]
+    assert _object(sql)["rows"] == [[t, 1.5]]
+    records = _object(
+        call("read_records", {"manifest_id": manifest, "field": "recovery_time", **window})
+    )["records"]
     assert records == [{"time": t, "recovery_time": 90}]
 
 
-def test_multiple_numeric_fields_and_pagination(tmp_path):
+def test_multiple_numeric_fields_and_pagination(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     seed_published_catalog(path)
@@ -646,14 +816,41 @@ def test_multiple_numeric_fields_and_pagination(tmp_path):
     }
     first = invoke_tool(server, "read_records", args)["data"]
     second = invoke_tool(server, "read_records", {**args, "offset": 1})["data"]
-    assert first["next_offset"] == 1
-    assert [first["records"][0], second["records"][0]] == [
+    assert _object(first)["next_offset"] == 1
+    assert [_array(_object(first)["records"])[0], _array(_object(second)["records"])[0]] == [
         {"start_time": 1700000000000, "weight": 71, "body_fat": None, "body_fat_mass": None},
         {"start_time": 1700000000000, "weight": 70, "body_fat": 20.5, "body_fat_mass": 14},
     ]
-    assert invoke_tool(server, "inventory", {"manifest_id": WEIGHT, "field": "body_fat_mass"})[
-        "data"
-    ]["field_selection"]
+    assert _object(
+        _object(
+            _object(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(
+                                    _object(
+                                        _object(
+                                            _object(
+                                                invoke_tool(
+                                                    server,
+                                                    "inventory",
+                                                    {
+                                                        "manifest_id": WEIGHT,
+                                                        "field": "body_fat_mass",
+                                                    },
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )["data"]
+    )["field_selection"]
     for field in (
         "device_weight",
         "weight_note",
@@ -673,8 +870,9 @@ def test_multiple_numeric_fields_and_pagination(tmp_path):
         server, "inventory", {"manifest_id": WEIGHT, "field": "dynamic_active_time"}
     )["data"]
     assert (
-        detail["field_selection"]
-        and detail["read_records"]["reason"] == "Select this field in read_records"
+        _object(detail)["field_selection"]
+        and _object(_object(detail)["read_records"])["reason"]
+        == "Select this field in read_records"
     )
     for fields in ([], ["weight", "weight"], ["weight", 1]):
         assert not invoke_tool(server, "read_records", {"manifest_id": "weight", "fields": fields})[
@@ -683,13 +881,39 @@ def test_multiple_numeric_fields_and_pagination(tmp_path):
     assert not invoke_tool(
         server, "read_records", {"manifest_id": "weight", "field": "weight", "fields": ["body_fat"]}
     )["ok"]
-    default = invoke_tool(server, "read_records", {"manifest_id": "weight", "limit": 1})["data"][
-        "records"
-    ][0]
-    assert default["datauuid"] == "[REDACTED]" and default["weight"] == 71
+    default = _array(
+        _object(
+            _object(
+                _object(
+                    _object(
+                        _object(
+                            _object(
+                                _object(
+                                    _object(
+                                        _object(
+                                            _object(
+                                                _object(
+                                                    invoke_tool(
+                                                        server,
+                                                        "read_records",
+                                                        {"manifest_id": "weight", "limit": 1},
+                                                    )
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )["data"]
+        )["records"]
+    )[0]
+    assert _object(default)["datauuid"] == "[REDACTED]" and _object(default)["weight"] == 71
 
 
-def test_other_measurement_streams(tmp_path):
+def test_other_measurement_streams(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     seed_published_catalog(path)
@@ -719,10 +943,12 @@ def test_other_measurement_streams(tmp_path):
             server, "read_records", {"manifest_id": manifest, "fields": list(values)}
         )
         assert result["ok"], result
-        assert result["data"]["records"] == [{"start_time": 1700000000000, **values}]
+        assert _object(_object(result)["data"])["records"] == [
+            {"start_time": 1700000000000, **values}
+        ]
 
 
-def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_path):
+def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     seed_published_catalog(path)
@@ -753,12 +979,14 @@ def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_pa
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     result = invoke_tool(server, "read_records", {"manifest_id": manifest, "field": "average"})
     assert result["ok"]
-    assert result["data"]["records"] == [{"start_time": 1700000000000, "average": 15}]
+    assert _object(_object(result)["data"])["records"] == [
+        {"start_time": 1700000000000, "average": 15}
+    ]
     for field in ("min", "max", "private_average", "mean"):
         assert not invoke_tool(server, "read_records", {"manifest_id": manifest, "field": field})[
             "ok"
         ]
-    declared = {"fields": [{"path": ["average"], "type": "float"}]}
+    declared: RegistrySchema = {"fields": [{"path": ["average"], "type": "float"}]}
     for other in (
         "com.samsung.health.private_rate",
         "com.samsung.health.profile",
@@ -779,7 +1007,7 @@ def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_pa
     )
 
 
-def test_respiratory_outlier_flag_is_categorical(tmp_path):
+def test_respiratory_outlier_flag_is_categorical(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.health.respiratory_rate"
@@ -807,10 +1035,12 @@ def test_respiratory_outlier_flag_is_categorical(tmp_path):
         {"health_type": manifest, "field": "is_outlier", "group_by": "month", **window},
     )
     assert result["ok"], result
-    bucket = result["data"]["buckets"][0]
-    assert "mean" not in bucket
-    categories = bucket["category_distributions"]["records"]["categories"]
-    assert [(item["label"], item["count"]) for item in categories] == [
+    bucket = _array(_object(_object(result)["data"])["buckets"])[0]
+    assert "mean" not in _object(bucket)
+    categories = _object(_object(_object(bucket)["category_distributions"])["records"])[
+        "categories"
+    ]
+    assert [(_object(item)["label"], _object(item)["count"]) for item in _array(categories)] == [
         ("not flagged", 1),
         ("outlier", 2),
     ]
@@ -824,10 +1054,14 @@ def test_respiratory_outlier_flag_is_categorical(tmp_path):
         },
     )
     assert sql["ok"], sql
-    assert sql["data"]["rows"] == [[0, "not flagged"], [1, "outlier"], [1, "outlier"]]
+    assert _object(_object(sql)["data"])["rows"] == [
+        [0, "not flagged"],
+        [1, "outlier"],
+        [1, "outlier"],
+    ]
 
 
-def test_training_load_points_and_parent_values_are_queryable(tmp_path):
+def test_training_load_points_and_parent_values_are_queryable(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.training_load"
@@ -888,7 +1122,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
     )
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
         return result["data"]
@@ -902,14 +1136,14 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
         nested = "binning_data." + field
         detail = call("inventory", {"manifest_id": manifest, "field": nested})
         unit = "min" if field == "recovery_time" else None
-        assert detail["unit"] == unit
-        assert detail["unit_status"] == ("known" if unit else "unknown")
-        assert detail["measurement_form"]["time_field"] == "time_in_millis"
+        assert _object(detail)["unit"] == unit
+        assert _object(detail)["unit_status"] == ("known" if unit else "unknown")
+        assert _object(_object(detail)["measurement_form"])["time_field"] == "time_in_millis"
         result = call(
             "analyze", {"health_type": manifest, "field": nested, "group_by": "day", **window}
         )
-        assert result["buckets"][0]["count"] == 2
-        assert result["buckets"][0]["mean"] == mean
+        assert _object(_array(_object(result)["buckets"])[0])["count"] == 2
+        assert _object(_array(_object(result)["buckets"])[0])["mean"] == mean
     result = call(
         "query",
         {
@@ -919,7 +1153,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
             **window,
         },
     )
-    assert result["rows"] == [[t, 0.25, 20, 9.5], [t + 1200000, 1.0, 30, 10.5]]
+    assert _object(result)["rows"] == [[t, 0.25, 20, 9.5], [t + 1200000, 1.0, 30, 10.5]]
     result = call(
         "query",
         {
@@ -930,7 +1164,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
             "until": "2023-12-31",
         },
     )
-    assert result["rows"] == [[start, 1.25, 30, 10.5]]
+    assert _object(result)["rows"] == [[start, 1.25, 30, 10.5]]
     parent = call(
         "analyze",
         {
@@ -941,4 +1175,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
             "until": "2023-12-31",
         },
     )
-    assert parent["unit"] == "min" and parent["buckets"][0]["mean"] == 30
+    assert (
+        _object(parent)["unit"] == "min"
+        and _object(_array(_object(parent)["buckets"])[0])["mean"] == 30
+    )

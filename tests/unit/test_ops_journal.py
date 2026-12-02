@@ -1,21 +1,25 @@
 import json
 import os
+import pathlib
 import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from typing import Callable, cast
+
+import pytest
 
 from samsung_health_cloud import ops_journal as journal
 
 
-def _append_many(count):
+def _append_many(count: int) -> None:
     for _ in range(count):
         journal.emit("sync", "started")
 
 
-def test_disabled_and_unsafe_fields(tmp_path, monkeypatch):
+def test_disabled_and_unsafe_fields(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("SAMSUNG_HEALTH_JOURNAL_PATH", raising=False)
     journal.emit("sync", "started")
     assert not journal.configured()
@@ -28,7 +32,7 @@ def test_disabled_and_unsafe_fields(tmp_path, monkeypatch):
         {"error_kind": "secret message"},
         {"documents_received": True},
     ):
-        journal.emit("sync", "started", **fields)
+        cast(Callable[..., None], journal.emit)("sync", "started", **fields)
     assert not path.exists()
     journal.emit(
         "sync", "finished", run_id=journal.new_run_id(), outcome="ok", documents_received=2
@@ -36,7 +40,9 @@ def test_disabled_and_unsafe_fields(tmp_path, monkeypatch):
     assert b"secret" not in path.read_bytes()
 
 
-def test_retention_and_search(tmp_path, monkeypatch, capsys):
+def test_retention_and_search(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
     path = tmp_path / "journal.db"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_MAX_ROWS", "2")
@@ -63,7 +69,7 @@ def test_retention_and_search(tmp_path, monkeypatch, capsys):
     assert len(rows) == 1 and rows[0]["tool"] == "types"
 
 
-def test_multiple_processes_share_journal(tmp_path, monkeypatch):
+def test_multiple_processes_share_journal(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "journal.db"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
     journal.emit("sync", "started")
@@ -74,7 +80,7 @@ def test_multiple_processes_share_journal(tmp_path, monkeypatch):
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] > 1
 
 
-def test_cli_empty_when_unconfigured(tmp_path):
+def test_cli_empty_when_unconfigured():
     env = os.environ.copy()
     env.pop("SAMSUNG_HEALTH_JOURNAL_PATH", None)
     result = subprocess.run(
@@ -87,12 +93,14 @@ def test_cli_empty_when_unconfigured(tmp_path):
     assert result.stdout == ""
 
 
-def test_shealth_manifest_is_recorded(tmp_path, monkeypatch):
+def test_shealth_manifest_is_recorded(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "journal.db"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
     journal.emit(
         "sync", "stream_finished", manifest_id="com.samsung.shealth.sleep", documents_pruned=1
     )
     with closing(sqlite3.connect(path)) as db, db:
-        fields = json.loads(db.execute("SELECT fields FROM events").fetchone()[0])
+        row = cast(object, db.execute("SELECT fields FROM events").fetchone())
+        assert isinstance(row, tuple) and isinstance(row[0], str)
+        fields = cast(object, json.loads(row[0]))
     assert fields == {"manifest_id": "com.samsung.shealth.sleep", "documents_pruned": 1}

@@ -1,12 +1,25 @@
 import json
+import pathlib
 from contextlib import closing
 
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.metric_definitions import Registry, RegistryField
 
 
-def test_food_servings_and_meals_preserve_source_units(tmp_path):
+def _object_dict(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise AssertionError("expected an object")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise AssertionError("expected string object keys")
+        result[key] = item
+    return result
+
+
+def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     info = "com.samsung.health.food_info"
@@ -118,10 +131,10 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
     )
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
-        return result["data"]
+        return _object_dict(result["data"])
 
     for field, unit in (("calorie", "kcal"), ("protein", "g"), ("iron", "percent")):
         assert call("inventory", {"manifest_id": info, "field": field})["unit"] == unit
@@ -135,14 +148,19 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
             **window,
         },
     )["rows"]
+    assert isinstance(rows, list)
     assert rows == [[0, 0, 100, "g"], [3, None, 20, None]]
     table = "com_samsung_health_food_intake_scalars"
     intake_inventory = call("inventory", {"manifest_id": intake})
-    intake_columns = next(
-        t["columns"] for t in intake_inventory["sql_tables"] if t["name"] == table
-    )
-    unit_column = next(c for c in intake_columns if c["name"] == "unit")
-    assert "120005 millilitre" in unit_column["meaning"]
+    sql_tables = intake_inventory["sql_tables"]
+    assert isinstance(sql_tables, list)
+    table_info = next(_object_dict(t) for t in sql_tables if _object_dict(t)["name"] == table)
+    intake_columns = table_info["columns"]
+    assert isinstance(intake_columns, list)
+    unit_column = next(_object_dict(c) for c in intake_columns if _object_dict(c)["name"] == "unit")
+    meaning = unit_column["meaning"]
+    assert isinstance(meaning, str)
+    assert "120005 millilitre" in meaning
     rows = call(
         "query",
         {
@@ -151,6 +169,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
             **window,
         },
     )["rows"]
+    assert isinstance(rows, list)
     assert rows == [
         [0, 0, "120002", 100001, "Breakfast", "rated"],
         [1, 2, "120005", 999999, None, "unknown"],
@@ -171,7 +190,9 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
             **window,
         },
     )
-    assert filtered["rows"] == [[100001, 0, "120002"]]
+    filtered_rows = filtered["rows"]
+    assert isinstance(filtered_rows, list)
+    assert filtered_rows == [[100001, 0, "120002"]]
 
 
 def test_food_variable_unit_columns_cannot_be_selected_with_misleading_schema():
@@ -181,6 +202,11 @@ def test_food_variable_unit_columns_cannot_be_selected_with_misleading_schema():
         ("com.samsung.health.food_info", "metric_serving_amount"),
         ("com.samsung.health.food_intake", "amount"),
     ):
-        item = {"path": [field], "type": "float", "attributes": {"unit": "g"}}
-        assert field_selection_policy(manifest, field, {manifest: {"fields": [item]}}) == "invalid"
+        item: RegistryField = {
+            "path": [field],
+            "type": "float",
+            "attributes": {"unit": "g"},
+        }
+        schemas: Registry = {manifest: {"fields": [item]}}
+        assert field_selection_policy(manifest, field, schemas) == "invalid"
         assert metric_unit(manifest, field, item) is None

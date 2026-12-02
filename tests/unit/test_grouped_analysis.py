@@ -1,5 +1,7 @@
+import pathlib
 from contextlib import closing
 from datetime import datetime
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -8,7 +10,17 @@ from samsung_health_cloud.exceptions import UsageError
 from samsung_health_cloud.grouped_analysis import grouped_analysis
 
 
-def ms(value):
+def obj(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return cast(dict[str, object], value)
+
+
+def items(value: object) -> list[dict[str, object]]:
+    assert isinstance(value, list)
+    return [obj(item) for item in cast(list[object], value)]
+
+
+def ms(value: str) -> int:
     return int(
         datetime.fromisoformat(value).replace(tzinfo=ZoneInfo("Europe/Paris")).timestamp() * 1000
     )
@@ -36,7 +48,7 @@ def test_calendar_buckets_and_inclusive_bounds():
 
 
 @pytest.mark.parametrize("group_by,expected", [("week", 3), ("month", 2)])
-def test_historical_calendar_alignment(group_by, expected):
+def test_historical_calendar_alignment(group_by: str, expected: int):
     buckets = grouped_analysis(
         [],
         since_ms=ms("2024-01-28T00:00:00"),
@@ -73,7 +85,7 @@ def test_year_buckets_use_local_january_first():
     ]
 
 
-def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
+def test_mcp_grouped_scalar_and_invalid_field(tmp_path: pathlib.Path):
     from conftest import seed_published_catalog
     from samsung_health_cloud import HealthConfig
     from samsung_health_cloud.cache import HealthCache
@@ -91,7 +103,7 @@ def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     )
     config = HealthConfig(cache_path=path, timezone="Europe/Paris")
     server = create_mcp_server(config=config, allow_records=True)
-    args = {
+    args: dict[str, object] = {
         "health_type": "weight",
         "field": "weight",
         "since": "2024-01-01",
@@ -100,14 +112,14 @@ def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     }
     result = invoke_tool(server, "analyze", args)
     assert result["ok"] is True
-    assert result["data"]["unit"] == "kg"
-    assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [70, None, 74]
+    assert obj(result["data"])["unit"] == "kg"
+    assert [bucket["mean"] for bucket in items(obj(result["data"])["buckets"])] == [70, None, 74]
     assert invoke_tool(server, "analyze", {**args, "field": "datauuid"})["ok"] is False
     assert invoke_tool(server, "analyze", {**args, "period": "week"})["ok"] is False
     assert invoke_tool(create_mcp_server(config=config), "analyze", args)["ok"] is False
 
 
-def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
+def test_grouped_nested_analysis_reports_unreadable_records(tmp_path: pathlib.Path):
     import base64
     import gzip
     import json
@@ -147,7 +159,7 @@ def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
         )
     assert result["unreadable_records"] == 3
     assert result["unit"] == "bpm"
-    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 72)]
+    assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, 72)]
 
 
 @pytest.mark.parametrize("group_by", ["day", "week", "month", "year"])
@@ -158,7 +170,9 @@ def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
         ("com.samsung.health.advanced_glycation_endproduct", "score", 9),
     ],
 )
-def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field, hour):
+def test_mcp_daily_dates_in_negative_offset(
+    tmp_path: pathlib.Path, group_by: str, manifest: str, field: str, hour: int
+):
     import json
     from datetime import UTC
 
@@ -206,10 +220,10 @@ def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field,
         },
     )
     assert result["ok"], result
-    assert [bucket["mean"] for bucket in result["data"]["buckets"]] == [42]
+    assert [bucket["mean"] for bucket in items(obj(result["data"])["buckets"])] == [42]
 
 
-def test_alert_points_outside_parent_are_analyzed(tmp_path):
+def test_alert_points_outside_parent_are_analyzed(tmp_path: pathlib.Path):
     import base64
     import gzip
     import json
@@ -251,10 +265,10 @@ def test_alert_points_outside_parent_are_analyzed(tmp_path):
             group_by="day",
         )
     assert result["unit"] == "bpm"
-    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 72)]
+    assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, 72)]
 
 
-def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
+def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path: pathlib.Path):
     import json
 
     from conftest import seed_published_catalog
@@ -302,6 +316,6 @@ def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
             group_by="day",
         )
     assert result["unit"] == "kcal"
-    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]
+    assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, 0)]
     assert exercise["unit"] == "kcal"
-    assert [(b["count"], b["mean"]) for b in exercise["buckets"]] == [(1, 0)]
+    assert [(b["count"], b["mean"]) for b in items(exercise["buckets"])] == [(1, 0)]

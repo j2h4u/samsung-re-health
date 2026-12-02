@@ -52,7 +52,7 @@ def test_data_client_rejects_untrusted_host():
 def test_auth_client_rejects_untrusted_auth_server():
     with (
         httpx.Client() as client,
-        pytest.raises(SamsungHealthCloudError, match="authority|domain|untrusted"),
+        pytest.raises(SamsungHealthCloudError, match=r"authority|domain|untrusted"),
     ):
         auth_client = HealthAuth(client)
         auth_client.issue(

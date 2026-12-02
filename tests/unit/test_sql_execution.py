@@ -7,7 +7,7 @@ from samsung_health_cloud.exceptions import UsageError
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
 
 
-def run(sql, tables=None, seconds=5):
+def run(sql: str, tables: dict[str, SqlTable] | None = None, seconds: float = 5):
     return execute_sql(sql, tables or {}, deadline=time.monotonic() + seconds)
 
 
