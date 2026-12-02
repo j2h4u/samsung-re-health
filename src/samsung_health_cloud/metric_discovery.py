@@ -19,6 +19,8 @@ from .metric_forms import (
     FITNESS_MISSION,
     FORMS,
     HEART_HEALTH_SCORE,
+    HEART_RATE_THRESHOLD_MODES,
+    HEART_RATE_THRESHOLDS,
     SLEEP_COACHING_MISSION,
     SLEEP_COACHING_SESSION,
     VITALS,
@@ -199,7 +201,12 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
             for item in schemas.get(name, {}).get("fields", [])
         ):
             continue
-        if needle in normalize(name) or needle in normalize(path):
+        meaning = (
+            HEART_RATE_THRESHOLDS.get(form.value_key, (None, ""))[1]
+            if name == EXERCISE and form.source == "sensing_status"
+            else ""
+        )
+        if needle in normalize(name) or needle in normalize(path) or needle in normalize(meaning):
             matches.append(
                 (
                     0 if needle in (normalize(name), normalize(path)) else 1,
@@ -208,7 +215,7 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                     {
                         "manifest_id": name,
                         "field": path,
-                        "description": None,
+                        "description": meaning or None,
                         "unit": form.unit,
                         "measurement_form": form.shape,
                         "provenance": "observed_local_payload",
@@ -456,6 +463,20 @@ def field_detail(
         result["category_scales"] = {scope: scale.describe()}
         if (manifest_id, field) in CATEGORY_SCALES or overall:
             result["grouped_analysis_supported"] = bool(active and allow_records)
+    if manifest_id == EXERCISE and field.startswith("sensing_status.heart_rate.") and nested_form:
+        key = field.rsplit(".", 1)[1]
+        unit, meaning = HEART_RATE_THRESHOLDS[key]
+        result["type"] = "boolean" if key == "is_valid" else "integer"
+        result["unit_status"] = "not_applicable" if key in ("type", "is_valid") else "known"
+        result["documented_semantics"] = {"source_path": field, "meaning": meaning, "unit": unit}
+        if key == "type":
+            result["documented_semantics"]["enum"] = HEART_RATE_THRESHOLD_MODES
+        if allow_records and active:
+            result["sql"] = {
+                "table": "exercise_heart_rate_thresholds",
+                "column": key,
+                "join": "exercise_points.workout_id = exercise_heart_rate_thresholds.workout_id",
+            }
     if overall and allow_records and active:
         result["sql"] = {
             "table": "running_dynamics_ratings",

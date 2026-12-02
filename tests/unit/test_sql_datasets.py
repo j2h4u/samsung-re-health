@@ -1519,3 +1519,70 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
             deadline=deadline,
         )
     assert result["rows"] == [["2024-01-01", 0, 600000]]
+
+
+def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path):
+    from samsung_health_cloud.metric_discovery import field_detail, measurement_forms, search
+
+    cache, path, _ = setup_cache(tmp_path)
+    t = 1704067200000
+    workouts = [
+        (
+            "private-full",
+            {
+                "type": 2,
+                "at": 0,
+                "ant": 165,
+                "max_hr_custom": 190,
+                "max_hr_auto": 185,
+                "rhr": 52,
+                "is_valid": False,
+            },
+        ),
+        ("private-partial", {"type": 99, "at": "bad", "ant": 0, "is_valid": 1}),
+        ("private-missing", None),
+        ("private-malformed", "bad"),
+    ]
+    cache.upsert_documents(
+        EXERCISE,
+        [
+            {
+                "data": {
+                    "datauuid": ident,
+                    "start_time": t + i,
+                    "live_data": packed([{"start_time": t + i, "heart_rate": 120 + i}]),
+                    "sensing_status": packed({"heart_rate": value}),
+                }
+            }
+            for i, (ident, value) in enumerate(workouts)
+        ],
+    )
+    result = query(
+        HealthConfig(cache_path=path),
+        sql="SELECT p.heart_rate, h.type, h.at, h.ant, h.max_hr_custom, h.max_hr_auto, h.rhr, h.is_valid, h.workout_id "
+        "FROM exercise_points p LEFT JOIN exercise_heart_rate_thresholds h ON p.workout_id = h.workout_id ORDER BY p.heart_rate",
+        tables=["exercise_points", "exercise_heart_rate_thresholds"],
+        since="2024-01-01",
+        until="2024-01-01",
+    )
+    rows = result["rows"]
+    assert rows[0][:8] == [120, 2, 0, 165, 190, 185, 52, 0]
+    assert rows[1][:8] == [121, 99, None, 0, None, None, None, None]
+    assert rows[2][:8] == [122, None, None, None, None, None, None, None]
+    assert rows[3][:8] == [123, None, None, None, None, None, None, None]
+    assert rows[0][8] != "private-full" and "private-" not in str(result)
+    assert result["unreadable_records"]["exercise_heart_rate_thresholds"] == 1
+    field = "sensing_status.heart_rate.ant"
+    assert any(item["field"] == field for item in measurement_forms(EXERCISE, True))
+    assert any(
+        item["field"] == field
+        for item in search({}, "available", field, 20, 0, {EXERCISE})["matches"]
+    )
+    assert any(
+        item["field"] == field
+        for item in search({}, "available", "anaerobic threshold", 20, 0, {EXERCISE})["matches"]
+    )
+    detail = field_detail({}, EXERCISE, field, False, True, True, True, False)
+    assert detail["unit"] == "bpm"
+    assert detail["sql"]["table"] == "exercise_heart_rate_thresholds"
+    assert detail["documented_semantics"]["source_path"] == field

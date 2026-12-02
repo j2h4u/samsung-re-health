@@ -108,6 +108,26 @@ for _key in ("training_load", "recovery_time", "accumulated_training_load"):
         _field, "points", "binning_data", _key, time_field="time_in_millis", scan_all=True
     )
 DESCRIBED_FORMS: dict[tuple[str, str], MetricForm] = {}
+HEART_RATE_THRESHOLDS = {
+    "type": (None, "Original Samsung threshold mode; unknown integer codes are preserved"),
+    "at": ("bpm", "Aerobic threshold"),
+    "ant": ("bpm", "Anaerobic threshold"),
+    "max_hr_custom": ("bpm", "Custom maximum heart rate"),
+    "max_hr_auto": ("bpm", "Automatic maximum heart rate"),
+    "rhr": ("bpm", "Resting heart rate"),
+    "is_valid": (None, "Original Samsung validity flag: 0 false, 1 true"),
+}
+HEART_RATE_THRESHOLD_MODES = {
+    0: "custom maximum heart rate",
+    1: "automatic maximum heart rate",
+    2: "AT/ANT",
+    3: "heart rate reserve",
+}
+for _key, (_unit, _) in HEART_RATE_THRESHOLDS.items():
+    _field = f"sensing_status.heart_rate.{_key}"
+    DESCRIBED_FORMS[(EXERCISE, _field)] = MetricForm(
+        _field, "object", "sensing_status", _key, unit=_unit
+    )
 FORMS[(ACTIVITY_DAY, HOURLY_MOVEMENT)] = MetricForm(
     HOURLY_MOVEMENT,
     "points",

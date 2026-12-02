@@ -37,6 +37,7 @@ from .sql_schema import (
     SLEEP,
     SLEEP_STAGE,
 )
+from .stored_payloads import decode_payload
 
 
 def opaque_id(mid: str, document_id: str) -> str:
@@ -358,6 +359,33 @@ def _document_row(
     if not is_epoch_millis(axis) or not start <= axis <= end:
         return None
     day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
+    if dataset.name == "exercise_heart_rate_thresholds":
+        source = record.get("sensing_status")
+        if source is None:
+            return None
+        payload = decode_payload(source)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid sensing status")
+        heart_rate = payload.get("heart_rate")
+        if heart_rate is None:
+            return None
+        if not isinstance(heart_rate, dict):
+            raise ValueError("Invalid heart rate thresholds")
+        values = tuple(
+            value
+            if type(value := heart_rate.get(key)) is int and -(2**63) <= value < 2**63
+            else None
+            for key in ("type", "at", "ant", "max_hr_custom", "max_hr_auto", "rhr")
+        )
+        valid = heart_rate.get("is_valid")
+        return (
+            record_id,
+            axis,
+            day,
+            record_id,
+            *values,
+            int(valid) if type(valid) is bool else None,
+        )
     if dataset.name == "exercise_hr_zone_settings":
         parent = record.get("exercise_id")
         return (

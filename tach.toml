@@ -567,6 +567,7 @@ depends_on = [
     "samsung_health_cloud.samsung_field_dictionary",
     "samsung_health_cloud.semantics",
     "samsung_health_cloud.sql_schema",
+    "samsung_health_cloud.stored_payloads",
 ]
 
 [[modules]]

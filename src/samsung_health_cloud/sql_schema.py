@@ -17,6 +17,8 @@ from .metric_forms import (
     EXERCISE,
     FITNESS_MISSION,
     FORMS,
+    HEART_RATE_THRESHOLD_MODES,
+    HEART_RATE_THRESHOLDS,
     RECOVERY_HEART_RATE,
     SCALAR_TIME_FIELDS,
     SLEEP_COACHING_MISSION,
@@ -288,6 +290,7 @@ _DOCUMENT_TABLES = {
 }
 
 _NON_MEASUREMENT_COLUMNS = {
+    "exercise_heart_rate_thresholds": {"type", "is_valid"},
     "exercise_hr_zone_settings": {"version", "zone_type"},
     "best_records": {"record_type", "extra_type"},
     "sleep_coaching_sessions": {"session_type", "goal_code", "motivation_code"},
@@ -350,6 +353,26 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
     result = {}
     for mid in sorted(names):
         prefix = _table_prefix(mid)
+        if mid == EXERCISE:
+            name = "exercise_heart_rate_thresholds"
+            columns = (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+                SqlColumn("day", "TEXT"),
+                SqlColumn("workout_id", "TEXT", meaning="Join to exercise_points.workout_id"),
+                *(
+                    SqlColumn(
+                        key,
+                        "INTEGER",
+                        f"sensing_status.heart_rate.{key}",
+                        unit,
+                        enum=HEART_RATE_THRESHOLD_MODES if key == "type" else None,
+                        meaning=meaning,
+                    )
+                    for key, (unit, meaning) in HEART_RATE_THRESHOLDS.items()
+                ),
+            )
+            result[name] = SqlDataset(mid, name, columns, "instant", "document")
         if mid in _DOCUMENT_TABLES:
             name, axis, columns = _DOCUMENT_TABLES[mid]
             result[name] = SqlDataset(mid, name, columns, axis, "document")
