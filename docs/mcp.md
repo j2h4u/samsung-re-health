@@ -99,6 +99,8 @@ HTTP mode accepts the bind address as the request host. Use `--allowed-host` to 
 
   `com_samsung_shealth_exercise_max_heart_rate_scalars` exposes the aerobic and anaerobic threshold pulse in beats per minute. The separate heart-rate-zone stream preserves its own timestamps and values.
 
+  `exercise_heart_rate_thresholds` exposes the original heart-rate fields saved inside each workout. Search `aerobic threshold` or `sensing_status.heart_rate.at` in `inventory` for the field meaning, units and SQL columns. Join to `exercise_points` on `workout_id`, and include the workout's start in the query range. `at` and `ant` are the thresholds in bpm. `is_valid` carries Samsung's original flag as `0` or `1`. Missing values remain `NULL`. Write any comparison or aggregate in the SQL query.
+
   Filter workouts in `com_samsung_health_exercise_scalars` using the original `exercise_type` code or the documented `exercise_type_category` label. For example, label `Running` is Samsung code 1002. The workout's `record_id` joins to `workout_id` in series such as `running_dynamics_points`. Unknown codes remain available in `exercise_type`.
 
   Search `Heart Health Score` for the overall score and its exercise, sleep, body mass index, and mean arterial pressure components. Scores are on Samsung's 0–100 scale and use the calendar date in `day_time`. Days without a score keep a null value in `com_samsung_shealth_heart_health_score_scalars`. The source `insight` blob contains Samsung message identifiers.
