@@ -358,6 +358,16 @@ def _document_row(
     if not is_epoch_millis(axis) or not start <= axis <= end:
         return None
     day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
+    if dataset.name == "exercise_hr_zone_settings":
+        parent = record.get("exercise_id")
+        return (
+            record_id,
+            axis,
+            day,
+            opaque_id(EXERCISE, parent) if exercise_linked else None,
+            integer("version"),
+            integer("zone_type"),
+        )
     if dataset.name == "com_samsung_shealth_exercise_route_scalars":
         return (
             record_id,
@@ -405,8 +415,12 @@ def document_references(dataset, record, start, end, timezone):
         parent, day_index = record.get("session_id"), record.get("day_index")
         if isinstance(parent, str) and parent and type(day_index) is int and day_index >= 0:
             return parent, None
-    elif dataset.name == "best_records":
-        parent, axis = record.get("source_id"), record.get("date")
+    elif dataset.name in ("best_records", "exercise_hr_zone_settings"):
+        parent, axis = (
+            (record.get("source_id"), record.get("date"))
+            if dataset.name == "best_records"
+            else (record.get("exercise_id"), record.get("start_time"))
+        )
         if is_epoch_millis(axis) and start <= axis <= end:
             datetime.fromtimestamp(axis / 1000, timezone)
             if isinstance(parent, str) and parent:

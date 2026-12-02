@@ -21,6 +21,7 @@ from samsung_health_cloud.metric_forms import (
 from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
 from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
+from samsung_health_cloud.sql_projection import opaque_id
 
 
 def packed(value):
@@ -568,6 +569,61 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
         unreadable={},
     ) as rows:
         assert list(rows[selected[2].name])[0][3] == 20
+
+
+def test_exercise_zone_settings_link_only_existing_workouts(tmp_path):
+    cache, path, _ = setup_cache(tmp_path)
+    manifest = "com.samsung.shealth.exercise.hr_zone.settings"
+    t = 1704067200000
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "workout", "start_time": t}}])
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "datauuid": "linked",
+                    "start_time": t,
+                    "exercise_id": "workout",
+                    "version": 1,
+                    "zone_type": 2,
+                }
+            },
+            {
+                "data": {
+                    "datauuid": "unlinked",
+                    "start_time": t,
+                    "exercise_id": "missing",
+                    "version": True,
+                    "zone_type": 99,
+                }
+            },
+        ],
+    )
+    dataset = sql_datasets(cache, path)["exercise_hr_zone_settings"]
+    assert next(c for c in dataset.columns if c.name == "zone_type").enum == {
+        0: "max_hr_custom",
+        1: "max_hr_auto",
+        2: "at/ant",
+        3: "hrr",
+    }
+    with dataset_rows(
+        cache,
+        (dataset,),
+        since_ms=t,
+        until_ms=t,
+        timezone=ZoneInfo("UTC"),
+        deadline=time.monotonic() + 5,
+        unreadable={},
+    ) as rows:
+        result = list(rows[dataset.name])
+    linked = next(row for row in result if row[-1] == 2)
+    unlinked = next(row for row in result if row[-1] == 99)
+    assert linked[3] == opaque_id(EXERCISE, "workout")
+    assert linked[4:] == (1, 2)
+    assert unlinked[3:] == (None, None, 99)
+    assert "workout" not in str(result) and "missing" not in str(result)
 
 
 def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_path):

@@ -120,6 +120,27 @@ CYCLE_DATES = (
 CYCLE_LENGTHS = ("period", "cycle", "avg_cycle_days", "avg_period_days", "latest_shift_days")
 
 _DOCUMENT_TABLES = {
+    "com.samsung.shealth.exercise.hr_zone.settings": (
+        "exercise_hr_zone_settings",
+        "instant",
+        (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("workout_id", "TEXT", meaning="Join to exercise workout_id when available"),
+            SqlColumn("version", "INTEGER", "version", meaning="Samsung settings version"),
+            SqlColumn(
+                "zone_type",
+                "INTEGER",
+                "zone_type",
+                enum={0: "max_hr_custom", 1: "max_hr_auto", 2: "at/ant", 3: "hrr"},
+                meaning=(
+                    "Zone scheme mode, codes from Samsung schema revision 0 version 1; "
+                    "recorded zone boundaries are not included"
+                ),
+            ),
+        ),
+    ),
     "com.samsung.shealth.exercise.route": (
         "com_samsung_shealth_exercise_route_scalars",
         "instant",
@@ -267,6 +288,7 @@ _DOCUMENT_TABLES = {
 }
 
 _NON_MEASUREMENT_COLUMNS = {
+    "exercise_hr_zone_settings": {"version", "zone_type"},
     "best_records": {"record_type", "extra_type"},
     "sleep_coaching_sessions": {"session_type", "goal_code", "motivation_code"},
     "sleep_coaching_missions": {"day_index", "selected_option"},

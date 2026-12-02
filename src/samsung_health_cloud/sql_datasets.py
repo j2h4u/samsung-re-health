@@ -28,6 +28,7 @@ from .sql_projection import document_references, opaque_id, project_record
 from .sql_schema import SqlDataset, build_sql_datasets
 
 _DOCUMENT_SELECTIONS = {
+    "exercise_hr_zone_settings": "start",
     "best_records": "best_record_date",
     "cycle_predictions": "cycle_date",
     "sleep_coaching_sessions": "coaching_session_dates",
