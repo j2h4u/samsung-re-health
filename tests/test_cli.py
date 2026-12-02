@@ -2,8 +2,8 @@ import os
 
 import httpx
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import cli
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.catalog import ManifestInfo
@@ -273,13 +273,12 @@ def test_cli_online_commands_with_mock_transport(tmp_path, monkeypatch):
             )
         return httpx.Response(200, json={})
 
-    monkeypatch.setattr(
-        httpx,
-        "Client",
-        lambda **kwargs: httpx._client.Client(  # type: ignore[attr-defined]
-            transport=httpx.MockTransport(mock_handler)
-        ),
-    )
+    client_class = httpx.Client
+
+    def mock_client(**_kwargs: object) -> httpx.Client:
+        return client_class(transport=httpx.MockTransport(mock_handler))
+
+    monkeypatch.setattr(httpx, "Client", mock_client)
 
     # 1. init
     res_init = cli.main(["--master-state", str(master_path), "--state", str(state_path), "init"])

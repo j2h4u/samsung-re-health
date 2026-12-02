@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+from contextlib import closing
 
 import httpx
 import pytest
@@ -70,7 +71,7 @@ def test_all_observation_outcomes(tmp_path, monkeypatch, capsys):
     ]
     result, report, requests = run(tmp_path, monkeypatch, capsys, rows, response)
     assert result == 0
-    assert report["counts"] == {s: 1 for s in catalog_observer._STATUSES}
+    assert report["counts"] == dict.fromkeys(catalog_observer._STATUSES, 1)
     assert {
         key: [row["name"] for row in value] for key, value in report["actionable"].items()
     } == dict(zip(catalog_observer._STATUSES[1:], ([name] for name in NAMES[1:]), strict=True))
@@ -118,7 +119,7 @@ def test_success_is_written_to_journal(tmp_path, monkeypatch, capsys):
     rows = [{"manifest_id": NAMES[0], "schema_revision": 2, "manifest_version": 1}]
     response = [{"manifest_id": NAMES[0], "manifest_cn": 3, "manifest_ver": 1, "push_id": PUSH}]
     assert run(tmp_path, monkeypatch, capsys, rows, response)[0] == 0
-    with sqlite3.connect(journal) as db:
+    with closing(sqlite3.connect(journal)) as db, db:
         events = db.execute("SELECT event, outcome, fields FROM events ORDER BY id").fetchall()
     assert [event[0] for event in events] == ["started", "finished"]
     assert events[1][1] == "ok"

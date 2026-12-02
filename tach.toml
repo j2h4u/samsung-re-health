@@ -7,6 +7,19 @@ forbid_circular_dependencies = true
 
 [[modules]]
 paths = [
+    "check_mutation_gate",
+    "check_supply_chain_pins",
+    "check_suppression_budget",
+    "crap_gate",
+    "qa_docker_config",
+    "qa_deps_audit",
+    "qa_crap",
+    "qa_fitness",
+    "qa_release_metadata",
+    "validate_pr_commits",
+    "validate_pr_title",
+    "validate_release_notes",
+    "clone_tools",
     "login",
     "manifest_metadata",
     "samsung_health_cloud.child_process",
@@ -625,3 +638,19 @@ depends_on = [
     "samsung_health_cloud.auth",
     "samsung_health_cloud.catalog",
 ]
+
+[[modules]]
+path = "check_clones"
+depends_on = []
+
+[[modules]]
+path = "clone_audit"
+depends_on = []
+
+[[modules]]
+path = "qa_package"
+depends_on = []
+
+[[modules]]
+path = "qa_runtime"
+depends_on = []

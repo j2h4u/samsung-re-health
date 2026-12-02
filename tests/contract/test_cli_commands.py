@@ -4,8 +4,8 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import cli
 
 SCHEMAS_DIR = Path(__file__).parent.parent.parent / "schemas" / "cli" / "v1"

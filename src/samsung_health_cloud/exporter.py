@@ -66,7 +66,7 @@ class JsonlExporter:
         if page_dir.is_symlink():
             raise SamsungHealthCloudError("export page directory must not be a symlink")
         page_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(page_dir, 0o700)
+        Path(page_dir).chmod(0o700)
         state_path = page_dir / "state.json"
         state = self._load_state(state_path)
         if state:
@@ -245,6 +245,10 @@ class JsonlExporter:
         next_token = state.get("next_page_token")
         if next_token is not None and (not isinstance(next_token, str) or not next_token):
             raise SamsungHealthCloudError("invalid export checkpoint")
+        JsonlExporter._validate_pending(state)
+
+    @staticmethod
+    def _validate_pending(state: dict[str, Any]) -> None:
         pending = state.get("pending")
         if pending is not None:
             if not isinstance(pending, dict) or state["complete"]:
@@ -300,8 +304,8 @@ class JsonlExporter:
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
-            os.chmod(path, 0o600)
+            Path(temporary).replace(path)
+            Path(path).chmod(0o600)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -355,8 +359,8 @@ class JsonlExporter:
                             digest.update(chunk)
                 destination.flush()
                 os.fsync(destination.fileno())
-            os.replace(temporary, output_path)
-            os.chmod(output_path, 0o600)
+            Path(temporary).replace(output_path)
+            Path(output_path).chmod(0o600)
         finally:
             temporary.unlink(missing_ok=True)
         return digest.hexdigest()

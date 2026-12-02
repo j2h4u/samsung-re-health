@@ -11,9 +11,8 @@ from samsung_health_cloud.metric_registry import _parse, refresh
 A = "com.samsung.health.active"
 B = "com.samsung.health.inactive"
 P = "com.samsung.health.parent"
-HEADERS = {
-    key: "test"
-    for key in (
+HEADERS = dict.fromkeys(
+    (
         "x-sc-device-model",
         "x-sc-os-type",
         "x-sc-os-version",
@@ -21,8 +20,9 @@ HEADERS = {
         "x-sc-network-mnc",
         "x-sc-device-csc",
         "x-sc-device-cc",
-    )
-}
+    ),
+    "test",
+)
 
 
 def row(name, revision=1, **extra):

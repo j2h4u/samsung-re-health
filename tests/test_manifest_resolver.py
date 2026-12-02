@@ -4,9 +4,8 @@ import pytest
 from samsung_health_cloud.exceptions import SamsungHealthCloudError
 from samsung_health_cloud.manifest_resolver import ManifestResolver
 
-HEADERS = {
-    key: "test"
-    for key in (
+HEADERS = dict.fromkeys(
+    (
         "x-sc-device-model",
         "x-sc-os-type",
         "x-sc-os-version",
@@ -14,8 +13,9 @@ HEADERS = {
         "x-sc-network-mnc",
         "x-sc-device-csc",
         "x-sc-device-cc",
-    )
-}
+    ),
+    "test",
+)
 A = "com.samsung.health.a"
 B = "com.samsung.health.b"
 SECRET = "synthetic-metadata-key"

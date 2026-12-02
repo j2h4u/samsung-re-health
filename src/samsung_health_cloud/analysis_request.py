@@ -258,6 +258,12 @@ def analyze_exercise(
     return result
 
 
+def _analysis_bounds(period, today, timezone, since_ms, until_ms, *, explicit_range):
+    if explicit_range:
+        return since_ms if since_ms is not None else 0, until_ms if until_ms is not None else MAX_MS
+    return period_bounds(period or "week", today, tz=timezone)
+
+
 def analyze_health(
     engine,
     catalog_store,
@@ -308,30 +314,27 @@ def analyze_health(
     if specialized and norm_type in ("activity", "steps", "com.samsung.shealth.step_daily_trend"):
         if latest:
             raise UsageError("activity analysis does not support --latest")
-        if all_history:
-            return engine.activity_interval(
-                0,
-                9_223_372_036_854_775_807,
-                compare_previous=(compare == "previous"),
-            )
-        if since or until:
-            return engine.activity_interval(
-                since_ms if since_ms is not None else 0,
-                until_ms if until_ms is not None else MAX_MS,
-                compare_previous=(compare == "previous"),
-            )
-        sel_period = period or "week"
-        s, u = period_bounds(sel_period, today, tz=config.timezone)
-        return engine.activity_interval(s, u, compare_previous=(compare == "previous"))
+        bounds = _analysis_bounds(
+            period,
+            today,
+            config.timezone,
+            since_ms,
+            until_ms,
+            explicit_range=bool(all_history or since or until),
+        )
+        return engine.activity_interval(*bounds, compare_previous=(compare == "previous"))
     if specialized and norm_type in ("exercise", "com.samsung.health.exercise"):
         if latest:
             raise UsageError("exercise analysis does not support --latest")
         sel_period = None if all_history or since or until else period or "week"
-        if sel_period:
-            s, u = period_bounds(sel_period, today, tz=config.timezone)
-        else:
-            s = since_ms if since_ms is not None else 0
-            u = until_ms if until_ms is not None else MAX_MS
+        s, u = _analysis_bounds(
+            sel_period,
+            today,
+            config.timezone,
+            since_ms,
+            until_ms,
+            explicit_range=sel_period is None,
+        )
         return analyze_exercise(
             engine,
             s,
@@ -348,14 +351,12 @@ def analyze_health(
         raise UsageError(f"compare is not supported for generic type '{health_type}'")
     if latest:
         return engine.generic_latest(resolved.manifest_id)
-    if all_history:
-        return engine.generic(resolved.manifest_id, 0, 9_223_372_036_854_775_807)
-    if since or until:
-        return engine.generic(
-            resolved.manifest_id,
-            since_ms if since_ms is not None else 0,
-            until_ms if until_ms is not None else MAX_MS,
-        )
-    sel_period = period or "week"
-    s, u = period_bounds(sel_period, today, tz=config.timezone)
-    return engine.generic(resolved.manifest_id, s, u)
+    bounds = _analysis_bounds(
+        period,
+        today,
+        config.timezone,
+        since_ms,
+        until_ms,
+        explicit_range=bool(all_history or since or until),
+    )
+    return engine.generic(resolved.manifest_id, *bounds)

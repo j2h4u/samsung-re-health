@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
@@ -76,7 +77,11 @@ def test_budget_exhaustion_is_a_distinct_outcome(tmp_path):
 def test_empty_claim_does_not_wait_for_writer(tmp_path):
     path = tmp_path / "schedule.sqlite3"
     store = ScheduleStore(path)
-    with sqlite3.connect(path) as writer, ThreadPoolExecutor(max_workers=1) as executor:
+    with (
+        closing(sqlite3.connect(path)) as writer,
+        writer,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
         writer.execute("BEGIN IMMEDIATE")
         future = executor.submit(store.claim, datetime.now(UTC))
         assert future.result(timeout=1) is None

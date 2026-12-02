@@ -2,8 +2,8 @@ import socket
 from threading import Thread
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list_registered_tools
 

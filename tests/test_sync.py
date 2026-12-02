@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -118,7 +119,7 @@ def test_event_changes_and_checkpoint_roll_back_together(tmp_path: Path):
     cache.snapshot_page(
         MANIFEST.manifest_id, MANIFEST.schema_revision, [document("old")], 100, None
     )
-    with sqlite3.connect(cache.path) as db:
+    with closing(sqlite3.connect(cache.path)) as db, db:
         db.execute(
             "CREATE TRIGGER reject_checkpoint BEFORE INSERT ON sync_checkpoints BEGIN SELECT RAISE(ABORT, 'test'); END"
         )
@@ -151,7 +152,7 @@ def test_sync_journal_records_budget_and_shared_run_without_secrets(tmp_path, mo
 
     sync = CacheSynchronizer(cache, BudgetClient(), cloud_authorization="secret credential")
     assert sync.sync([MANIFEST], force=True)["failed_manifests"] == 1
-    with sqlite3.connect(journal) as db:
+    with closing(sqlite3.connect(journal)) as db, db:
         rows = db.execute(
             "SELECT event, run_id, outcome, fields FROM events ORDER BY id"
         ).fetchall()
@@ -185,7 +186,7 @@ def test_cli_sync_journal_captures_failure_before_synchronizer(tmp_path, monkeyp
     monkeypatch.setattr(cli, "_dispatch_inner", fail)
     with pytest.raises(ValueError, match="secret"):
         cli._dispatch(argparse.Namespace(command="sync"))
-    with sqlite3.connect(journal) as db:
+    with closing(sqlite3.connect(journal)) as db, db:
         rows = db.execute(
             "SELECT event, run_id, outcome, fields FROM events ORDER BY id"
         ).fetchall()
@@ -239,7 +240,7 @@ def test_interrupted_event_prefix_is_neither_fresh_nor_publishable(tmp_path):
 
     stage = HealthCache(tmp_path / "stage.sqlite")
     live = HealthCache(tmp_path / "live.sqlite")
-    with stage._connect() as db:
+    with closing(stage._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (MANIFEST.manifest_id, 5, 4, ""))
     client = FakeDataClient()
     sync = CacheSynchronizer(stage, client, cloud_authorization="test", now_ms=lambda: 10000)
@@ -284,7 +285,7 @@ def test_generated_completion_sequences(tmp_path, monkeypatch):
     for index, sequence in enumerate(product(("success", "interrupt", "error"), repeat=3)):
         stage = HealthCache(tmp_path / f"stage-{index}.sqlite")
         live = HealthCache(tmp_path / f"live-{index}.sqlite")
-        with stage._connect() as db:
+        with closing(stage._connect()) as db, db:
             db.execute(
                 "INSERT INTO manifests VALUES (?, ?, ?, ?)", (MANIFEST.manifest_id, 5, 4, "")
             )
@@ -331,7 +332,7 @@ def test_legacy_success_needs_new_terminal_confirmation(tmp_path):
     import sqlite3
 
     path = tmp_path / "old.sqlite"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "CREATE TABLE sync_state (manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL, last_sync_ms INTEGER NOT NULL, record_count INTEGER NOT NULL, error TEXT, last_successful_sync_ms INTEGER)"
         )
@@ -433,11 +434,11 @@ def test_legacy_cursor_and_transaction_rollback(tmp_path):
     from samsung_health_cloud.exceptions import DuplicateSnapshotCursor
 
     cache = HealthCache(tmp_path / "health.sqlite")
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO sync_snapshots VALUES (?, 5, 'old', 100)", (MANIFEST.manifest_id,))
     with pytest.raises(DuplicateSnapshotCursor):
         cache.snapshot_page(MANIFEST.manifest_id, 5, [document("bad")], 100, "old")
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute(
             "CREATE TRIGGER reject_progress BEFORE UPDATE ON sync_snapshots BEGIN SELECT RAISE(ABORT, 'test'); END"
         )
@@ -448,7 +449,7 @@ def test_legacy_cursor_and_transaction_rollback(tmp_path):
         cache.snapshot_page(MANIFEST.manifest_id, 5, [document("bad")], 100, "new")
     assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("old", 100)
     assert cache.total_records() == 0
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         assert db.execute("SELECT count(*) FROM sync_snapshot_cursors").fetchone()[0] == 0
         db.execute("DROP TRIGGER reject_insert")
         db.execute("DROP TRIGGER reject_progress")
@@ -456,7 +457,7 @@ def test_legacy_cursor_and_transaction_rollback(tmp_path):
     with pytest.raises(DuplicateSnapshotCursor):
         cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, "old")
     cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, None)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         assert db.execute("SELECT count(*) FROM sync_snapshot_cursors").fetchone()[0] == 0
 
 

@@ -1,8 +1,9 @@
 import json
+from contextlib import closing
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
@@ -32,7 +33,7 @@ def test_nested_units_agree_across_inventory_sql_and_analysis(tmp_path, manifest
     path = tmp_path / "cache.sqlite3"
     seed_published_catalog(path)
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
@@ -71,7 +72,7 @@ def test_every_published_numeric_column_has_a_unit_status(tmp_path):
     manifests = (
         {name for name, _ in FORMS} | {name for name, _ in RELATIVE_TABLES} | set(_DOCUMENT_TABLES)
     )
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", ((name,) for name in manifests)
         )
@@ -211,7 +212,7 @@ def test_floors_count_selection_requires_observed_numeric_value(tmp_path):
     cache = HealthCache(path)
     seed_published_catalog(path)
     manifest = "com.samsung.shealth.tracker.floors_day_summary"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -251,7 +252,7 @@ def test_recovery_form_units_in_list_search_and_detail(tmp_path):
     cache = HealthCache(path)
     seed_published_catalog(path)
     manifest = "com.samsung.shealth.exercise.recovery_heart_rate"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     field = "heart_rate.chart_data.heart_rate"

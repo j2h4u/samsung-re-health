@@ -9,7 +9,7 @@ from samsung_health_cloud.child_process import JobProcess
 
 def _ignore_term_with_child(pid_file):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: S603
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     Path(pid_file).write_text(str(child.pid))
     time.sleep(60)
 

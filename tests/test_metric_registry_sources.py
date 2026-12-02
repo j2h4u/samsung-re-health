@@ -3,11 +3,11 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
-import pytest
-
 import deploy.metric_registry_sources as registry_sources
+import pytest
 from deploy.metric_registry_sources import SourceError, discover
 
 
@@ -19,7 +19,7 @@ def _write_apk(path: Path, *xml_files: tuple[str, str]) -> None:
 
 def test_discovers_valid_names_from_local_sources_and_sorts_unique(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute("CREATE TABLE manifests (manifest_id TEXT)")
         db.executemany(
             "INSERT INTO manifests VALUES (?)",

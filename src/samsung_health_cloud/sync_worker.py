@@ -19,7 +19,7 @@ from .schedule_policy import SYNC_POLICY, CalendarSchedule
 from .schedule_store import ScheduleStore
 
 
-def _run_child(run_id):
+def _run_child(run_id: str):
     result = synchronize(
         HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id
     )
@@ -44,7 +44,7 @@ def _run_child(run_id):
     return {"outcome": outcome, "counts": counts}
 
 
-def _finish(store, run_id, started, result):
+def _finish(store: ScheduleStore, run_id: str, started: float, result) -> None:
     if isinstance(result, dict):
         outcome, counts = result["outcome"], result["counts"]
     else:
@@ -64,14 +64,16 @@ def _finish(store, run_id, started, result):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def setup(self):
+    server: _Server
+
+    def setup(self) -> None:
         super().setup()
         self.connection.settimeout(1)
 
-    def log_message(self, format, *args):
+    def log_message(self, _format: str, *_args: object) -> None:
         pass
 
-    def _send(self, status, body):
+    def _send(self, status: int, body: dict[str, object]) -> None:
         data = json.dumps(body, default=lambda value: value.isoformat()).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -79,14 +81,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if self.path != "/sync":
             self._send(404, {"error": "not found"})
             return
         run = self.server.store.admit(datetime.now(UTC))
         self._send(202, {"run_id": run.id, "state": run.state})
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if self.path != "/sync/status":
             self._send(404, {"error": "not found"})
             return
@@ -98,6 +100,8 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(socketserver.UnixStreamServer):
     allow_reuse_address = True
     timeout = 0.2
+    store: ScheduleStore
+    schedule: CalendarSchedule
 
 
 def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> None:
@@ -113,10 +117,10 @@ def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> N
         socket_path.unlink(missing_ok=True)
         schedule = CalendarSchedule(SYNC_POLICY.zone, SYNC_POLICY.times)
         server = _Server(str(socket_path), _Handler)
-        os.chmod(socket_path, 0o600)
+        socket_path.chmod(0o600)
         server.store = store
         server.schedule = schedule
-        process = None
+        active: tuple[str, float, JobProcess] | None = None
         try:
             while True:
                 now = datetime.now(UTC)
@@ -124,27 +128,25 @@ def serve(directory: Path, *, timeout: float = SYNC_POLICY.timeout_seconds) -> N
                 if handled_slot is None or slot > handled_slot:
                     store.admit(now, slot=slot)
                     handled_slot = slot
-                if process is None:
+                if active is None:
                     run = store.claim(now)
                     if run is not None:
                         store.update_phase(run.id, "syncing")
                         process = JobProcess(_run_child, (run.id,), timeout)
                         started = time.monotonic()
                         ops_journal.emit("sync", "started", run_id=run.id)
-                        try:
-                            process.start()
-                        except BaseException:
-                            process = None
-                            raise
+                        process.start()
+                        active = (run.id, started, process)
                 else:
+                    run_id, started, process = active
                     outcome = process.poll()
                     if outcome is not None:
-                        _finish(store, run.id, started, outcome)
-                        process = None
+                        _finish(store, run_id, started, outcome)
+                        active = None
                 server.handle_request()
         finally:
-            if process is not None:
-                process.close()
+            if active is not None:
+                active[2].close()
             server.server_close()
             socket_path.unlink(missing_ok=True)
 

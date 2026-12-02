@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from contextlib import closing
 
 import pytest
 
@@ -24,6 +25,8 @@ except (MemoryError, sqlite3.Error):
     print("limited")
 else:
     raise AssertionError("SQLite heap limit was not enforced")
+finally:
+    db.close()
 """
     process = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, timeout=12, check=True
@@ -32,7 +35,7 @@ else:
 
     path = tmp_path / "health.sqlite3"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES ('com.samsung.shealth.stress', 1, 1, '')")
     config = HealthConfig(cache_path=path)
     result = run_query_worker(

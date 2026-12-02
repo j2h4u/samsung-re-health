@@ -21,6 +21,7 @@ __all__ = [
     "validate_master_state_v1",
 ]
 
+_HTTPS_PORT = 443
 ALLOWED_AUTH_HOST_SUFFIXES = ("samsungosp.com", "samsungcloud.com", "samsung.com")
 _V1_AUTH_SERVER_PATTERN = re.compile(
     r"^https://(?:(?:[A-Za-z0-9-]+\.)*samsungosp\.com|account\.samsung\.com)/?$"
@@ -48,7 +49,7 @@ def _validate_legacy_auth_url(url: str) -> str:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: missing hostname")
     if parsed.username or parsed.password:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
+    if parsed.port is not None and parsed.port != _HTTPS_PORT:
         raise SamsungHealthCloudError(
             "invalid Samsung auth server authority: non-443 port forbidden"
         )
@@ -65,7 +66,7 @@ def _validate_legacy_auth_url(url: str) -> str:
     return f"https://{hostname}"
 
 
-def validate_master_state_v1(payload: dict) -> MasterCredentials:
+def _validate_v1_header(payload: dict) -> None:
     expected_top_keys = {
         "schema",
         "schema_version",
@@ -104,7 +105,8 @@ def validate_master_state_v1(payload: dict) -> MasterCredentials:
     ):
         raise SamsungHealthCloudError("invalid master state updated_at")
 
-    account = payload["account"]
+
+def _validate_v1_account(account: object) -> tuple[str, str]:
     if not isinstance(account, dict):
         raise SamsungHealthCloudError("invalid master state account object")
     if set(account.keys()) - {"login_id", "user_id"} != set() or "login_id" not in account:
@@ -118,14 +120,20 @@ def validate_master_state_v1(payload: dict) -> MasterCredentials:
     if user_id is not None and not isinstance(user_id, str):
         raise SamsungHealthCloudError("invalid master state user_id")
 
-    installation = payload["installation"]
+    return login_id, user_id or ""
+
+
+def _validate_v1_installation(installation: object) -> str:
     if not isinstance(installation, dict) or set(installation.keys()) != {"physical_address"}:
         raise SamsungHealthCloudError("invalid master state installation keys")
     physical_address = installation["physical_address"]
     if not isinstance(physical_address, str) or not physical_address:
         raise SamsungHealthCloudError("invalid master state physical_address")
 
-    identity = payload["identity"]
+    return physical_address
+
+
+def _validate_v1_identity(identity: object) -> tuple[str, str]:
     if not isinstance(identity, dict) or set(identity.keys()) != {
         "auth_server_url",
         "userauth_token",
@@ -156,17 +164,25 @@ def validate_master_state_v1(payload: dict) -> MasterCredentials:
         )
     if parsed.username or parsed.password:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
+    if parsed.port is not None and parsed.port != _HTTPS_PORT:
         raise SamsungHealthCloudError(
             "invalid Samsung auth server authority: non-443 port forbidden"
         )
 
+    return userauth_token, auth_server_url
+
+
+def validate_master_state_v1(payload: dict) -> MasterCredentials:
+    _validate_v1_header(payload)
+    login_id, user_id = _validate_v1_account(payload["account"])
+    physical_address = _validate_v1_installation(payload["installation"])
+    userauth_token, auth_server_url = _validate_v1_identity(payload["identity"])
     return MasterCredentials(
         token=userauth_token,
         login_id=login_id,
         physical_address=physical_address,
         auth_server_url=auth_server_url,
-        user_id=user_id or "",
+        user_id=user_id,
         generation=payload["generation"],
     )
 
@@ -190,7 +206,10 @@ def load_master_credentials(path: Path) -> MasterCredentials:
     ):
         return validate_master_state_v1(payload)
 
-    # Legacy fallback format
+    return _load_legacy_credentials(payload)
+
+
+def _load_legacy_credentials(payload: dict) -> MasterCredentials:
     tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else {}
     account = payload.get("account") if isinstance(payload.get("account"), dict) else {}
     token = (

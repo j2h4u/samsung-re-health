@@ -43,6 +43,11 @@ htmlcov/
 .nox/
 .ruff_cache/
 .mypy_cache/
+.import_linter_cache/
+.clone-reports/
+.clone-audit/
+/reports/
+/mutants/
 
 # Local databases, state, credentials and logs
 /.env

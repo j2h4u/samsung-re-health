@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+from contextlib import closing
 
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.config import HealthConfig
@@ -78,7 +79,7 @@ def test_stress_score_categories_follow_samsung_display_ranges(tmp_path):
     path = tmp_path / "cache.sqlite3"
     manifest = "com.samsung.shealth.stress"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     t = 1700000000000
     cases = [
@@ -149,7 +150,7 @@ def test_antioxidant_categories_use_published_bounds_and_keep_source_level(tmp_p
     cache = HealthCache(path)
     manifest = "com.samsung.health.antioxidant"
     table = "com_samsung_health_antioxidant_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -212,7 +213,7 @@ def test_inventory_serializes_enum_keys_and_redacts_nested_secrets(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     manifest = "com.samsung.health.sleep_stage"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
     result = invoke_tool(server, "inventory", {"manifest_id": manifest})
@@ -232,7 +233,7 @@ def test_query_discovery_join_and_invalid_inputs(tmp_path):
     cache = HealthCache(path)
     stress = "com.samsung.shealth.stress"
     exercise = "com.samsung.health.exercise"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(stress,), (exercise,)])
     t = 1700000000000
     cache.upsert_documents(

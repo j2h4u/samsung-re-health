@@ -30,6 +30,7 @@ from .crypto import code_challenge, decrypt_auth_value, encrypt_svc_param, rando
 from .exceptions import AuthenticationError, SamsungHealthCloudError
 
 _PENDING_MAX_AGE_SECONDS = 15 * 60
+_PENDING_MAX_CLOCK_SKEW_SECONDS = 60
 _MASTER_SCHEMA = "io.github.charlesbel.samsung-account.master"
 
 
@@ -88,11 +89,7 @@ def _trusted_auth_server_url(value: str) -> str:
     except (TypeError, ValueError) as exc:
         raise AuthenticationError("Samsung returned an invalid authentication server") from exc
     host = (parsed.hostname or "").lower()
-    trusted = (
-        host == "account.samsung.com"
-        or host == "samsungosp.com"
-        or host.endswith(".samsungosp.com")
-    )
+    trusted = host in {"account.samsung.com", "samsungosp.com"} or host.endswith(".samsungosp.com")
     if (
         parsed.scheme != "https"
         or not trusted
@@ -158,7 +155,7 @@ class AccountBootstrap:
     def __enter__(self) -> AccountBootstrap:
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.close()
 
     def start(self, country: str = "us", locale: str = "en-US") -> str:
@@ -238,29 +235,7 @@ class AccountBootstrap:
     def _complete(
         self, redirect_uri: str, *, consume: Callable[[], None] | None
     ) -> dict[str, bool | int]:
-        pending = read_json(self.pending_path)
-        state = ""
-        verifier = ""
-        device_id = ""
-        try:
-            created_at = pending["created_at"]
-            if isinstance(created_at, bool):
-                raise TypeError
-            age = time.time() - float(created_at)
-            state = pending["state"]
-            verifier = pending["code_verifier"]
-            device_id = pending["device_id"]
-            if not all(isinstance(item, str) and item for item in (state, verifier, device_id)):
-                raise TypeError
-        except (KeyError, TypeError, ValueError):
-            age = float("inf")
-        if age < -60 or age > _PENDING_MAX_AGE_SECONDS:
-            with matching_json(self.pending_path, pending) as matches:
-                if matches:
-                    secure_unlink(self.pending_path)
-                    if consume is not None:
-                        consume()
-            raise AuthenticationError("Pending Samsung authentication has expired")
+        pending, state, verifier, device_id = self._pending_authentication(consume)
         if not is_expected_redirect_uri(redirect_uri):
             raise AuthenticationError(
                 "Samsung redirect does not match the configured callback target"
@@ -322,6 +297,34 @@ class AccountBootstrap:
             write_json(self.master_path, master_state)
             secure_unlink(self.pending_path)
         return self.public_status()
+
+    def _pending_authentication(
+        self, consume: Callable[[], None] | None
+    ) -> tuple[dict[str, Any], str, str, str]:
+        pending = read_json(self.pending_path)
+        state = ""
+        verifier = ""
+        device_id = ""
+        try:
+            created_at = pending["created_at"]
+            if isinstance(created_at, bool):
+                raise TypeError
+            age = time.time() - float(created_at)
+            state = pending["state"]
+            verifier = pending["code_verifier"]
+            device_id = pending["device_id"]
+            if not all(isinstance(item, str) and item for item in (state, verifier, device_id)):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            age = float("inf")
+        if age < -_PENDING_MAX_CLOCK_SKEW_SECONDS or age > _PENDING_MAX_AGE_SECONDS:
+            with matching_json(self.pending_path, pending) as matches:
+                if matches:
+                    secure_unlink(self.pending_path)
+                    if consume is not None:
+                        consume()
+            raise AuthenticationError("Pending Samsung authentication has expired")
+        return pending, state, verifier, device_id
 
     def public_status(self) -> dict[str, bool | int]:
         if not self.master_path.exists():

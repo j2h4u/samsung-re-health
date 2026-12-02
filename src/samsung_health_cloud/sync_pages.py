@@ -11,6 +11,10 @@ class InvalidSyncPage(SamsungHealthCloudError):
     """A cloud response cannot safely advance the sync checkpoint."""
 
 
+def _valid_snapshot_documents(documents: list) -> bool:
+    return all(isinstance(doc, dict) and isinstance(doc.get("data"), dict) for doc in documents)
+
+
 @dataclass(frozen=True)
 class SnapshotPage:
     documents: list[dict]
@@ -24,10 +28,7 @@ class SnapshotPage:
         has_next = page.get("hasNext")
         if (
             not isinstance(documents, list)
-            or any(
-                not isinstance(doc, dict) or not isinstance(doc.get("data"), dict)
-                for doc in documents
-            )
+            or not _valid_snapshot_documents(documents)
             or type(timestamp) is not int
             or timestamp < 0
             or type(has_next) is not bool
@@ -62,42 +63,48 @@ class EventPage:
             or (has_next and next_checkpoint == checkpoint)
         ):
             raise InvalidSyncPage("invalid event page")
-        documents = []
-        for event in updated:
-            if (
-                not isinstance(event, dict)
-                or not isinstance(event.get("id"), str)
-                or not event["id"]
-            ):
-                raise InvalidSyncPage("invalid updated event")
-            document = event.get("document")
-            if (
-                not isinstance(document, dict)
-                or not isinstance(document.get("data"), dict)
-                or document_id(document) != event["id"]
-            ):
-                raise InvalidSyncPage("invalid updated document")
-            documents.append(document)
-        deleted_ids = []
-        for event in deleted:
-            if (
-                not isinstance(event, dict)
-                or not isinstance(event.get("id"), str)
-                or not event["id"]
-                or type(event.get("documentDeletedAt")) is not int
-                or type(event.get("serverPublishedAt")) is not int
-            ):
-                raise InvalidSyncPage("invalid deleted event")
-            deleted_ids.append(event["id"])
+        documents = _updated_documents(updated)
+        deleted_ids = _deleted_ids(deleted)
         if set(deleted_ids) & {event["id"] for event in updated}:
             raise InvalidSyncPage("conflicting events on one page")
         return cls(documents, deleted_ids, next_checkpoint, has_next)
 
 
+def _updated_documents(updated: list) -> list[dict]:
+    documents = []
+    for event in updated:
+        if not isinstance(event, dict) or not isinstance(event.get("id"), str) or not event["id"]:
+            raise InvalidSyncPage("invalid updated event")
+        document = event.get("document")
+        if (
+            not isinstance(document, dict)
+            or not isinstance(document.get("data"), dict)
+            or document_id(document) != event["id"]
+        ):
+            raise InvalidSyncPage("invalid updated document")
+        documents.append(document)
+    return documents
+
+
+def _deleted_ids(deleted: list) -> list[str]:
+    deleted_ids = []
+    for event in deleted:
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("id"), str)
+            or not event["id"]
+            or type(event.get("documentDeletedAt")) is not int
+            or type(event.get("serverPublishedAt")) is not int
+        ):
+            raise InvalidSyncPage("invalid deleted event")
+        deleted_ids.append(event["id"])
+    return deleted_ids
+
+
 def snapshot_pages(
     data_client, manifest: ManifestInfo, authorization: str, progress: tuple[str, int] | None
 ) -> Iterator[SnapshotPage]:
-    token, started = progress if progress else (None, None)
+    token, started = progress or (None, None)
     while True:
         try:
             page = data_client.list_documents(

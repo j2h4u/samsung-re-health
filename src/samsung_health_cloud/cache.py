@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import time
 from collections.abc import Iterable, Iterator
@@ -24,21 +23,25 @@ class HealthCache:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
+        Path(path.parent).chmod(0o700)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=30, uri=True)
-        connection.row_factory = sqlite3.Row
-        if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-            with self.publication_lock(exclusive=True):
-                if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                    connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                with self.publication_lock(exclusive=True):
+                    if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                        connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
     def _initialize(self) -> None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS manifests (
@@ -120,11 +123,11 @@ class HealthCache:
                 "CREATE INDEX IF NOT EXISTS documents_inventory ON documents"
                 "(manifest_id, need_to_decrypt, has_files, has_download_urls)"
             )
-        os.chmod(self.path, 0o600)
+        Path(self.path).chmod(0o600)
         for suffix in ("-wal", "-shm"):
             sidecar = Path(f"{self.path}{suffix}")
             if sidecar.exists():
-                os.chmod(sidecar, 0o600)
+                Path(sidecar).chmod(0o600)
 
     def projection_snapshot(self, *, deadline: float, timeout: float):
         return projection_snapshot(self.path, deadline=deadline, timeout=timeout)
@@ -149,11 +152,11 @@ class HealthCache:
         )
 
     def catalog_exists(self) -> bool:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return bool(db.execute("SELECT 1 FROM manifests LIMIT 1").fetchone())
 
     def load(self) -> list[ManifestInfo]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute("SELECT * FROM manifests ORDER BY manifest_id").fetchall()
         if not rows:
             raise SamsungHealthCloudError("local Samsung Health manifest catalog is missing")
@@ -169,7 +172,7 @@ class HealthCache:
             for path in sorted((self.path.resolve(), stage.resolve())):
                 locks.enter_context(SidecarLock(path.with_name(path.name + ".sync.lock")))
             locks.enter_context(self.publication_lock(exclusive=True))
-            with self._connect() as db:
+            with closing(self._connect()) as db, db:
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("ATTACH DATABASE ? AS stage", (stage.resolve().as_uri() + "?mode=ro",))
                 db.execute("BEGIN IMMEDIATE")
@@ -199,7 +202,7 @@ class HealthCache:
             not staged
             or ManifestInfo(*staged) != manifest
             or not state
-            or "unfinished" not in state.keys()  # noqa: SIM118 - sqlite Row membership checks values
+            or "unfinished" not in dict(state)
             or state["unfinished"] != 0
             or state["error"] is not None
             or state["schema_revision"] != manifest.schema_revision
@@ -264,7 +267,7 @@ class HealthCache:
     document_id = staticmethod(document_id)
 
     def upsert_documents(self, manifest_id: str, envelopes: Iterable[dict]) -> int:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return self._upsert_documents(db, manifest_id, envelopes)
 
     def _upsert_documents(
@@ -323,7 +326,7 @@ class HealthCache:
         )
 
     def checkpoint(self, manifest_id: str, schema_revision: int | None = None) -> int | None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute(
                 "SELECT checkpoint, schema_revision FROM sync_checkpoints WHERE manifest_id = ?",
                 (manifest_id,),
@@ -333,7 +336,7 @@ class HealthCache:
             )
 
     def snapshot_progress(self, manifest_id: str, schema_revision: int) -> tuple[str, int] | None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute(
                 "SELECT page_token, started FROM sync_snapshots WHERE manifest_id = ? AND schema_revision = ?",
                 (manifest_id, schema_revision),
@@ -348,7 +351,7 @@ class HealthCache:
         started: int,
         next_token: str | None,
     ) -> int:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute(
                 "SELECT schema_revision, page_token, started FROM sync_snapshots WHERE manifest_id = ?",
@@ -396,7 +399,7 @@ class HealthCache:
         checkpoint: int,
         schema_revision: int,
     ) -> tuple[int, int]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             written = self._upsert_documents(db, manifest_id, documents)
             deleted = 0
             for document_id in deleted_ids:
@@ -419,7 +422,7 @@ class HealthCache:
         limit: int = -1,
         offset: int = 0,
     ) -> list[dict]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute(
                 """
                 SELECT envelope_json FROM documents
@@ -438,7 +441,7 @@ class HealthCache:
         return records
 
     def iter_records(self, manifest_id: str, *, since_ms: int, until_ms: int, scan_all=False):
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             sql = "SELECT envelope_json FROM documents WHERE manifest_id = ?"
             params = (manifest_id,)
             if not scan_all:
@@ -458,7 +461,7 @@ class HealthCache:
                 yield data if isinstance(data, dict) else {}
 
     def begin_sync(self, manifest_id: str, schema_revision: int) -> None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.execute(
                 "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, unfinished) "
                 "VALUES (?, ?, 0, 0, 'sync incomplete', 1) "
@@ -475,7 +478,7 @@ class HealthCache:
         record_count: int,
         error: str | None = None,
     ) -> None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.execute(
                 """
                 INSERT INTO sync_state(manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished)
@@ -501,7 +504,7 @@ class HealthCache:
             )
 
     def sync_status(self, manifest_id: str) -> dict | None:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute(
                 "SELECT last_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state WHERE manifest_id = ?",
                 (manifest_id,),
@@ -521,7 +524,7 @@ class HealthCache:
             raise ValueError("limit must be between 1 and 10000")
         if offset < 0:
             raise ValueError("offset must be non-negative")
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute(
                 """
                 SELECT envelope_json FROM documents
@@ -534,7 +537,7 @@ class HealthCache:
         return [json.loads(row["envelope_json"]) for row in rows]
 
     def manifest_inventory(self, manifest_id: str) -> dict:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             summary = db.execute(
                 """
                 SELECT COUNT(*) AS records,
@@ -568,11 +571,11 @@ class HealthCache:
         }
 
     def manifests_with_records(self) -> set[str]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return {row[0] for row in db.execute("SELECT DISTINCT manifest_id FROM documents")}
 
     def known_manifest_ids(self) -> set[str]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return {
                 row[0]
                 for row in db.execute(
@@ -585,7 +588,7 @@ class HealthCache:
         if not fields:
             return set()
         placeholders = ", ".join("?" for _ in fields)
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute(
                 "SELECT DISTINCT fields.key FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
                 f"WHERE manifest_id = ? AND fields.key IN ({placeholders}) "
@@ -611,7 +614,7 @@ class HealthCache:
         if missing_value is not None:
             condition += " AND fields.value != ?"
             params += (missing_value,)
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return (
                 db.execute(
                     "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
@@ -622,7 +625,7 @@ class HealthCache:
             )
 
     def global_inventory(self) -> dict:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute(
                 """
                 SELECT COUNT(*) AS manifests_with_records,
@@ -639,10 +642,10 @@ class HealthCache:
                 )
                 """
             ).fetchone()
-        return {key: int(row[key] or 0) for key in row.keys()}  # noqa: SIM118
+        return {key: int(value or 0) for key, value in dict(row).items()}
 
     def all_sync_status(self) -> list[dict]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute(
                 "SELECT manifest_id, last_sync_ms, last_successful_sync_ms, schema_revision, record_count, error, unfinished FROM sync_state ORDER BY manifest_id"
             ).fetchall()
@@ -654,5 +657,5 @@ class HealthCache:
         if manifest_id is not None:
             query += " WHERE manifest_id = ?"
             params = (manifest_id,)
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return int(db.execute(query, params).fetchone()[0])

@@ -130,10 +130,50 @@ def overview(schemas: dict, status: str, local: set[str]) -> dict:
     return {"registry": status, "group_source": GROUP_SOURCE, "groups": groups}
 
 
-def search(schemas: dict, status: str, query: str, limit: int, offset: int, local=None) -> dict:
-    needle = normalize(query)
-    if not needle:
-        raise UsageError("query cannot be blank")
+def _search_terms(name: str, path: str, texts: list[str]) -> None:
+    semantic = SEMANTICS.get((name, path), {})
+    if semantic and name in (VITALS, ENERGY_SCORE):
+        texts.append(semantic.get("meaning", ""))
+    component = ENERGY_SCORE_COMPONENTS.get(path) if name == ENERGY_SCORE else None
+    if name == ENERGY_SCORE and path == "total_score":
+        texts.append("Energy Score")
+    if component:
+        texts.append(f"Energy Score component: {component}")
+    if name == FITNESS_INDEX and (name, path) in SEMANTICS:
+        texts.append("Fitness Index")
+    if name == FITNESS_MISSION and ((name, path) in SEMANTICS or path == "week"):
+        texts.append("Fitness Index weekly mission")
+    _coaching_search_terms(name, path, texts)
+
+
+def _coaching_search_terms(name: str, path: str, texts: list[str]) -> None:
+    if name == SLEEP_COACHING_SESSION and path in (
+        "type",
+        "start_date",
+        "end_date",
+        "mission_count",
+        "goal",
+        "latest_level",
+    ):
+        texts.append("Sleep Coaching session")
+    if name == SLEEP_COACHING_MISSION and path in (
+        "mission_id",
+        "is_done",
+        "answer",
+        "day_index",
+    ):
+        texts.append("Sleep Coaching mission")
+    if name == HEART_HEALTH_SCORE and (name, path) in SEMANTICS:
+        texts.append("Heart Health Score")
+    if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
+        texts.append(
+            "Daily Cardio Load"
+            if path == "accumulated_training_load"
+            else "Daily Cardio Load recovery time"
+        )
+
+
+def _schema_matches(schemas: dict, needle: str) -> list:
     matches = []
     for name, schema in schemas.items():
         for item in schema.get("fields", []):
@@ -143,42 +183,8 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
             descriptions = item.get("descriptions", [])
             titles = item.get("titles", [])
             texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
-            semantic = SEMANTICS.get((name, path), {})
-            if semantic and name in (VITALS, ENERGY_SCORE):
-                texts.append(semantic.get("meaning", ""))
+            _search_terms(name, path, texts)
             component = ENERGY_SCORE_COMPONENTS.get(path) if name == ENERGY_SCORE else None
-            if name == ENERGY_SCORE and path == "total_score":
-                texts.append("Energy Score")
-            if component:
-                texts.append(f"Energy Score component: {component}")
-            if name == FITNESS_INDEX and (name, path) in SEMANTICS:
-                texts.append("Fitness Index")
-            if name == FITNESS_MISSION and ((name, path) in SEMANTICS or path == "week"):
-                texts.append("Fitness Index weekly mission")
-            if name == SLEEP_COACHING_SESSION and path in (
-                "type",
-                "start_date",
-                "end_date",
-                "mission_count",
-                "goal",
-                "latest_level",
-            ):
-                texts.append("Sleep Coaching session")
-            if name == SLEEP_COACHING_MISSION and path in (
-                "mission_id",
-                "is_done",
-                "answer",
-                "day_index",
-            ):
-                texts.append("Sleep Coaching mission")
-            if name == HEART_HEALTH_SCORE and (name, path) in SEMANTICS:
-                texts.append("Heart Health Score")
-            if name == CARDIO_DAILY and path in ("accumulated_training_load", "recovery_time"):
-                texts.append(
-                    "Daily Cardio Load"
-                    if path == "accumulated_training_load"
-                    else "Daily Cardio Load recovery time"
-                )
             normalized = [normalize(t) for t in texts]
             if any(needle in t for t in normalized):
                 matches.append(
@@ -195,6 +201,11 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                         },
                     )
                 )
+    return matches
+
+
+def _form_matches(schemas: dict, needle: str, local: set[str] | None):
+    matches = []
     for (name, path), form in {**DESCRIBED_FORMS, **FORMS}.items():
         if (name not in schemas and name not in (local or set())) or any(
             ".".join(item.get("path", [])) == path
@@ -222,6 +233,11 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                     },
                 )
             )
+    return matches
+
+
+def _myotest_matches(schemas: dict, needle: str):
+    matches = []
     for data_type, definition in myotest_value_fields().items():
         path = myotest_field_path(data_type)
         texts = [EXERCISE, path, definition.title, definition.description]
@@ -246,6 +262,16 @@ def search(schemas: dict, status: str, query: str, limit: int, offset: int, loca
                     },
                 )
             )
+    return matches
+
+
+def search(schemas: dict, status: str, query: str, limit: int, offset: int, local=None) -> dict:
+    needle = normalize(query)
+    if not needle:
+        raise UsageError("query cannot be blank")
+    matches = _schema_matches(schemas, needle)
+    matches.extend(_form_matches(schemas, needle, local))
+    matches.extend(_myotest_matches(schemas, needle))
     matches.sort(key=lambda row: row[:3])
     return {
         "query": query,
@@ -359,60 +385,18 @@ def _resolve_field(schemas: dict, manifest_id: str, field: str, selectable: bool
     return _FieldDetails(schema, match, form, nested_form, definition, scale, overall)
 
 
-def field_detail(
-    schemas: dict,
-    manifest_id: str,
-    field: str,
-    present: bool,
-    local_stream: bool,
-    allow_records: bool,
-    active: bool,
-    selectable: bool,
-) -> dict:
-    details = _resolve_field(schemas, manifest_id, field, selectable)
-    schema, match, form, nested_form, definition, scale, overall = details
-    pilot = manifest_id == "com.samsung.health.weight" and field == "body_fat"
-    readable = selectable or ("." not in field and is_visible_record_field(field))
-    reason = (
-        "Select this field in read_records"
-        if present and selectable and active and allow_records
-        else "Available in unprojected redacted records"
-        if present and readable and active and allow_records
-        else "Record access is disabled"
-        if not allow_records
-        else "Manifest is not in the active local catalog"
-        if not active
-        else "No local record contains a usable value"
-        if not present
-        else "Field is redacted by the record privacy policy"
-    )
-    result = {
-        "manifest_id": manifest_id,
-        "field": field,
-        "schema_revision": schema.get("schema_revision"),
-        "manifest_version": schema.get("manifest_version"),
-        "provenance": schema.get("provenance"),
-        "description": match.get("descriptions", []),
-        "type": match.get("type"),
-        "unit": metric_unit(manifest_id, field, match),
-        "formula": match.get("formula"),
-        "local": {
-            "available": present,
-            "reason": "Usable value found in local records"
-            if present
-            else "No local record contains a usable value"
-            if local_stream
-            else "No local records for this manifest",
-        },
-        "read_records": {
-            "available": bool(present and readable and active and allow_records),
-            "reason": reason,
-        },
-        "field_selection": selectable and active and allow_records,
-        "display_name": "Energy Score"
-        if manifest_id == ENERGY_SCORE and field == "total_score"
-        else None,
-    }
+class _DiscoveryField(NamedTuple):
+    manifest_id: str
+    field: str
+    selectable: bool
+    active: bool
+    allow_records: bool
+    details: _FieldDetails
+
+
+def _add_measurement_details(result: dict, context: _DiscoveryField) -> None:
+    manifest_id, field, selectable, active, allow_records, details = context
+    form, nested_form = details.form, details.nested_form
     projections = [
         path for (name, path), item in FORMS.items() if name == manifest_id and item.source == field
     ]
@@ -441,6 +425,11 @@ def field_detail(
         result["grouped_analysis_supported"] = bool(
             (selectable or (manifest_id, field) in FORMS) and active and allow_records
         )
+
+
+def _add_documentation(result: dict, context: _DiscoveryField) -> None:
+    manifest_id, field, _, active, allow_records, details = context
+    nested_form, scale, overall = details.nested_form, details.scale, details.overall
     semantic = SEMANTICS.get((manifest_id, field), {})
     if "." in field:
         result["local"] = {
@@ -463,6 +452,11 @@ def field_detail(
         result["category_scales"] = {scope: scale.describe()}
         if (manifest_id, field) in CATEGORY_SCALES or overall:
             result["grouped_analysis_supported"] = bool(active and allow_records)
+
+
+def _add_exercise_details(result: dict, context: _DiscoveryField) -> None:
+    manifest_id, field, _, active, allow_records, details = context
+    nested_form, definition, overall = details.nested_form, details.definition, details.overall
     if manifest_id == EXERCISE and field.startswith("sensing_status.heart_rate.") and nested_form:
         key = field.rsplit(".", 1)[1]
         unit, meaning = HEART_RATE_THRESHOLDS[key]
@@ -516,7 +510,10 @@ def field_detail(
                 "workout_rating_scale_id_column": "overall_score_scale_id",
                 "workout_rating_category_code_column": "overall_score_category_code",
             }
-    if pilot:
+
+
+def _add_score_details(result: dict, manifest_id: str, field: str):
+    if manifest_id == "com.samsung.health.weight" and field == "body_fat":
         result["formula"] = {
             "expression": "body fat mass / total body mass * 100",
             "source": BODY_FAT_SOURCE,
@@ -531,6 +528,74 @@ def field_detail(
             "formula": "Samsung does not document the full formula",
             "source": ENERGY_SOURCE,
         }
+
+
+def _record_access(
+    field: str, present: bool, selectable: bool, active: bool, allow_records: bool
+) -> tuple[bool, str]:
+    readable = selectable or ("." not in field and is_visible_record_field(field))
+    reason = (
+        "Select this field in read_records"
+        if present and selectable and active and allow_records
+        else "Available in unprojected redacted records"
+        if present and readable and active and allow_records
+        else "Record access is disabled"
+        if not allow_records
+        else "Manifest is not in the active local catalog"
+        if not active
+        else "No local record contains a usable value"
+        if not present
+        else "Field is redacted by the record privacy policy"
+    )
+    return readable, reason
+
+
+def field_detail(
+    schemas: dict,
+    manifest_id: str,
+    field: str,
+    present: bool,
+    local_stream: bool,
+    allow_records: bool,
+    active: bool,
+    selectable: bool,
+) -> dict:
+    details = _resolve_field(schemas, manifest_id, field, selectable)
+    schema, match, _, _, definition, scale, _ = details
+    readable, reason = _record_access(field, present, selectable, active, allow_records)
+    result = {
+        "manifest_id": manifest_id,
+        "field": field,
+        "schema_revision": schema.get("schema_revision"),
+        "manifest_version": schema.get("manifest_version"),
+        "provenance": schema.get("provenance"),
+        "description": match.get("descriptions", []),
+        "type": match.get("type"),
+        "unit": metric_unit(manifest_id, field, match),
+        "formula": match.get("formula"),
+        "local": {
+            "available": present,
+            "reason": "Usable value found in local records"
+            if present
+            else "No local record contains a usable value"
+            if local_stream
+            else "No local records for this manifest",
+        },
+        "read_records": {
+            "available": bool(present and readable and active and allow_records),
+            "reason": reason,
+        },
+        "field_selection": selectable and active and allow_records,
+        "display_name": "Energy Score"
+        if manifest_id == ENERGY_SCORE and field == "total_score"
+        else None,
+    }
+    context = _DiscoveryField(manifest_id, field, selectable, active, allow_records, details)
+    _add_measurement_details(result, context)
+    semantic = SEMANTICS.get((manifest_id, field), {})
+    _add_documentation(result, context)
+    _add_exercise_details(result, context)
+    _add_score_details(result, manifest_id, field)
     if definition or (manifest_id, field) in FORMS or selectable or "enum" in semantic or scale:
         result["unit_status"] = unit_status(
             result["unit"], categorical="enum" in semantic or isinstance(scale, CategoryScale)

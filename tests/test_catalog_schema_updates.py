@@ -1,3 +1,5 @@
+from contextlib import closing
+
 """Published revisions remain unchanged and reuse matching sync checkpoints."""
 
 import httpx
@@ -11,7 +13,7 @@ from samsung_health_cloud.sync import CacheSynchronizer
 def test_published_revision_reuses_checkpoint(tmp_path):
     manifest = ManifestInfo("com.samsung.health.exercise", 17, 1)
     cache = HealthCache(tmp_path / "cache.sqlite3")
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute(
             "INSERT INTO manifests VALUES (?, ?, ?, ?)",
             (

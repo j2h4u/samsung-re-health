@@ -2,6 +2,7 @@ import base64
 import gzip
 import json
 import time
+from contextlib import closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -31,7 +32,7 @@ def setup_cache(tmp_path):
     path = tmp_path / "cache.sqlite"
     cache = HealthCache(path)
     daily = "com.samsung.shealth.vitality_score"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(STRESS,), (EXERCISE,), (daily,)]
         )
@@ -60,7 +61,7 @@ def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_
     path = tmp_path / "cache.sqlite"
     cache = HealthCache(path)
     active, retired = "example.active", "example.retired"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (active,))
     cache.upsert_documents(
         retired,
@@ -279,7 +280,7 @@ def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
         {"data": {"datauuid": "broken", "start_time": t, "additional_internal": "bad"}},
     ]
     cache.upsert_documents(EXERCISE, docs)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("UPDATE documents SET envelope_json = '{' WHERE document_id = 'broken'")
     monkeypatch.setattr("samsung_health_cloud.sql_datasets.MAX_DOCUMENTS", 3)
     dataset = sql_datasets(cache, path)["running_dynamics_points"]
@@ -438,7 +439,7 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
     stage = "com.samsung.health.sleep_stage"
     movement = "com.samsung.health.movement"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(sleep,), (stage,), (movement,)]
         )
@@ -517,7 +518,7 @@ def test_explicit_enum_is_a_typed_scalar(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.health.antioxidant"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -551,7 +552,7 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
     zone = "com.samsung.shealth.exercise.hr_zone"
     stress = "com.samsung.shealth.alerted_stress"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(activity,), (zone,), (stress,)]
         )
@@ -611,7 +612,7 @@ def test_exercise_zone_settings_preserve_activity_type(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.exercise.hr_zone.settings"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "1002", "start_time": t}}])
     cache.upsert_documents(
@@ -672,7 +673,7 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
     coaching = "com.samsung.shealth.program.sleep_coaching.session"
     photo = "com.samsung.shealth.exercise.photo"
     mood = "com.samsung.shealth.mood"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')",
             [(m,) for m in (best, coaching, photo, mood)],
@@ -786,7 +787,7 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
 
 def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')",
             [(SLEEP_COACHING_SESSION,), (SLEEP_COACHING_MISSION,)],
@@ -865,7 +866,7 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
             }
         )
     )
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (FITNESS_MISSION,))
     tz = ZoneInfo("Asia/Almaty")
     since = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
@@ -907,7 +908,7 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
 def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.cycle.prediction"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     day = 1704067200000
     cache.upsert_documents(
@@ -951,7 +952,7 @@ def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
 def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.exercise.route"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     t = 1704067200000
     cache.upsert_documents(
@@ -991,7 +992,7 @@ def test_alerted_heart_rate_intervals_and_outside_points(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.alerted_heart_rate"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(
         manifest,
@@ -1058,7 +1059,7 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.calories_burned"
     day = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -1130,7 +1131,7 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
         "floors_target": "count",
         "move_hourly_target": "count",
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -1180,7 +1181,6 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
 
 def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import SamsungHealthLocalClient
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
@@ -1189,7 +1189,7 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.activity.day_summary"
     field = "extra_data.hourlyDataList.moveHourly"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     instant = 1704132000000
     cache.upsert_documents(
@@ -1291,7 +1291,7 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
         8: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
         99: None,
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -1364,7 +1364,7 @@ def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
 
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.health.advanced_glycation_endproduct"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -1418,7 +1418,7 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
         daily: ("run_step_count", "walk_step_count"),
         floors: ("floor",),
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(name,) for name in fields])
     registry = path.parent / "metric-registry" / "registry.json"
     data = json.loads(registry.read_text())
@@ -1476,14 +1476,13 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
 
 def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_path):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
     path = tmp_path / "cache.sqlite"
     seed_published_catalog(path)
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.activity.day_summary"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     day = 1704067200000
     payload = {

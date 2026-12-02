@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -41,7 +42,7 @@ def test_cli_rpc_preserves_help_and_parse_errors(cli_socket, capsys):
 def test_cli_rpc_runs_export_on_server(cli_socket, tmp_path, capsys):
     output = tmp_path / "manifest.json"
     cache = tmp_path / "cache"
-    with HealthCache(cache)._connect() as db:
+    with closing(HealthCache(cache)._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES ('com.samsung.health.synthetic', 1, 1, '')")
     assert cli.main(["--cache", str(cache), "manifests", "export", str(output)]) == 0
     assert output.is_file()

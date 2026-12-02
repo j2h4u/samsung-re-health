@@ -23,9 +23,10 @@ pip install -e ".[dev,mcp]"
 
 ### Running Tests and Linters
 
-Use `just test` for local tests. It uses the development tools from the
-lockfile via `uv` and applies Ruff's safe fixes and formatting before
-checking the repository.
+Use `just test` for local tests. It uses tools from the uv lockfile and applies
+Ruff's safe fixes and formatting before running the checks. The full QA gate
+and design reports use Python 3.13 or newer. The SDK continues to support
+Python 3.11 and newer. See [QA checks and reports](docs/qa.md).
 
 ```bash
 # Check the repository and run tests
@@ -45,7 +46,7 @@ twine check --strict dist/*
 
 ## Pull Request Guidelines
 
-- Ensure `ruff check .`, `ruff format --check .`, and `tach check --exact` pass cleanly.
+- Run `just gate-full` and address its findings before merging.
 - Ensure all existing tests pass and new tests cover the added behavior.
 - Document any schema or CLI contract changes in `CHANGELOG.md` and relevant `docs/` files.
 - Double-check that no personal identifiers, tokens, or paths are included in commits.

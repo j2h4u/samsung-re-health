@@ -5,6 +5,7 @@ import hashlib
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlparse
 
@@ -29,6 +30,20 @@ def safe_http_call(operation: str, call: Callable[[], httpx.Response]) -> httpx.
     if getattr(response, "history", None) or response.is_redirect:
         raise SamsungHealthCloudError(f"{operation} redirect not allowed")
     return response
+
+
+def json_response(response: httpx.Response, operation: str) -> dict[str, Any]:
+    if getattr(response, "history", None) or response.is_redirect:
+        raise SamsungHealthCloudError(f"{operation} redirect not allowed")
+    if response.status_code != HTTPStatus.OK:
+        raise SamsungHealthCloudError(f"{operation} failed with HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise SamsungHealthCloudError(f"{operation} returned invalid JSON") from exc
+    if not isinstance(payload, dict):
+        raise SamsungHealthCloudError(f"{operation} returned an invalid payload")
+    return payload
 
 
 def validate_response_url(
@@ -158,7 +173,7 @@ class HealthAuth:
             operation="authorize",
             expected_query=str(httpx.QueryParams(params)),
         )
-        payload = self._json(response, "authorize")
+        payload = json_response(response, "authorize")
         code = payload.get("code")
         auth_data = payload.get("auth_data")
         response_user_id = auth_data.get("userId") if isinstance(auth_data, dict) else None
@@ -188,7 +203,7 @@ class HealthAuth:
             expected_path="/auth/oauth2/token",
             operation="token",
         )
-        token_payload = self._json(response, "token")
+        token_payload = json_response(response, "token")
         try:
             return HealthToken(
                 access_token=str(token_payload["access_token"]),
@@ -200,17 +215,3 @@ class HealthAuth:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise SamsungHealthCloudError("token response missing expected fields") from exc
-
-    @staticmethod
-    def _json(response: httpx.Response, operation: str) -> dict[str, Any]:
-        if getattr(response, "history", None) or response.is_redirect:
-            raise SamsungHealthCloudError(f"{operation} redirect not allowed")
-        if response.status_code != 200:
-            raise SamsungHealthCloudError(f"{operation} failed with HTTP {response.status_code}")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise SamsungHealthCloudError(f"{operation} returned invalid JSON") from exc
-        if not isinstance(payload, dict):
-            raise SamsungHealthCloudError(f"{operation} returned an invalid payload")
-        return payload

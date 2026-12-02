@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+from contextlib import closing
 
 import pytest
 
@@ -52,7 +53,7 @@ def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     ages = "com.samsung.health.advanced_glycation_endproduct"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (ages,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -133,7 +134,7 @@ def test_registered_scales_discover_and_join_by_source_code(tmp_path, monkeypatc
         (manifest, field),
         CategoryScale("synthetic", 3, {3: "same", 4: "same"}, "test evidence"),
     )
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()

@@ -2,8 +2,8 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.cli import build_parser

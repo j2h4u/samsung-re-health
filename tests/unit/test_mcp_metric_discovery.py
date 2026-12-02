@@ -1,8 +1,9 @@
 import json
+from contextlib import closing
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
@@ -15,7 +16,7 @@ SCORE = "com.samsung.shealth.vitality_score"
 def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (SCORE,))
     units = {
         **{
@@ -33,9 +34,8 @@ def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
                 "_optimal_range_max",
             )
         },
-        **{
-            field: None
-            for field in (
+        **dict.fromkeys(
+            (
                 "activity_balance_short_term_activity",
                 "activity_balance_long_term_activity",
                 "active_time_scale",
@@ -43,7 +43,7 @@ def test_energy_activity_units_and_daily_values_are_consistent(tmp_path):
                 "mvpa_impulse_scale",
                 "activity_balance_scale",
             )
-        },
+        ),
     }
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -211,7 +211,7 @@ def test_discovery_and_selected_records(tmp_path):
 def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (SCORE,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -302,7 +302,7 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.sleep_combined"
     table = "com_samsung_shealth_sleep_combined_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -421,7 +421,7 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(tmp_path, stream, valu
     cache = HealthCache(path)
     mid = stream if stream.startswith("com.samsung.") else "com.samsung.health." + stream
     table = mid.replace(".", "_") + "_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (mid,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -485,7 +485,7 @@ def test_vitals_counts_graph_positions_by_label(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.vitals.daily"
     table = "com_samsung_shealth_vitals_daily_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(
         manifest,
@@ -528,7 +528,7 @@ def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.training_load.daily"
     table = "com_samsung_shealth_training_load_daily_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -727,7 +727,7 @@ def test_declared_generic_rate_statistics_require_observed_numeric_values(tmp_pa
     cache = HealthCache(path)
     seed_published_catalog(path)
     manifest = "com.samsung.health.respiratory_rate"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (manifest, 1, 1, ""))
     cache.upsert_documents(
         manifest,
@@ -784,7 +784,7 @@ def test_respiratory_outlier_flag_is_categorical(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.health.respiratory_rate"
     table = "com_samsung_health_respiratory_rate_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(
         manifest,
@@ -833,7 +833,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path):
     manifest = "com.samsung.shealth.training_load"
     table = "com_samsung_shealth_training_load_binning_data_points_time_in_millis"
     scalar_table = "com_samsung_shealth_training_load_scalars"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()

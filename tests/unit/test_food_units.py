@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
@@ -20,7 +21,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
         "default_number_of_serving_unit",
     ]
     intake_fields = ["calorie", "amount", "unit", "meal_type"]
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(info,), (intake,)])
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()

@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+from contextlib import closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -48,7 +49,7 @@ def stamp(text):
 def setup(tmp_path):
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (EXERCISE,))
     records = [
         ("2024-12-30T23:55:00", packed(2, [-0.125, 0.125, 0], [0, 1, 3], overall=2)),
@@ -198,7 +199,7 @@ def test_activity_level_uses_the_same_category_contract_without_a_numeric_averag
     table = "com_samsung_shealth_activity_level_scalars"
     path = tmp_path / "activity.sqlite3"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     instant = stamp("2024-12-30T10:00:00")
     cache.upsert_documents(

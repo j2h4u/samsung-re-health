@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 from deploy.manifest_metadata import read_manifest_names
@@ -8,7 +9,7 @@ from deploy.manifest_metadata import read_manifest_names
 
 def test_catalog_projection_uses_only_metadata_and_never_creates_cache(tmp_path: Path) -> None:
     cache = tmp_path / "private cache.sqlite"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute(
             "CREATE TABLE manifests (manifest_id, schema_revision, manifest_version, push_id)"
         )

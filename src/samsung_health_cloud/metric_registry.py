@@ -42,7 +42,7 @@ def _parse(xml: object, name: str, version: int) -> dict:
     if (
         not isinstance(xml, str)
         or len(xml.encode("utf-8")) > _MAX_XML
-        or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I)
+        or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.IGNORECASE)
     ):
         raise ValueError("invalid XML")
     root = ET.fromstring(xml)
@@ -238,7 +238,7 @@ def update(
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(tmp, output_path)
+        Path(tmp).replace(output_path)
         tmp = None
         summary = result["summary"]
         totals = {key: count for key, count in summary.items() if key != "schemas"}
@@ -260,7 +260,7 @@ def update(
         raise
     finally:
         if tmp:
-            os.unlink(tmp)
+            Path(tmp).unlink()
         ops_journal.emit(
             "registry",
             "finished",

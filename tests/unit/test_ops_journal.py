@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 from samsung_health_cloud import ops_journal as journal
@@ -40,17 +41,17 @@ def test_retention_and_search(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(path))
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_MAX_ROWS", "2")
     journal.emit("sync", "started")
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "UPDATE events SET timestamp = ?",
             ((datetime.now(UTC) - timedelta(days=15)).isoformat(),),
         )
     journal.emit("mcp", "tool_call", tool="status", duration_ms=21, outcome="ok")
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1
     journal.emit("sync", "finished")
     journal.emit("mcp", "tool_call", tool="types", duration_ms=5, outcome="ok")
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
     monkeypatch.setattr(
         sys,
@@ -68,7 +69,7 @@ def test_multiple_processes_share_journal(tmp_path, monkeypatch):
     journal.emit("sync", "started")
     with ProcessPoolExecutor(max_workers=4) as pool:
         list(pool.map(_append_many, [10] * 4))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] > 1
 
@@ -92,6 +93,6 @@ def test_shealth_manifest_is_recorded(tmp_path, monkeypatch):
     journal.emit(
         "sync", "stream_finished", manifest_id="com.samsung.shealth.sleep", documents_pruned=1
     )
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         fields = json.loads(db.execute("SELECT fields FROM events").fetchone()[0])
     assert fields == {"manifest_id": "com.samsung.shealth.sleep", "documents_pruned": 1}

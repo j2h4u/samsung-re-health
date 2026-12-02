@@ -38,7 +38,7 @@ def test_upsert_replaces_same_cloud_document_and_keeps_database_private(tmp_path
 
     assert [row["count"] for row in rows] == [25]
     assert (tmp_path / "health.sqlite3").stat().st_mode & 0o777 == 0o600
-    with sqlite3.connect(tmp_path / "health.sqlite3") as db:
+    with closing(sqlite3.connect(tmp_path / "health.sqlite3")) as db, db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
         assert "data_json" not in columns
         envelope_json = db.execute("SELECT envelope_json FROM documents").fetchone()[0]
@@ -92,7 +92,7 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
         "error": None,
         "unfinished": 0,
     }
-    with sqlite3.connect(tmp_path / "health.sqlite3") as db:
+    with closing(sqlite3.connect(tmp_path / "health.sqlite3")) as db, db:
         schema = " ".join(
             row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
         )
@@ -102,7 +102,7 @@ def test_sync_metadata_tracks_freshness_without_storing_tokens(tmp_path: Path):
 
 def test_global_inventory_and_legacy_migration(tmp_path: Path):
     path = tmp_path / "health.sqlite3"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("""CREATE TABLE documents (
             manifest_id TEXT NOT NULL, document_id TEXT NOT NULL,
             start_time INTEGER, end_time INTEGER, create_time INTEGER, update_time INTEGER,
@@ -127,7 +127,7 @@ def test_global_inventory_and_legacy_migration(tmp_path: Path):
         "records_with_files": 1,
         "records_with_download_urls": 1,
     }
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert [row[2] for row in db.execute("PRAGMA index_info(documents_inventory)")] == [
             "manifest_id",
             "need_to_decrypt",
@@ -148,7 +148,7 @@ def test_sync_success_migration_and_legacy_writes(tmp_path: Path):
     from concurrent.futures import ThreadPoolExecutor
 
     path = tmp_path / "legacy.db"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "CREATE TABLE sync_state (manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL, last_sync_ms INTEGER NOT NULL, record_count INTEGER NOT NULL, error TEXT)"
         )
@@ -197,7 +197,7 @@ def test_current_schema_opens_during_writer_transaction(tmp_path: Path):
     path = tmp_path / "health.db"
     cache = HealthCache(path)
     with (
-        sqlite3.connect(path) as writer,
+        closing(sqlite3.connect(path)) as writer,
         ThreadPoolExecutor(max_workers=1) as pool,
         cache.publication_lock(exclusive=True),
     ):

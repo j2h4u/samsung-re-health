@@ -1,12 +1,13 @@
 import json
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 
 import httpx
 import pytest
-
 from deploy import metadata_worker
+
 from samsung_health_cloud.child_process import JobProcess
 from samsung_health_cloud.schedule_store import ScheduleStore
 
@@ -81,7 +82,7 @@ def test_worker_shares_resolution_and_reports_before_updating(
     cached = "com.samsung.health.cached"
     parent = "com.samsung.health.parent"
     cache = tmp_path / "health.sqlite3"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute(
             "CREATE TABLE manifests (manifest_id, schema_revision, manifest_version, push_id)"
         )
@@ -177,7 +178,7 @@ def test_worker_shares_resolution_and_reports_before_updating(
 
 def test_worker_rejects_invalid_local_metadata(tmp_path):
     cache = tmp_path / "cache.sqlite3"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute("CREATE TABLE unrelated (value)")
     assert (
         metadata_worker._execute(
@@ -189,7 +190,7 @@ def test_worker_rejects_invalid_local_metadata(tmp_path):
 
 def test_worker_extracts_only_metadata_without_archive_scan(tmp_path, monkeypatch):
     cache = tmp_path / "cache.sqlite3"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute(
             "CREATE TABLE manifests (manifest_id, schema_revision, manifest_version, push_id)"
         )

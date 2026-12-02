@@ -2,7 +2,6 @@ import subprocess
 import sys
 
 import pytest
-
 from scripts.smoke_wheel_mcp import _recv_json, _responses
 
 

@@ -34,7 +34,7 @@ def _responses(proc: subprocess.Popen) -> tuple[queue.Queue, threading.Thread]:
     return responses, reader
 
 
-def _recv_json(responses: queue.Queue, timeout: float = 5.0) -> dict:
+def _recv_json(responses: queue.Queue, timeout: float = 30.0) -> dict:
     try:
         line = responses.get(timeout=timeout)
     except queue.Empty as exc:
@@ -196,8 +196,9 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
                 "schema_revision": 1,
                 "record_count": 0,
                 "error": None,
+                "unfinished": 0,
             }
-        ]
+        ], sync_status["sync_states"]
 
         # 7. Unknown argument error call
         bad_call = {
@@ -244,7 +245,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    dist_dir = repo_root / "dist"
+    dist_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else repo_root / "dist"
     wheels = sorted(dist_dir.glob("*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not wheels:
         print("ERROR: No wheel found in dist/. Run 'python -m build' first.", file=sys.stderr)
@@ -307,11 +308,12 @@ def main() -> int:
         }
 
         seed_catalog = """
+from contextlib import closing
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.config import HealthConfig
 
 cache = HealthCache(HealthConfig().cache_path)
-with cache._connect() as db:
+with closing(cache._connect()) as db, db:
     db.execute(
         "INSERT INTO manifests VALUES (?, ?, ?, ?)",
         ("com.samsung.health.sleep", 1, 1, ""),
@@ -319,8 +321,8 @@ with cache._connect() as db:
     db.execute(
         "INSERT INTO sync_state "
         "(manifest_id, schema_revision, last_sync_ms, record_count, error, "
-        "last_successful_sync_ms) VALUES (?, ?, ?, ?, ?, ?)",
-        ("com.samsung.health.sleep", 1, 1234567890, 0, None, 1234567890),
+        "last_successful_sync_ms, unfinished) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("com.samsung.health.sleep", 1, 1234567890, 0, None, 1234567890, 0),
     )
 """
         subprocess.run(

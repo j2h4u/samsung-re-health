@@ -103,7 +103,7 @@ class _Server(socketserver.ThreadingUnixStreamServer):
 def main() -> None:
     path = Path(os.environ.get("SAMSUNG_HEALTH_CLI_SOCKET", DEFAULT_SOCKET))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path.parent, 0o700)
+    Path(path.parent).chmod(0o700)
     path.unlink(missing_ok=True)
     try:
         previous_umask = os.umask(0o177)

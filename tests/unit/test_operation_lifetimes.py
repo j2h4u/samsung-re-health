@@ -23,7 +23,7 @@ def test_cache_operation_keeps_lock_for_caller_and_releases_on_error(monkeypatch
     monkeypatch.setattr(local_operations, "HealthCache", Cache)
     with pytest.raises(ValueError), local_operations.cache_operation("cache", "sync"):
         events.append("operation")
-        raise ValueError()
+        raise ValueError
     assert events == [("cache", "cache"), "lock", "operation", "unlock"]
 
 

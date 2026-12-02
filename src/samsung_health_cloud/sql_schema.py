@@ -352,244 +352,299 @@ def _category_columns(manifest, field, column_name):
             meaning="rated, missing, unknown or invalid",
             category_part="status",
         ),
-    ) + extra
+        *extra,
+    )
 
 
-def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dict[str, SqlDataset]:
-    if manifest_id is not None:
-        names &= {manifest_id}
-    result = {}
-    for mid in sorted(names):
-        prefix = _table_prefix(mid)
-        if mid == EXERCISE:
-            name = "exercise_heart_rate_thresholds"
-            columns = (
-                SqlColumn("record_id", "TEXT"),
-                SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
-                SqlColumn("day", "TEXT"),
-                SqlColumn("workout_id", "TEXT", meaning="Join to exercise_points.workout_id"),
-                *(
-                    SqlColumn(
-                        key,
-                        "INTEGER",
-                        f"sensing_status.heart_rate.{key}",
-                        unit,
-                        enum=HEART_RATE_THRESHOLD_MODES if key == "type" else None,
-                        meaning=meaning,
-                    )
-                    for key, (unit, meaning) in HEART_RATE_THRESHOLDS.items()
-                ),
-            )
-            result[name] = SqlDataset(mid, name, columns, "instant", "document")
-        if mid in _DOCUMENT_TABLES:
-            name, axis, columns = _DOCUMENT_TABLES[mid]
-            result[name] = SqlDataset(mid, name, columns, axis, "document")
-        for (manifest, name), spec in RELATIVE_TABLES.items():
-            if manifest != mid:
-                continue
-            cols = (
-                (SqlColumn("record_id", "TEXT"), SqlColumn("day", "TEXT", "day_time"))
-                if spec.anchor_source == "day_time"
-                else (
-                    SqlColumn("record_id", "TEXT"),
-                    SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
-                    SqlColumn("day", "TEXT"),
-                )
-            )
-            if mid == EXERCISE:
-                cols += (SqlColumn("workout_id", "TEXT"),)
-            cols += tuple(SqlColumn(*column) for column in spec.columns)
-            if name in ("running_dynamics_points", "running_dynamics_ratings"):
-                category_prefix = "score" if name.endswith("points") else "overall_score"
-                cols += (
-                    SqlColumn(category_prefix + "_scale_id", "TEXT"),
-                    SqlColumn(category_prefix + "_category_code", "TEXT"),
-                )
-            result[name] = SqlDataset(
-                mid,
-                name,
-                cols,
-                "utc_midnight_date" if spec.anchor_source == "day_time" else "relative",
-                "relative",
-            )
-        if mid in (SLEEP, SLEEP_STAGE, ALERTED_STRESS, ALERTED_HEART_RATE):
-            name = prefix + "_intervals"
-            cols = (
-                SqlColumn("record_id", "TEXT"),
-                SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
-                SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"),
-                SqlColumn("duration_ms", "INTEGER", unit="ms"),
-                SqlColumn("day", "TEXT"),
-            )
-            if mid not in (ALERTED_STRESS, ALERTED_HEART_RATE):
-                cols += (SqlColumn("sleep_id", "TEXT"),)
-            if mid == ALERTED_HEART_RATE:
-                cols += tuple(
-                    SqlColumn(field, "REAL", field, "bpm")
-                    for field in ("threshold", "heart_rate", "min", "max")
-                )
-                cols += (
-                    SqlColumn(
-                        "alert_type", "INTEGER", "tag_id", enum=scales()[(mid, "tag_id")].labels
-                    ),
-                    *_category_columns(mid, "tag_id", "alert_type"),
-                )
-            if mid == SLEEP_STAGE:
-                cols += (
-                    SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
-                    *_category_columns(mid, "stage", "stage"),
-                )
-            result[name] = SqlDataset(mid, name, cols, "instant", "interval")
-        fields = []
-        scalar_schema = {}
-        for item in schemas.get(mid, {}).get("fields", []):
-            path = item.get("path")
-            if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
-                continue
-            scalar_schema[path[0]] = item
-        if mid == "com.samsung.health.food_info":
-            scalar_schema.setdefault("metric_serving_amount", {"type": "float"})
-            scalar_schema.setdefault("metric_serving_unit", {"type": "text"})
-        elif mid == "com.samsung.health.food_intake":
-            scalar_schema.setdefault("amount", {"type": "float"})
-            scalar_schema.setdefault("unit", {"type": "text"})
-        if mid == "com.samsung.shealth.calories_burned":
-            scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
-        if mid == "com.samsung.health.step_count":
-            for field in ("run_step", "walk_step"):
-                scalar_schema.setdefault(field, {"type": "int"})
-        for manifest, field in scales():
-            if manifest == mid and "." not in field:
-                scalar_schema.setdefault(field, {})
-        for field, item in scalar_schema.items():
-            kind = str(item.get("type", "")).lower()
-            if (mid, field) in {
-                ("com.samsung.health.food_info", "metric_serving_unit"),
-                ("com.samsung.health.food_intake", "unit"),
-            }:
-                fields.append(
-                    SqlColumn(field, "TEXT", field, meaning=SEMANTICS[mid, field]["meaning"])
-                )
-                continue
-            if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
-                fields.append(
-                    SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung")
-                )
-                continue
-            if mid == SLEEP_STAGE and field == "stage":
-                continue
-            scale = scales().get((mid, field))
-            categorical = isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get(
-                (mid, field), {}
-            )
-            if (kind not in _NUMERIC and not categorical and scale is None) or (
-                field_selection_policy(mid, field, schemas) == "invalid"
-                and (mid, field) not in _SQL_ONLY_FIELDS
-                and (mid, field) not in CATEGORY_SCALES
-            ):
-                continue
-            unit = metric_unit(mid, field, item)
-            fields.extend(_category_columns(mid, field, field))
-            fields.append(
+def _add_document_and_interval_datasets(result, mid, prefix):
+    if mid == EXERCISE:
+        name = "exercise_heart_rate_thresholds"
+        columns = (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("day", "TEXT"),
+            SqlColumn("workout_id", "TEXT", meaning="Join to exercise_points.workout_id"),
+            *(
                 SqlColumn(
-                    field,
-                    "INTEGER" if kind in _INTEGER or categorical else "REAL",
-                    field,
+                    key,
+                    "INTEGER",
+                    f"sensing_status.heart_rate.{key}",
                     unit,
-                    SEMANTICS.get((mid, field), {}).get("enum"),
-                    SEMANTICS.get((mid, field), {}).get("meaning")
-                    if mid
-                    in (
-                        ENERGY_SCORE,
-                        SLEEP_COMBINED,
-                        EXERCISE_MAX_HEART_RATE,
-                        VITALS,
-                        "com.samsung.health.advanced_glycation_endproduct",
-                        "com.samsung.health.step_count",
-                        "com.samsung.health.floors_climbed",
-                        "com.samsung.shealth.tracker.pedometer_day_summary",
-                        "com.samsung.shealth.activity.day_summary",
-                        "com.samsung.shealth.calories_burned",
-                        "com.samsung.shealth.exercise.hr_zone",
-                        "com.samsung.health.food_info",
-                        "com.samsung.health.food_intake",
-                    )
-                    or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
-                    else None,
-                    unit_status=metric_unit_status(mid, field, unit),
+                    enum=HEART_RATE_THRESHOLD_MODES if key == "type" else None,
+                    meaning=meaning,
                 )
+                for key, (unit, meaning) in HEART_RATE_THRESHOLDS.items()
+            ),
+        )
+        result[name] = SqlDataset(mid, name, columns, "instant", "document")
+    if mid in _DOCUMENT_TABLES:
+        name, axis, columns = _DOCUMENT_TABLES[mid]
+        result[name] = SqlDataset(mid, name, columns, axis, "document")
+    _add_relative_datasets(result, mid)
+    _add_interval_dataset(result, mid, prefix)
+
+
+def _add_relative_datasets(result, mid):
+    for (manifest, name), spec in RELATIVE_TABLES.items():
+        if manifest != mid:
+            continue
+        cols = (
+            (SqlColumn("record_id", "TEXT"), SqlColumn("day", "TEXT", "day_time"))
+            if spec.anchor_source == "day_time"
+            else (
+                SqlColumn("record_id", "TEXT"),
+                SqlColumn(spec.anchor_label, "INTEGER", spec.anchor_source, "ms_since_epoch"),
+                SqlColumn("day", "TEXT"),
             )
-        if fields and mid != "com.samsung.shealth.exercise.route":
-            basis = metric_form(mid, fields[0].name).time_basis
-            axis = "day" if basis != "instant" else "instant"
-            cols = (
-                SqlColumn("record_id", "TEXT"),
-                SqlColumn(
-                    "day" if axis == "day" else "time_ms",
-                    "TEXT" if axis == "day" else "INTEGER",
-                    source_path=SCALAR_TIME_FIELDS.get(mid) if axis == "instant" else None,
-                    unit=None if axis == "day" else "ms_since_epoch",
-                ),
-            ) + tuple(sorted(fields, key=lambda col: col.name))
-            if axis == "instant":
-                cols = cols[:2] + (SqlColumn("day", "TEXT"),) + cols[2:]
-            name = prefix + "_scalars"
-            result[name] = SqlDataset(mid, name, cols, basis)
-        groups = {}
-        for (name, _), form in sorted(FORMS.items()):
-            if name == mid:
-                key = (form.source, form.shape, form.collection_path, form.time_field)
-                groups.setdefault(key, []).append(form)
-        if mid == MOVEMENT:
-            form = DESCRIBED_FORMS[(mid, "binning_data.activity_level")]
-            groups[(form.source, form.shape, form.collection_path, form.time_field)] = [form]
-        for (source, shape, collection, time_field), forms in groups.items():
-            if mid == "com.samsung.shealth.stress" and source == "binning_data":
-                name = "stress_points"
-            elif mid == EXERCISE and source == "live_data":
-                name = "exercise_points"
-            else:
-                name = f"{prefix}_{source}_{'summaries' if shape == 'summary' else 'points'}"
-                if collection:
-                    name += "_" + collection
-                if time_field:
-                    name += "_" + time_field
-            cols = [
-                SqlColumn("record_id", "TEXT"),
-                SqlColumn("time_ms", "INTEGER", unit="ms_since_epoch"),
-            ]
-            cols.append(SqlColumn("day", "TEXT"))
-            if shape != "summary":
-                cols.append(SqlColumn("point_index", "INTEGER", unit_status="not_applicable"))
-            if shape == "intervals":
-                cols.append(SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"))
-            if mid in (EXERCISE, RECOVERY_HEART_RATE):
-                cols.append(SqlColumn("workout_id", "TEXT"))
-            for form in forms:
-                column_name = form.selector if shape == "summary" else form.value_key
-                declared = next(
-                    (
-                        item
-                        for item in schemas.get(mid, {}).get("fields", [])
-                        if item.get("path") == form.field.split(".")
-                    ),
-                    None,
-                )
-                unit = metric_unit(mid, form.field, declared)
-                cols.append(
-                    SqlColumn(
-                        column_name,
-                        "INTEGER" if form.unit == "boolean" else "REAL",
-                        form.field,
-                        unit,
-                        meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
-                        unit_status=metric_unit_status(mid, form.field, unit),
-                    )
-                )
-            if shape != "summary":
-                for form in forms:
-                    cols.extend(_category_columns(mid, form.field, form.value_key))
-            result[name] = SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+        )
+        if mid == EXERCISE:
+            cols += (SqlColumn("workout_id", "TEXT"),)
+        cols += tuple(SqlColumn(*column) for column in spec.columns)
+        if name in ("running_dynamics_points", "running_dynamics_ratings"):
+            category_prefix = "score" if name.endswith("points") else "overall_score"
+            cols += (
+                SqlColumn(category_prefix + "_scale_id", "TEXT"),
+                SqlColumn(category_prefix + "_category_code", "TEXT"),
+            )
+        result[name] = SqlDataset(
+            mid,
+            name,
+            cols,
+            "utc_midnight_date" if spec.anchor_source == "day_time" else "relative",
+            "relative",
+        )
+
+
+def _add_interval_dataset(result, mid, prefix):
+    if mid in (SLEEP, SLEEP_STAGE, ALERTED_STRESS, ALERTED_HEART_RATE):
+        name = prefix + "_intervals"
+        cols = (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn("time_ms", "INTEGER", "start_time", "ms_since_epoch"),
+            SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"),
+            SqlColumn("duration_ms", "INTEGER", unit="ms"),
+            SqlColumn("day", "TEXT"),
+        )
+        if mid not in (ALERTED_STRESS, ALERTED_HEART_RATE):
+            cols += (SqlColumn("sleep_id", "TEXT"),)
+        if mid == ALERTED_HEART_RATE:
+            cols += tuple(
+                SqlColumn(field, "REAL", field, "bpm")
+                for field in ("threshold", "heart_rate", "min", "max")
+            )
+            cols += (
+                SqlColumn("alert_type", "INTEGER", "tag_id", enum=scales()[(mid, "tag_id")].labels),
+                *_category_columns(mid, "tag_id", "alert_type"),
+            )
+        if mid == SLEEP_STAGE:
+            cols += (
+                SqlColumn("stage", "INTEGER", "stage", enum=SEMANTICS[(mid, "stage")]["enum"]),
+                *_category_columns(mid, "stage", "stage"),
+            )
+        result[name] = SqlDataset(mid, name, cols, "instant", "interval")
+
+
+def _add_scalar_dataset(result, schemas, mid, prefix):
+    scalar_schema = _scalar_schema(schemas, mid)
+    fields = _scalar_columns(schemas, mid, scalar_schema)
+    if fields and mid != "com.samsung.shealth.exercise.route":
+        basis = metric_form(mid, fields[0].name).time_basis
+        axis = "day" if basis != "instant" else "instant"
+        cols = (
+            SqlColumn("record_id", "TEXT"),
+            SqlColumn(
+                "day" if axis == "day" else "time_ms",
+                "TEXT" if axis == "day" else "INTEGER",
+                source_path=SCALAR_TIME_FIELDS.get(mid) if axis == "instant" else None,
+                unit=None if axis == "day" else "ms_since_epoch",
+            ),
+            *tuple(sorted(fields, key=lambda col: col.name)),
+        )
+        if axis == "instant":
+            cols = (*cols[:2], SqlColumn("day", "TEXT"), *cols[2:])
+        name = prefix + "_scalars"
+        result[name] = SqlDataset(mid, name, cols, basis)
+
+
+def _scalar_schema(schemas, mid):
+    scalar_schema = {}
+    for item in schemas.get(mid, {}).get("fields", []):
+        path = item.get("path")
+        if not isinstance(path, list) or len(path) != 1 or not isinstance(path[0], str):
+            continue
+        scalar_schema[path[0]] = item
+    _add_missing_scalar_fields(scalar_schema, mid)
+    for manifest, field in scales():
+        if manifest == mid and "." not in field:
+            scalar_schema.setdefault(field, {})
+    return scalar_schema
+
+
+def _add_missing_scalar_fields(scalar_schema, mid):
+    if mid == "com.samsung.health.food_info":
+        scalar_schema.setdefault("metric_serving_amount", {"type": "float"})
+        scalar_schema.setdefault("metric_serving_unit", {"type": "text"})
+    elif mid == "com.samsung.health.food_intake":
+        scalar_schema.setdefault("amount", {"type": "float"})
+        scalar_schema.setdefault("unit", {"type": "text"})
+    if mid == "com.samsung.shealth.calories_burned":
+        scalar_schema.setdefault("total_exercise_calories", {"type": "float"})
+    if mid == "com.samsung.health.step_count":
+        for field in ("run_step", "walk_step"):
+            scalar_schema.setdefault(field, {"type": "int"})
+
+
+def _scalar_columns(schemas, mid, scalar_schema):
+    fields = []
+    for field, item in scalar_schema.items():
+        fields.extend(_scalar_field_columns(schemas, mid, field, item))
+    return fields
+
+
+def _scalar_field_columns(schemas, mid, field, item):
+    kind = str(item.get("type", "")).lower()
+    if (mid, field) in {
+        ("com.samsung.health.food_info", "metric_serving_unit"),
+        ("com.samsung.health.food_intake", "unit"),
+    }:
+        return (SqlColumn(field, "TEXT", field, meaning=SEMANTICS[mid, field]["meaning"]),)
+    if (mid, field, kind) == (FITNESS_MISSION, "week", "text"):
+        return (SqlColumn("week", "TEXT", "week", meaning="Week label supplied by Samsung"),)
+    if mid == SLEEP_STAGE and field == "stage":
+        return ()
+    categorical = _scalar_category(mid, field)
+    if not _include_scalar(schemas, mid, field, kind, categorical):
+        return ()
+    unit = metric_unit(mid, field, item)
+    return (
+        *_category_columns(mid, field, field),
+        SqlColumn(
+            field,
+            "INTEGER" if kind in _INTEGER or categorical else "REAL",
+            field,
+            unit,
+            SEMANTICS.get((mid, field), {}).get("enum"),
+            _scalar_meaning(mid, field),
+            unit_status=metric_unit_status(mid, field, unit),
+        ),
+    )
+
+
+def _scalar_meaning(mid, field):
+    return (
+        SEMANTICS.get((mid, field), {}).get("meaning")
+        if mid
+        in (
+            ENERGY_SCORE,
+            SLEEP_COMBINED,
+            EXERCISE_MAX_HEART_RATE,
+            VITALS,
+            "com.samsung.health.advanced_glycation_endproduct",
+            "com.samsung.health.step_count",
+            "com.samsung.health.floors_climbed",
+            "com.samsung.shealth.tracker.pedometer_day_summary",
+            "com.samsung.shealth.activity.day_summary",
+            "com.samsung.shealth.calories_burned",
+            "com.samsung.shealth.exercise.hr_zone",
+            "com.samsung.health.food_info",
+            "com.samsung.health.food_intake",
+        )
+        or (mid == EXERCISE and field in ("mean_cadence", "max_cadence"))
+        else None
+    )
+
+
+def _scalar_category(mid, field):
+    scale = scales().get((mid, field))
+    return isinstance(scale, CategoryScale) or "enum" in SEMANTICS.get((mid, field), {})
+
+
+def _include_scalar(schemas, mid, field, kind, categorical):
+    if kind not in _NUMERIC and not categorical and scales().get((mid, field)) is None:
+        return False
+    return (
+        field_selection_policy(mid, field, schemas) != "invalid"
+        or (mid, field) in _SQL_ONLY_FIELDS
+        or (mid, field) in CATEGORY_SCALES
+    )
+
+
+def _add_form_datasets(result, schemas, mid, prefix):
+    groups = {}
+    for (name, _), form in sorted(FORMS.items()):
+        if name == mid:
+            key = (form.source, form.shape, form.collection_path, form.time_field)
+            groups.setdefault(key, []).append(form)
+    if mid == MOVEMENT:
+        form = DESCRIBED_FORMS[(mid, "binning_data.activity_level")]
+        groups[(form.source, form.shape, form.collection_path, form.time_field)] = [form]
+    for key, forms in groups.items():
+        name = _form_dataset_name(mid, prefix, key)
+        result[name] = _form_dataset(schemas, mid, name, key, forms)
+
+
+def _form_dataset_name(mid, prefix, key):
+    source, shape, collection, time_field = key
+    if mid == "com.samsung.shealth.stress" and source == "binning_data":
+        name = "stress_points"
+    elif mid == EXERCISE and source == "live_data":
+        name = "exercise_points"
+    else:
+        name = f"{prefix}_{source}_{'summaries' if shape == 'summary' else 'points'}"
+        if collection:
+            name += "_" + collection
+        if time_field:
+            name += "_" + time_field
+    return name
+
+
+def _form_dataset(schemas, mid, name, key, forms):
+    source, shape, _, _ = key
+    cols = [
+        SqlColumn("record_id", "TEXT"),
+        SqlColumn("time_ms", "INTEGER", unit="ms_since_epoch"),
+    ]
+    cols.append(SqlColumn("day", "TEXT"))
+    if shape != "summary":
+        cols.append(SqlColumn("point_index", "INTEGER", unit_status="not_applicable"))
+    if shape == "intervals":
+        cols.append(SqlColumn("end_time_ms", "INTEGER", "end_time", "ms_since_epoch"))
+    if mid in (EXERCISE, RECOVERY_HEART_RATE):
+        cols.append(SqlColumn("workout_id", "TEXT"))
+    cols.extend(_form_columns(schemas, mid, shape, forms))
+    if shape != "summary":
+        for form in forms:
+            cols.extend(_category_columns(mid, form.field, form.value_key))
+    return SqlDataset(mid, name, tuple(cols), "instant", source, tuple(forms))
+
+
+def _form_columns(schemas, mid, shape, forms):
+    cols = []
+    for form in forms:
+        column_name = form.selector if shape == "summary" else form.value_key
+        declared = next(
+            (
+                item
+                for item in schemas.get(mid, {}).get("fields", [])
+                if item.get("path") == form.field.split(".")
+            ),
+            None,
+        )
+        unit = metric_unit(mid, form.field, declared)
+        cols.append(
+            SqlColumn(
+                column_name,
+                "INTEGER" if form.unit == "boolean" else "REAL",
+                form.field,
+                unit,
+                meaning=SEMANTICS.get((mid, form.field), {}).get("meaning"),
+                unit_status=metric_unit_status(mid, form.field, unit),
+            )
+        )
+    return cols
+
+
+def _add_scale_categories(result, names):
     if names & {key[0] for key in scales()}:
         columns = (
             "scale_id",
@@ -629,6 +684,9 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
             "none",
             "scale_categories",
         )
+
+
+def _mark_non_measurement_columns(result):
     for name, dataset in result.items():
         non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
         result[name] = replace(
@@ -640,6 +698,9 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                 for column in dataset.columns
             ),
         )
+
+
+def _add_raw_datasets(result, schemas, names):
     for mid in sorted(names):
         name = "raw_" + sha256(mid.encode("utf-8")).hexdigest()
         result[name] = SqlDataset(
@@ -660,4 +721,18 @@ def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dic
                 and len(path := field.get("path", [])) == 1
             ),
         )
+
+
+def build_sql_datasets(schemas, names, *, manifest_id: str | None = None) -> dict[str, SqlDataset]:
+    if manifest_id is not None:
+        names &= {manifest_id}
+    result = {}
+    for mid in sorted(names):
+        prefix = _table_prefix(mid)
+        _add_document_and_interval_datasets(result, mid, prefix)
+        _add_scalar_dataset(result, schemas, mid, prefix)
+        _add_form_datasets(result, schemas, mid, prefix)
+    _add_scale_categories(result, names)
+    _mark_non_measurement_columns(result)
+    _add_raw_datasets(result, schemas, names)
     return result

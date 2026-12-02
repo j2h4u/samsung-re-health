@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -47,14 +48,10 @@ def test_historical_calendar_alignment(group_by, expected):
     assert all(b["count"] == 0 for b in buckets)
 
 
-def test_cap_before_consuming_measurements():
-    def forbidden():
-        raise AssertionError("must not read records")
-        yield
-
+def test_cap_before_consuming_measurements() -> None:
     with pytest.raises(UsageError, match="larger group_by or narrower range"):
         grouped_analysis(
-            forbidden(),
+            iter(lambda: pytest.fail("must not read records"), None),
             since_ms=ms("2024-01-01T00:00:00"),
             until_ms=ms("2024-05-01T00:00:00"),
             group_by="day",
@@ -78,7 +75,6 @@ def test_year_buckets_use_local_january_first():
 
 def test_mcp_grouped_scalar_and_invalid_field(tmp_path):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig
     from samsung_health_cloud.cache import HealthCache
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
@@ -117,7 +113,6 @@ def test_grouped_nested_analysis_reports_unreadable_records(tmp_path):
     import json
 
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
     from samsung_health_cloud.cache import HealthCache
 
@@ -168,7 +163,6 @@ def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field,
     from datetime import UTC
 
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig
     from samsung_health_cloud.cache import HealthCache
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
@@ -177,7 +171,7 @@ def test_mcp_daily_dates_in_negative_offset(tmp_path, group_by, manifest, field,
     seed_published_catalog(path)
     cache = HealthCache(path)
     if "advanced_glycation" in manifest:
-        with cache._connect() as db:
+        with closing(cache._connect()) as db, db:
             db.execute("INSERT INTO manifests VALUES (?, ?, ?, ?)", (manifest, 1, 1, ""))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -221,7 +215,6 @@ def test_alert_points_outside_parent_are_analyzed(tmp_path):
     import json
 
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
     from samsung_health_cloud.cache import HealthCache
 
@@ -229,7 +222,7 @@ def test_alert_points_outside_parent_are_analyzed(tmp_path):
     seed_published_catalog(path)
     manifest = "com.samsung.shealth.alerted_heart_rate"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     parent = ms("2024-01-01T12:00:00")
     point = ms("2024-01-03T12:00:00")
@@ -265,7 +258,6 @@ def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
     import json
 
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
     from samsung_health_cloud.cache import HealthCache
 
@@ -273,7 +265,7 @@ def test_calories_grouped_preserves_zero_on_samsung_date(tmp_path):
     seed_published_catalog(path)
     manifest = "com.samsung.shealth.calories_burned"
     cache = HealthCache(path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
     registry.parent.mkdir(exist_ok=True)

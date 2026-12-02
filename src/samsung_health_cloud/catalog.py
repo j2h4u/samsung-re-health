@@ -45,7 +45,7 @@ class CatalogStore:
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-            os.chmod(self.path, 0o600)
+            Path(temporary).replace(self.path)
+            Path(self.path).chmod(0o600)
         finally:
             temporary.unlink(missing_ok=True)

@@ -12,7 +12,7 @@ from .stored_payloads import decode_payload
 @dataclass(frozen=True)
 class RelativeTable:
     source: str
-    columns: tuple[tuple[str, str, str, str | None], ...]
+    columns: tuple[tuple[str, str, str | None, str | None], ...]
     anchor_source: str = "start_time"
     anchor_label: str = "session_start_ms"
 
@@ -159,70 +159,13 @@ def relative_rows(name, record):
     if not isinstance(payload, dict):
         raise UnreadableMeasurementPayload
     if name in ("activity_day_intervals", "activity_day_units"):
-        intervals = name == "activity_day_intervals"
-        collection = payload.get("mActivityList" if intervals else "mUnitDataList")
-        if collection is None:
-            return
-        for index, item in enumerate(_list(collection)):
-            if not isinstance(item, dict):
-                continue
-            keys = (
-                ("mStartTime", "mEndTime", "mDuration")
-                if intervals
-                else ("mStartTime", "mTimeUnit")
-            )
-            values = tuple(item.get(key) for key in keys)
-            if any(type(value) is not int or value < 0 or value > 86_400_000 for value in values):
-                continue
-            if intervals and (values[1] <= values[0] or values[2] != values[1] - values[0]):
-                continue
-            if not intervals and (values[1] == 0 or values[0] + values[1] > 86_400_000):
-                continue
-            yield index, *values
+        yield from _activity_rows(name, payload)
         return
     if name == "stress_calibration_bins":
-        version = payload.get("version")
-        base_hr, decay_time = record.get("base_hr"), record.get("decay_time")
-        if type(version) is not int or any(
-            value is not None and type(value) is not int for value in (base_hr, decay_time)
-        ):
-            raise UnreadableMeasurementPayload
-        for series in ("values", "pwa"):
-            if series == "pwa" and series not in payload:
-                continue
-            for index, value in enumerate(_list(payload.get(series))):
-                if type(value) is not int:
-                    raise UnreadableMeasurementPayload
-                yield series, index, value, version, base_hr, decay_time
+        yield from _stress_rows(payload, record)
         return
     if name == "ecg_samples":
-        frequency = record.get("sample_frequency")
-        values = _list(payload.get("chart_values"))
-        step = None
-        try:
-            if (
-                not is_measurement_number(frequency)
-                or not math.isfinite(float(frequency))
-                or frequency <= 0
-            ):
-                frequency = None
-            elif math.isfinite(1000 / frequency):
-                start, end = record.get("start_time"), record.get("end_time")
-                if (
-                    type(record.get("sample_count")) is int
-                    and record["sample_count"] == len(values)
-                    and type(start) is int
-                    and type(end) is int
-                    and abs((end - start) - len(values) * 1000 / frequency) <= 1000 / frequency
-                ):
-                    step = 1000 / frequency
-        except OverflowError:
-            if type(frequency) is int and frequency.bit_length() > 1023:
-                frequency = None
-        for index, value in enumerate(values):
-            if not is_measurement_number(value):
-                raise UnreadableMeasurementPayload
-            yield index, value, frequency, index * step if step is not None else None
+        yield from _ecg_rows(payload, record)
         return
     for service_index, service in enumerate(_list(payload.get("data"))):
         if not isinstance(service, dict):
@@ -241,3 +184,69 @@ def relative_rows(name, record):
                     point["interval_group"],
                     point["interval_type"],
                 )
+
+
+def _activity_rows(name, payload):
+    intervals = name == "activity_day_intervals"
+    collection = payload.get("mActivityList" if intervals else "mUnitDataList")
+    if collection is None:
+        return
+    for index, item in enumerate(_list(collection)):
+        if not isinstance(item, dict):
+            continue
+        keys = ("mStartTime", "mEndTime", "mDuration") if intervals else ("mStartTime", "mTimeUnit")
+        values = tuple(item.get(key) for key in keys)
+        if any(type(value) is not int or value < 0 or value > 86_400_000 for value in values):
+            continue
+        if intervals and (values[1] <= values[0] or values[2] != values[1] - values[0]):
+            continue
+        if not intervals and (values[1] == 0 or values[0] + values[1] > 86_400_000):
+            continue
+        yield index, *values
+    return
+
+
+def _stress_rows(payload, record):
+    version = payload.get("version")
+    base_hr, decay_time = record.get("base_hr"), record.get("decay_time")
+    if type(version) is not int or any(
+        value is not None and type(value) is not int for value in (base_hr, decay_time)
+    ):
+        raise UnreadableMeasurementPayload
+    for series in ("values", "pwa"):
+        if series == "pwa" and series not in payload:
+            continue
+        for index, value in enumerate(_list(payload.get(series))):
+            if type(value) is not int:
+                raise UnreadableMeasurementPayload
+            yield series, index, value, version, base_hr, decay_time
+
+
+def _ecg_rows(payload, record):
+    frequency = record.get("sample_frequency")
+    values = _list(payload.get("chart_values"))
+    step = None
+    try:
+        if (
+            not is_measurement_number(frequency)
+            or not math.isfinite(float(frequency))
+            or frequency <= 0
+        ):
+            frequency = None
+        elif math.isfinite(1000 / frequency):
+            start, end = record.get("start_time"), record.get("end_time")
+            if (
+                type(record.get("sample_count")) is int
+                and record["sample_count"] == len(values)
+                and type(start) is int
+                and type(end) is int
+                and abs((end - start) - len(values) * 1000 / frequency) <= 1000 / frequency
+            ):
+                step = 1000 / frequency
+    except OverflowError:
+        if type(frequency) is int and frequency.bit_length() > 1023:
+            frequency = None
+    for index, value in enumerate(values):
+        if not is_measurement_number(value):
+            raise UnreadableMeasurementPayload
+        yield index, value, frequency, index * step if step is not None else None

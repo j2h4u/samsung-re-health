@@ -129,32 +129,7 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
     if payload is None:
         return
     if forms[0].shape == "summary":
-        axis = record.get("start_time")
-        if not is_epoch_millis(axis) or not since_ms <= axis <= until_ms:
-            return
-        for service in payload["data"]:
-            if not isinstance(service, dict) or service.get("service_name") != "Myotest":
-                continue
-            metrics = service.get("advanced_metrics")
-            if not isinstance(metrics, list):
-                continue
-            values = {
-                metric.get("data_type"): metric.get("overall_score")
-                for metric in metrics
-                if isinstance(metric, dict)
-            }
-            projected = tuple(
-                v if is_measurement_number(v := values.get(form.selector)) else None
-                for form in forms
-            )
-            if any(v is not None for v in projected):
-                yield (
-                    record_id,
-                    axis,
-                    datetime.fromtimestamp(axis / 1000, timezone).date().isoformat(),
-                    record_id,
-                    *projected,
-                )
+        yield from _summary_rows(forms, payload, record, record_id, since_ms, until_ms, timezone)
         return
     category_fields = [
         (form.value_key, scale)
@@ -212,6 +187,35 @@ def _nested_rows(dataset, record, record_id, since_ms, until_ms, timezone, regis
                         value,
                     )
             yield (*prefix, *projected, *categories)
+
+
+def _summary_rows(forms, payload, record, record_id, since_ms, until_ms, timezone):
+    axis = record.get("start_time")
+    if not is_epoch_millis(axis) or not since_ms <= axis <= until_ms:
+        return
+    for service in payload["data"]:
+        if not isinstance(service, dict) or service.get("service_name") != "Myotest":
+            continue
+        metrics = service.get("advanced_metrics")
+        if not isinstance(metrics, list):
+            continue
+        values = {
+            metric.get("data_type"): metric.get("overall_score")
+            for metric in metrics
+            if isinstance(metric, dict)
+        }
+        projected = tuple(
+            v if is_measurement_number(v := values.get(form.selector)) else None for form in forms
+        )
+        if any(v is not None for v in projected):
+            yield (
+                record_id,
+                axis,
+                datetime.fromtimestamp(axis / 1000, timezone).date().isoformat(),
+                record_id,
+                *projected,
+            )
+    return
 
 
 def _interval_row(dataset, record, record_id, since_ms, until_ms, timezone, classify):
@@ -294,6 +298,104 @@ def _document_row(
         value = record.get(key)
         return value if type(value) is int else None
 
+    if dataset.name in ("sleep_coaching_sessions", "sleep_coaching_missions", "cycle_predictions"):
+        return _dated_document_row(dataset, record, record_id, start, end, session_bounds, integer)
+    axis_field = (
+        "date"
+        if dataset.name == "best_records"
+        else "create_time"
+        if dataset.name == "com_samsung_shealth_exercise_route_scalars"
+        else "start_time"
+    )
+    axis = record.get(axis_field)
+    if not is_epoch_millis(axis) or not start <= axis <= end:
+        return None
+    day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
+    if dataset.name == "exercise_heart_rate_thresholds":
+        return _heart_rate_threshold_row(record, record_id, axis, day)
+    if dataset.name == "exercise_hr_zone_settings":
+        activity_type = record.get("exercise_id")
+        return (
+            record_id,
+            axis,
+            day,
+            activity_type
+            if isinstance(activity_type, str)
+            and activity_type.isascii()
+            and activity_type.isdecimal()
+            else None,
+            integer("version"),
+            integer("zone_type"),
+        )
+    if dataset.name == "com_samsung_shealth_exercise_route_scalars":
+        return (
+            record_id,
+            axis,
+            day,
+            *(
+                value if is_measurement_number(value := record.get(field)) else None
+                for field in (
+                    "distance",
+                    "duration",
+                    "altitude_gain",
+                    "altitude_loss",
+                    "mean_grade",
+                )
+            ),
+        )
+    if dataset.name == "exercise_photos":
+        parent = record.get("exercise_id")
+        image = record.get("__image_blob")
+        return (
+            record_id,
+            opaque_id(EXERCISE, parent) if isinstance(parent, str) and parent else None,
+            axis,
+            day,
+            int(isinstance(image, str) and bool(image)),
+        )
+    if dataset.name == "mood_entries":
+        return (record_id, axis, day, integer("mood_type"), integer("is_ai_generated"))
+    parent = record.get("source_id")
+    value = record.get("value")
+    return (
+        record_id,
+        axis,
+        day,
+        integer("type"),
+        integer("extra_type"),
+        value if is_measurement_number(value) else None,
+        opaque_id(EXERCISE, parent) if exercise_linked else None,
+    )
+
+
+def _heart_rate_threshold_row(record, record_id, axis, day):
+    source = record.get("sensing_status")
+    if source is None:
+        return None
+    payload = decode_payload(source)
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid sensing status")
+    heart_rate = payload.get("heart_rate")
+    if heart_rate is None:
+        return None
+    if not isinstance(heart_rate, dict):
+        raise ValueError("Invalid heart rate thresholds")
+    values = tuple(
+        value if type(value := heart_rate.get(key)) is int and -(2**63) <= value < 2**63 else None
+        for key in ("type", "at", "ant", "max_hr_custom", "max_hr_auto", "rhr")
+    )
+    valid = heart_rate.get("is_valid")
+    return (
+        record_id,
+        axis,
+        day,
+        record_id,
+        *values,
+        int(valid) if type(valid) is bool else None,
+    )
+
+
+def _dated_document_row(dataset, record, record_id, start, end, session_bounds, integer):
     if dataset.name == "sleep_coaching_sessions":
         first, last = record.get("start_date"), record.get("end_date")
         first_day, last_day = _utc_day(first), _utc_day(last)
@@ -348,97 +450,7 @@ def _document_row(
             integer("ovulation_status"),
             integer("is_menstrual_cycle_completed"),
         )
-    axis_field = (
-        "date"
-        if dataset.name == "best_records"
-        else "create_time"
-        if dataset.name == "com_samsung_shealth_exercise_route_scalars"
-        else "start_time"
-    )
-    axis = record.get(axis_field)
-    if not is_epoch_millis(axis) or not start <= axis <= end:
-        return None
-    day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
-    if dataset.name == "exercise_heart_rate_thresholds":
-        source = record.get("sensing_status")
-        if source is None:
-            return None
-        payload = decode_payload(source)
-        if not isinstance(payload, dict):
-            raise ValueError("Invalid sensing status")
-        heart_rate = payload.get("heart_rate")
-        if heart_rate is None:
-            return None
-        if not isinstance(heart_rate, dict):
-            raise ValueError("Invalid heart rate thresholds")
-        values = tuple(
-            value
-            if type(value := heart_rate.get(key)) is int and -(2**63) <= value < 2**63
-            else None
-            for key in ("type", "at", "ant", "max_hr_custom", "max_hr_auto", "rhr")
-        )
-        valid = heart_rate.get("is_valid")
-        return (
-            record_id,
-            axis,
-            day,
-            record_id,
-            *values,
-            int(valid) if type(valid) is bool else None,
-        )
-    if dataset.name == "exercise_hr_zone_settings":
-        activity_type = record.get("exercise_id")
-        return (
-            record_id,
-            axis,
-            day,
-            activity_type
-            if isinstance(activity_type, str)
-            and activity_type.isascii()
-            and activity_type.isdecimal()
-            else None,
-            integer("version"),
-            integer("zone_type"),
-        )
-    if dataset.name == "com_samsung_shealth_exercise_route_scalars":
-        return (
-            record_id,
-            axis,
-            day,
-            *(
-                value if is_measurement_number(value := record.get(field)) else None
-                for field in (
-                    "distance",
-                    "duration",
-                    "altitude_gain",
-                    "altitude_loss",
-                    "mean_grade",
-                )
-            ),
-        )
-    if dataset.name == "exercise_photos":
-        parent = record.get("exercise_id")
-        image = record.get("__image_blob")
-        return (
-            record_id,
-            opaque_id(EXERCISE, parent) if isinstance(parent, str) and parent else None,
-            axis,
-            day,
-            int(isinstance(image, str) and bool(image)),
-        )
-    if dataset.name == "mood_entries":
-        return (record_id, axis, day, integer("mood_type"), integer("is_ai_generated"))
-    parent = record.get("source_id")
-    value = record.get("value")
-    return (
-        record_id,
-        axis,
-        day,
-        integer("type"),
-        integer("extra_type"),
-        value if is_measurement_number(value) else None,
-        opaque_id(EXERCISE, parent) if exercise_linked else None,
-    )
+    return None
 
 
 def document_references(dataset, record, start, end, timezone):

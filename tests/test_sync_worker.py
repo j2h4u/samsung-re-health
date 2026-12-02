@@ -3,7 +3,7 @@ import multiprocessing
 import signal
 import sqlite3
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -89,7 +89,7 @@ def test_launch_failure_keeps_run_for_recovery_without_finished_event(tmp_path, 
     store = ScheduleStore(directory / "schedule.sqlite3")
     run = store.status().active
     assert run.state == "running"
-    with sqlite3.connect(journal) as db:
+    with closing(sqlite3.connect(journal)) as db, db:
         assert db.execute("SELECT event FROM events").fetchall() == [("started",)]
     store.recover()
     assert store.claim(datetime.now(UTC)).id == run.id
@@ -134,7 +134,7 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path, monkeypatch):
         assert status["latest"]["outcome"] == "timeout"
         assert status["active"] is None
         assert status["next_slot"]
-        with sqlite3.connect(journal) as db:
+        with closing(sqlite3.connect(journal)) as db, db:
             rows = db.execute(
                 "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
             ).fetchall()
@@ -267,7 +267,7 @@ def test_successful_sync_emits_one_sanitized_lifecycle(tmp_path, monkeypatch):
             time.sleep(0.05)
         assert status["latest"]["outcome"] == "success"
         run_id = status["latest"]["id"]
-        with sqlite3.connect(journal) as db:
+        with closing(sqlite3.connect(journal)) as db, db:
             rows = db.execute(
                 "SELECT event, run_id, outcome, duration_ms, fields FROM events ORDER BY id"
             ).fetchall()

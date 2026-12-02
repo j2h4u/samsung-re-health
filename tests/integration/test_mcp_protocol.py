@@ -1,12 +1,13 @@
 import base64
 import gzip
 import json
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import (
@@ -242,7 +243,7 @@ def test_hrv_intervals_are_bounded_typed_and_private(tmp_path):
 
     manifest = "com.samsung.health.hrv"
     cache = HealthCache(tmp_path / "cache")
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 0, 1, '')", (manifest,))
     cache.upsert_documents(
         manifest,
@@ -431,6 +432,11 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
 
 
 def test_private_mcp_backend_accepts_only_tool_requests(monkeypatch):

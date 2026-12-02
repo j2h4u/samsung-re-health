@@ -59,7 +59,7 @@ def filter_records(
             continue
         data = record.get("data") if isinstance(record, dict) else None
         if not isinstance(data, dict):
-            raise ValueError("filtered record is missing a timestamp")  # noqa: TRY004
+            raise ValueError("filtered record is missing a timestamp")
         start = _number(data.get("start_time"))
         if start is None:
             start = _number(data.get("create_time"))

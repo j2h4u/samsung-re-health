@@ -109,7 +109,7 @@ class InterprocessLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.release()
 
 
@@ -209,7 +209,7 @@ class SidecarLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.release()
 
 
@@ -317,7 +317,7 @@ def secure_atomic_write(
 
     try:
         if os.name != "nt":
-            os.chmod(temp_path, file_mode)
+            Path(temp_path).chmod(file_mode)
 
         with open(temp_fd, "w", encoding="utf-8", closefd=False) as f:
             f.write(content)
@@ -327,7 +327,7 @@ def secure_atomic_write(
         os.close(temp_fd)
 
         # Atomic replace
-        os.replace(temp_path, path)
+        Path(temp_path).replace(path)
 
         # Fsync parent directory where supported
         if hasattr(os, "O_DIRECTORY") and hasattr(os, "fsync") and os.name != "nt":

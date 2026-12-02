@@ -78,7 +78,6 @@ def test_sdk_validation_and_cancellation_are_recorded(events):
 
 def test_grouped_analysis_emits_phase_stats(tmp_path, monkeypatch, events):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import HealthConfig
     from samsung_health_cloud.cache import HealthCache
 

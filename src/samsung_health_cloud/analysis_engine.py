@@ -80,26 +80,15 @@ def _validate_field(documented: dict, non_null: list) -> dict:
             "unchecked_count": len(non_null) - checked_count,
             "violation_count": violation_count,
         }
-    else:
-        return {
-            "status": "no_encoded_rule",
-            "checked_count": 0,
-            "unchecked_count": len(non_null),
-            "violation_count": 0,
-        }
+    return {
+        "status": "no_encoded_rule",
+        "checked_count": 0,
+        "unchecked_count": len(non_null),
+        "violation_count": 0,
+    }
 
 
-def _field_summary(manifest_id: str, key: str, observed: list[object], record_count: int) -> dict:
-    if (missing_value := SCALAR_MISSING_VALUES.get((manifest_id, key))) is not None:
-        observed = [None if value == missing_value else value for value in observed]
-    non_null = [value for value in observed if value is not None]
-    type_names = sorted({type(value).__name__ for value in non_null})
-    numeric = [
-        float(value)
-        for value in non_null
-        if isinstance(value, (int, float)) and not isinstance(value, bool)
-    ]
-    statistics: dict[str, object]
+def _field_statistics(key: str, non_null: list[object], numeric: list[float]) -> dict:
     if _is_sensitive_field(key):
         statistics = {"count": len(non_null), "values_redacted": True}
         with contextlib.suppress(TypeError):
@@ -139,6 +128,20 @@ def _field_summary(manifest_id: str, key: str, observed: list[object], record_co
         }
     else:
         statistics = {"count": len(non_null)}
+    return statistics
+
+
+def _field_summary(manifest_id: str, key: str, observed: list[object], record_count: int) -> dict:
+    if (missing_value := SCALAR_MISSING_VALUES.get((manifest_id, key))) is not None:
+        observed = [None if value == missing_value else value for value in observed]
+    non_null = [value for value in observed if value is not None]
+    type_names = sorted({type(value).__name__ for value in non_null})
+    numeric = [
+        float(value)
+        for value in non_null
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+    statistics = _field_statistics(key, non_null, numeric)
     result = {
         "observed_count": len(observed),
         "missing_count": record_count - len(observed),
@@ -158,22 +161,9 @@ def _field_summary(manifest_id: str, key: str, observed: list[object], record_co
     return result
 
 
-def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
-    """Provide useful numeric statistics without assuming a fixed Samsung schema."""
-    observed_keys = sorted({key for record in records for key in record})
-    fields = {
-        key: _field_summary(
-            manifest_id,
-            key,
-            [record[key] for record in records if key in record],
-            len(records),
-        )
-        for key in observed_keys
-    }
-    status_counts: dict[str, int] = defaultdict(int)
-    for field in fields.values():
-        status_counts[field["provenance"]["status"]] += 1
-    validations = [field["validation"] for field in fields.values() if "validation" in field]
+def _session_relationship_validation(
+    manifest_id: str, records: list[dict], observed_keys: list[str]
+) -> list[dict]:
     relationship_validation = []
     start_semantics = field_semantics(manifest_id, "start_time")
     end_semantics = field_semantics(manifest_id, "end_time")
@@ -206,6 +196,26 @@ def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
                 ),
             }
         )
+    return relationship_validation
+
+
+def summarize_generic(manifest_id: str, records: list[dict]) -> dict:
+    """Provide useful numeric statistics without assuming a fixed Samsung schema."""
+    observed_keys = sorted({key for record in records for key in record})
+    fields = {
+        key: _field_summary(
+            manifest_id,
+            key,
+            [record[key] for record in records if key in record],
+            len(records),
+        )
+        for key in observed_keys
+    }
+    status_counts: dict[str, int] = defaultdict(int)
+    for field in fields.values():
+        status_counts[field["provenance"]["status"]] += 1
+    validations = [field["validation"] for field in fields.values() if "validation" in field]
+    relationship_validation = _session_relationship_validation(manifest_id, records, observed_keys)
     return {
         "analysis": "generic",
         "manifest_id": manifest_id,
@@ -401,10 +411,8 @@ def summarize_exercise(rows: list[dict]) -> dict:
     }
 
 
-def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
-    """Summarize valid stages clipped to the selected sleep session."""
-    stage_names = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
-    minutes = {name: 0.0 for name in stage_names.values()}
+def _valid_sleep_stages(start: int, end: int, stages: list[dict], stage_names: dict[int, str]):
+    minutes = dict.fromkeys(stage_names.values(), 0.0)
     valid_stages: list[tuple[dict, int, float, float]] = []
     invalid_stage_values = invalid_stage_intervals = 0
     for row in stages:
@@ -433,6 +441,15 @@ def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
             continue
         valid_stages.append((row, stage_code, clipped_start, clipped_end))
         minutes[stage_names[stage_code]] += (clipped_end - clipped_start) / 60_000
+    return valid_stages, minutes, invalid_stage_values, invalid_stage_intervals
+
+
+def reconcile_sleep_stages(start: int, end: int, stages: list[dict]) -> dict:
+    """Summarize valid stages clipped to the selected sleep session."""
+    stage_names = {40001: "awake", 40002: "light", 40003: "deep", 40004: "rem"}
+    valid_stages, minutes, invalid_stage_values, invalid_stage_intervals = _valid_sleep_stages(
+        start, end, stages, stage_names
+    )
     minutes = {key: round(value, 1) for key, value in minutes.items()}
     asleep = sum(minutes[key] for key in ("light", "deep", "rem"))
     in_bed = max(0, end - start) / 60_000

@@ -1,11 +1,6 @@
-import sys
 from pathlib import Path
 
-# Add scripts directory to sys.path
-scripts_dir = Path(__file__).parent.parent.parent / "scripts"
-sys.path.insert(0, str(scripts_dir))
-
-from verify_privacy import scan_tree  # noqa: E402
+from scripts.verify_privacy import scan_tree
 
 
 def test_privacy_scanner_detects_forbidden_content(tmp_path: Path):

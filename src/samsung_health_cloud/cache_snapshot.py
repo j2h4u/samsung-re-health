@@ -100,8 +100,8 @@ def projection_snapshot(
     path: Path, *, deadline: float, timeout: float
 ) -> Iterator[ProjectionSnapshot]:
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
-    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
     try:
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         db.execute("BEGIN")
         db.execute("SELECT count(*) FROM manifests").fetchone()
         yield ProjectionSnapshot(db)

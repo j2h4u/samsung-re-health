@@ -10,7 +10,6 @@ def test_windows_import_simulation(monkeypatch):
     import importlib
 
     import samsung_health_cloud.cli
-    import samsung_health_cloud.client
     import samsung_health_cloud.exporter
     import samsung_health_cloud.file_lock
 
