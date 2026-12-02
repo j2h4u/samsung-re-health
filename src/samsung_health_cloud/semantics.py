@@ -8,7 +8,14 @@ instead of inferred medical meaning.
 
 from __future__ import annotations
 
-from .metric_forms import CARDIO_DAILY, FITNESS_INDEX, FITNESS_MISSION, HEART_HEALTH_SCORE, VITALS
+from .metric_forms import (
+    CARDIO,
+    CARDIO_DAILY,
+    FITNESS_INDEX,
+    FITNESS_MISSION,
+    HEART_HEALTH_SCORE,
+    VITALS,
+)
 from .samsung_field_dictionary import CATEGORY_SCALES
 
 COMMON = "https://developer.samsung.com/health/android/data/api-reference/com/samsung/android/sdk/healthdata/HealthConstants.Common.html"
@@ -502,6 +509,18 @@ SEMANTICS: dict[tuple[str, str], dict] = {
             ("recommend_lower_bound", "Lower bound of the recommended Daily Cardio Load"),
             ("recommend_upper_bound", "Upper bound of the recommended Daily Cardio Load"),
         )
+    },
+    **{
+        (CARDIO, field): {
+            "meaning": "Samsung recovery time; matches the daily record at the same timestamp",
+            "unit": "min",
+            "provenance": {
+                "status": "observed_local_payload",
+                "source": "22 same-time daily recovery matches, including 18 positive values; "
+                "all 512 parent values match their last binning point",
+            },
+        }
+        for field in ("recovery_time", "binning_data.recovery_time")
     },
     (CARDIO_DAILY, "recovery_time"): _registry(
         "Samsung's estimated recovery duration on this Daily Cardio Load record", unit="min"

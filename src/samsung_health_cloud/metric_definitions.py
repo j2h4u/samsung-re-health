@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from .metric_forms import DESCRIBED_FORMS, EXERCISE, FORMS, HEART_HEALTH_SCORE
+from .metric_forms import CARDIO, DESCRIBED_FORMS, EXERCISE, FORMS, HEART_HEALTH_SCORE
 from .samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
 from .semantics import ENERGY_SCORE, SEMANTICS
 
@@ -20,6 +20,12 @@ def load_registry(cache_path: Path) -> tuple[dict, str]:
 
 
 def field_selection_policy(manifest_id: str, field: str, schemas: dict) -> str:
+    if manifest_id == CARDIO and field in (
+        "training_load",
+        "recovery_time",
+        "accumulated_training_load",
+    ):
+        return "observed"
     if (manifest_id, field) in {
         ("com.samsung.health.food_info", "metric_serving_amount"),
         ("com.samsung.health.food_intake", "amount"),

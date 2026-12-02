@@ -29,7 +29,8 @@ class MetricForm:
 STRESS = "com.samsung.shealth.stress"
 HRV = "com.samsung.health.hrv"
 EXERCISE = "com.samsung.health.exercise"
-CARDIO_DAILY = "com.samsung.shealth.training_load.daily"
+CARDIO = "com.samsung.shealth.training_load"
+CARDIO_DAILY = CARDIO + ".daily"
 FITNESS_INDEX = "com.samsung.shealth.physical_fitness_score"
 FITNESS_MISSION = FITNESS_INDEX + ".mission_workout"
 SLEEP_COACHING_SESSION = "com.samsung.shealth.program.sleep_coaching.session"
@@ -101,6 +102,11 @@ FORMS = {
     )
     for key in keys
 }
+for _key in ("training_load", "recovery_time", "accumulated_training_load"):
+    _field = f"binning_data.{_key}"
+    FORMS[(CARDIO, _field)] = MetricForm(
+        _field, "points", "binning_data", _key, time_field="time_in_millis", scan_all=True
+    )
 DESCRIBED_FORMS: dict[tuple[str, str], MetricForm] = {}
 FORMS[(ACTIVITY_DAY, HOURLY_MOVEMENT)] = MetricForm(
     HOURLY_MOVEMENT,

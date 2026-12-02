@@ -825,3 +825,120 @@ def test_respiratory_outlier_flag_is_categorical(tmp_path):
     )
     assert sql["ok"], sql
     assert sql["data"]["rows"] == [[0, "not flagged"], [1, "outlier"], [1, "outlier"]]
+
+
+def test_training_load_points_and_parent_values_are_queryable(tmp_path):
+    path = tmp_path / "cache.sqlite3"
+    cache = HealthCache(path)
+    manifest = "com.samsung.shealth.training_load"
+    table = "com_samsung_shealth_training_load_binning_data_points_time_in_millis"
+    scalar_table = "com_samsung_shealth_training_load_scalars"
+    with cache._connect() as db:
+        db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    manifest: {
+                        "fields": [
+                            {"path": [field], "type": kind}
+                            for field, kind in (
+                                ("training_load", "float"),
+                                ("recovery_time", "long"),
+                                ("accumulated_training_load", "float"),
+                            )
+                        ]
+                    }
+                },
+            }
+        )
+    )
+    start = 1704067200000 - 3600000
+    t = 1704067200000
+    cache.upsert_documents(
+        manifest,
+        [
+            {
+                "data": {
+                    "start_time": start,
+                    "end_time": t + 1200000,
+                    "training_load": 1.25,
+                    "recovery_time": 30,
+                    "accumulated_training_load": 10.5,
+                    "binning_data": [
+                        {
+                            "time_in_millis": t,
+                            "training_load": 0.25,
+                            "recovery_time": 20,
+                            "accumulated_training_load": 9.5,
+                        },
+                        {
+                            "time_in_millis": t + 1200000,
+                            "training_load": 1.0,
+                            "recovery_time": 30,
+                            "accumulated_training_load": 10.5,
+                        },
+                    ],
+                }
+            }
+        ],
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+
+    def call(tool, args):
+        result = invoke_tool(server, tool, args)
+        assert result["ok"], result
+        return result["data"]
+
+    window = {"since": "2024-01-01", "until": "2024-01-01"}
+    for field, mean in (
+        ("training_load", 0.625),
+        ("recovery_time", 25),
+        ("accumulated_training_load", 10),
+    ):
+        nested = "binning_data." + field
+        detail = call("inventory", {"manifest_id": manifest, "field": nested})
+        unit = "min" if field == "recovery_time" else None
+        assert detail["unit"] == unit
+        assert detail["unit_status"] == ("known" if unit else "unknown")
+        assert detail["measurement_form"]["time_field"] == "time_in_millis"
+        result = call(
+            "analyze", {"health_type": manifest, "field": nested, "group_by": "day", **window}
+        )
+        assert result["buckets"][0]["count"] == 2
+        assert result["buckets"][0]["mean"] == mean
+    result = call(
+        "query",
+        {
+            "sql": f"SELECT time_ms, training_load, recovery_time, "
+            f"accumulated_training_load FROM {table} ORDER BY time_ms",
+            "tables": [table],
+            **window,
+        },
+    )
+    assert result["rows"] == [[t, 0.25, 20, 9.5], [t + 1200000, 1.0, 30, 10.5]]
+    result = call(
+        "query",
+        {
+            "sql": f"SELECT time_ms, training_load, recovery_time, "
+            f"accumulated_training_load FROM {scalar_table}",
+            "tables": [scalar_table],
+            "since": "2023-12-31",
+            "until": "2023-12-31",
+        },
+    )
+    assert result["rows"] == [[start, 1.25, 30, 10.5]]
+    parent = call(
+        "analyze",
+        {
+            "health_type": manifest,
+            "field": "recovery_time",
+            "group_by": "day",
+            "since": "2023-12-31",
+            "until": "2023-12-31",
+        },
+    )
+    assert parent["unit"] == "min" and parent["buckets"][0]["mean"] == 30

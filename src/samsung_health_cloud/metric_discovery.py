@@ -11,6 +11,7 @@ from .metric_definitions import (
     unit_status,
 )
 from .metric_forms import (
+    CARDIO,
     CARDIO_DAILY,
     DESCRIBED_FORMS,
     EXERCISE,
@@ -39,6 +40,7 @@ from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VAL
 GROUPS = {
     "Activity": [
         CARDIO_DAILY,
+        CARDIO,
         "com.samsung.health.exercise",
         "com.samsung.health.floors_climbed",
         "com.samsung.health.step_count",
