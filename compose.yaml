@@ -99,7 +99,7 @@ services:
       - /srv/samsung-health/.config/samsung-account:/data/.config/samsung-account
       - /srv/samsung-health/.novnc-tls:/tls:ro
     ports:
-      - "127.0.0.1:6080:6080"
+      - "${SAMSUNG_NOVNC_BIND_ADDRESS:-127.0.0.1}:6080:6080"
 
 networks:
   mcp-private-noauth:

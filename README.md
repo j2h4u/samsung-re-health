@@ -1,6 +1,6 @@
 # samsung-re-health
 
-[![CI](https://github.com/charlesbel/samsung-re-health/actions/workflows/ci.yml/badge.svg)](https://github.com/charlesbel/samsung-re-health/actions/workflows/ci.yml)
+[![CI](https://github.com/j2h4u/samsung-re-health/actions/workflows/ci.yml/badge.svg)](https://github.com/j2h4u/samsung-re-health/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/samsung-re-health.svg)](https://pypi.org/project/samsung-re-health/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
@@ -78,10 +78,10 @@ python -m pip install samsung-re-health
 python -m pip install 'samsung-re-health[mcp]'
 ```
 
-To install from source:
+To install this fork from source:
 
 ```bash
-git clone https://github.com/charlesbel/samsung-re-health.git
+git clone https://github.com/j2h4u/samsung-re-health.git
 cd samsung-re-health
 python -m pip install -e '.[dev,mcp]'
 ```

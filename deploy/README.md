@@ -1,6 +1,6 @@
 # Samsung Health on this host
 
-From the repository root on the `deploy` branch:
+Run the installation commands from the repository root on `main`.
 
 For an existing installation, disable the legacy timers and socket as described below before starting the workers.
 
@@ -47,13 +47,13 @@ after cutover.
 
 The first sync of each data type downloads a snapshot and records Samsung's checkpoint. An existing mirror goes through this step once because the previous sync did not store cloud checkpoints. Later runs fetch updates and deletions since the last saved checkpoint. Each run has a 512 MiB budget for transferred response bodies. If a run reaches the budget, a later run can continue from the last committed checkpoint.
 
-To start a temporary login session, place a certificate for the LAN IP and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
+For login from another device on the LAN, set `SAMSUNG_NOVNC_BIND_ADDRESS` to the server's LAN address in the local `.env` file at the repository root. The default is `127.0.0.1`. Place a certificate for the address and its key at `/srv/samsung-health/.novnc-tls/{cert,key}.pem`. Set `SAMSUNG_VNC_PASSWORD` to a fresh eight-character password and run:
 
 ```sh
 docker compose --profile login up -d --build --force-recreate samsung-login
 ```
 
-Open `https://127.0.0.1:6080/vnc.html` from the LAN. For a self-signed certificate, verify its SHA-256 fingerprint before accepting it. The 15-minute Samsung session begins after the first authenticated VNC connection. Complete Samsung sign-in in the displayed Chromium window and confirm the browser's external application dialog if it appears. The login service completes the callback exchange and exits.
+Open `https://<server-address>:6080/vnc.html` using the address configured above. For a self-signed certificate, verify its SHA-256 fingerprint before accepting it. The 15-minute Samsung session begins after the first authenticated VNC connection. Complete Samsung sign-in in the displayed Chromium window and confirm the browser's external application dialog if it appears. The login service completes the callback exchange and exits.
 
 A local validation failure leaves the callback available in the private account directory. Retry within the same session with `docker compose --profile login run --rm --no-deps --entrypoint samsung-re-health samsung-login auth-complete`. A callback is consumed before the request to Samsung and cannot be replayed by the CLI after that point.
 
