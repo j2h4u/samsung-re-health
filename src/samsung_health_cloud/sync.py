@@ -8,7 +8,7 @@ from . import ops_journal
 from .auth import SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
-from .exceptions import DownloadBudgetExceeded
+from .exceptions import DownloadBudgetExceeded, DuplicateSnapshotCursor, SavedSnapshotCursorRejected
 from .file_lock import SidecarLock
 from .sync_pages import EventPage as EventPage
 from .sync_pages import InvalidSyncPage as InvalidSyncPage
@@ -171,7 +171,7 @@ class CacheSynchronizer:
                     self._sync_stream(manifest, result)
                     stream_outcome = "ok"
                 except SamsungHealthCloudError as exc:
-                    if "HTTP 404" in str(exc):
+                    if not isinstance(exc, SavedSnapshotCursorRejected) and "HTTP 404" in str(exc):
                         message = "unavailable: HTTP 404"
                         self.cache.mark_synced(
                             manifest.manifest_id,
@@ -187,6 +187,10 @@ class CacheSynchronizer:
                     message = (
                         "download budget exhausted"
                         if budget_exhausted
+                        else "saved snapshot cursor rejected"
+                        if isinstance(exc, SavedSnapshotCursorRejected)
+                        else "snapshot cursor repeated"
+                        if isinstance(exc, DuplicateSnapshotCursor)
                         else "invalid cloud sync page"
                         if isinstance(exc, InvalidSyncPage)
                         else "SamsungHealthCloudError: sync failed"

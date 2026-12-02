@@ -39,3 +39,19 @@ class RateLimitError(SamsungHealthError):
 
 class DownloadBudgetExceeded(SamsungHealthError):
     """Raised when a synchronization reaches its allowed HTTP response bytes."""
+
+
+class DuplicateSnapshotCursor(SamsungHealthError):
+    """A snapshot continuation was already accepted."""
+
+
+class DocumentRequestError(SamsungHealthError):
+    """A document request returned an HTTP error."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        super().__init__(f"document GET failed with HTTP {status_code}")
+
+
+class SavedSnapshotCursorRejected(SamsungHealthError):
+    """The upstream service rejected a saved snapshot continuation."""

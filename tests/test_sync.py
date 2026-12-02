@@ -347,3 +347,169 @@ def test_legacy_success_needs_new_terminal_confirmation(tmp_path):
     ).sync([MANIFEST], max_age_ms=1000)
     assert result["synced_manifests"] == 1
     assert cache.all_sync_status()[0]["last_successful_sync_ms"] == 10000
+
+
+def test_snapshot_cycle_across_budget_limited_runs(tmp_path, monkeypatch):
+    from samsung_health_cloud import ops_journal
+    from samsung_health_cloud.exceptions import DownloadBudgetExceeded
+
+    monkeypatch.setattr(ops_journal, "emit", lambda *args, **kwargs: None)
+    path = tmp_path / "health.sqlite"
+    for attempt, token in enumerate(("A", "B", "A"), start=1):
+
+        class Client:
+            calls = 0
+
+            def list_documents(self, *, attempt=attempt, token=token, **kwargs):
+                self.calls += 1
+                if self.calls > 1:
+                    raise DownloadBudgetExceeded("budget")
+                return {
+                    "documents": [document(f"page-{attempt}")],
+                    "pagingStartedAt": 100,
+                    "hasNext": True,
+                    "nextPageToken": token,
+                }
+
+        cache = HealthCache(path)
+        result = CacheSynchronizer(cache, Client(), cloud_authorization="test").sync(
+            [MANIFEST], force=True
+        )
+    assert result["errors"][0]["error"] == "snapshot cursor repeated"
+    assert result["written_records"] == result["fetched_records"] == 0
+    assert result["event_pages"] == result["synced_manifests"] == 0
+    assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("B", 100)
+    assert cache.checkpoint(MANIFEST.manifest_id) is None
+    assert cache.sync_status(MANIFEST.manifest_id)["unfinished"] == 1
+    assert {
+        row["datauuid"] for row in cache.records(MANIFEST.manifest_id, since_ms=0, until_ms=2000)
+    } == {"page-1", "page-2"}
+
+
+def test_generated_snapshot_cursors_across_attempts(tmp_path, monkeypatch):
+    from itertools import product
+
+    from samsung_health_cloud import ops_journal
+    from samsung_health_cloud.exceptions import DownloadBudgetExceeded
+
+    monkeypatch.setattr(ops_journal, "emit", lambda *args, **kwargs: None)
+    for index, tokens in enumerate(product(("α", "β", "γ"), repeat=3)):
+        path = tmp_path / f"generated-{index}.sqlite"
+        seen = set()
+        for token in tokens:
+
+            class Client:
+                calls = 0
+
+                def list_documents(self, *, token=token, **kwargs):
+                    self.calls += 1
+                    if self.calls > 1:
+                        raise DownloadBudgetExceeded("budget")
+                    return {
+                        "documents": [document(token)],
+                        "pagingStartedAt": 100,
+                        "hasNext": True,
+                        "nextPageToken": token,
+                    }
+
+            cache = HealthCache(path)
+            before = cache.snapshot_progress(MANIFEST.manifest_id, 5)
+            result = CacheSynchronizer(cache, Client(), cloud_authorization="secret").sync(
+                [MANIFEST], force=True
+            )
+            if token in seen:
+                assert result["errors"][0]["error"] == "snapshot cursor repeated"
+                assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == before
+            else:
+                seen.add(token)
+                assert result["errors"][0]["error"] == "download budget exhausted"
+                assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == (token, 100)
+            assert cache.total_records() == len(seen)
+
+
+def test_legacy_cursor_and_transaction_rollback(tmp_path):
+    import sqlite3
+
+    from samsung_health_cloud.exceptions import DuplicateSnapshotCursor
+
+    cache = HealthCache(tmp_path / "health.sqlite")
+    with cache._connect() as db:
+        db.execute("INSERT INTO sync_snapshots VALUES (?, 5, 'old', 100)", (MANIFEST.manifest_id,))
+    with pytest.raises(DuplicateSnapshotCursor):
+        cache.snapshot_page(MANIFEST.manifest_id, 5, [document("bad")], 100, "old")
+    with cache._connect() as db:
+        db.execute(
+            "CREATE TRIGGER reject_progress BEFORE UPDATE ON sync_snapshots BEGIN SELECT RAISE(ABORT, 'test'); END"
+        )
+        db.execute(
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON sync_snapshots BEGIN SELECT RAISE(ABORT, 'test'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        cache.snapshot_page(MANIFEST.manifest_id, 5, [document("bad")], 100, "new")
+    assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("old", 100)
+    assert cache.total_records() == 0
+    with cache._connect() as db:
+        assert db.execute("SELECT count(*) FROM sync_snapshot_cursors").fetchone()[0] == 0
+        db.execute("DROP TRIGGER reject_insert")
+        db.execute("DROP TRIGGER reject_progress")
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, "new")
+    with pytest.raises(DuplicateSnapshotCursor):
+        cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, "old")
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, None)
+    with cache._connect() as db:
+        assert db.execute("SELECT count(*) FROM sync_snapshot_cursors").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("status", [400, 404, 410])
+def test_saved_cursor_rejection_retains_progress_and_retries(tmp_path, monkeypatch, status):
+    from samsung_health_cloud import ops_journal
+    from samsung_health_cloud.exceptions import DocumentRequestError
+
+    monkeypatch.setattr(ops_journal, "emit", lambda *args, **kwargs: None)
+    cache = HealthCache(tmp_path / "health.sqlite")
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [document("one")], 100, "secret-cursor")
+
+    class Client:
+        def list_documents(self, **kwargs):
+            assert kwargs["page_token"] == "secret-cursor"
+            raise DocumentRequestError(status)
+
+    for _ in range(2):
+        result = CacheSynchronizer(cache, Client(), cloud_authorization="secret").sync([MANIFEST])
+        assert result["errors"][0]["error"] == "saved snapshot cursor rejected"
+        assert result["unavailable_manifests"] == 0
+        assert "secret" not in repr(result)
+        assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("secret-cursor", 100)
+        assert cache.total_records() == 1
+
+
+def test_cursor_history_is_replaced_for_new_snapshot(tmp_path):
+    cache = HealthCache(tmp_path / "health.sqlite")
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [], 100, "A")
+    cache.snapshot_page(MANIFEST.manifest_id, 6, [], 100, "A")
+    assert cache.snapshot_progress(MANIFEST.manifest_id, 6) == ("A", 100)
+
+
+def test_newly_saved_cursor_rejection_is_not_unavailable(tmp_path, monkeypatch):
+    from samsung_health_cloud import ops_journal
+    from samsung_health_cloud.exceptions import DocumentRequestError
+
+    monkeypatch.setattr(ops_journal, "emit", lambda *args, **kwargs: None)
+    cache = HealthCache(tmp_path / "health.sqlite")
+
+    class Client:
+        def list_documents(self, **kwargs):
+            if kwargs["page_token"] is not None:
+                raise DocumentRequestError(404)
+            return {
+                "documents": [document("one")],
+                "pagingStartedAt": 100,
+                "hasNext": True,
+                "nextPageToken": "next",
+            }
+
+    result = CacheSynchronizer(cache, Client(), cloud_authorization="test").sync([MANIFEST])
+    assert result["errors"][0]["error"] == "saved snapshot cursor rejected"
+    assert result["unavailable_manifests"] == 0
+    assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("next", 100)
+    assert cache.total_records() == 1

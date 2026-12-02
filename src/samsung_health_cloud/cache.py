@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from .cache_snapshot import projection_snapshot
-from .exceptions import SamsungHealthCloudError
+from .exceptions import DuplicateSnapshotCursor, SamsungHealthCloudError
 from .file_lock import SidecarLock, lock_is_held
 from .metric_forms import SCALAR_TIME_FIELDS
 from .models import ManifestInfo, document_id
@@ -69,6 +70,10 @@ class HealthCache:
                 CREATE TABLE IF NOT EXISTS sync_snapshots (
                     manifest_id TEXT PRIMARY KEY, schema_revision INTEGER NOT NULL,
                     page_token TEXT NOT NULL, started INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sync_snapshot_cursors (
+                    manifest_id TEXT NOT NULL, digest BLOB NOT NULL,
+                    PRIMARY KEY (manifest_id, digest)
                 );
                 CREATE TABLE IF NOT EXISTS sync_state (
                     manifest_id TEXT PRIMARY KEY,
@@ -344,6 +349,28 @@ class HealthCache:
         next_token: str | None,
     ) -> int:
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute(
+                "SELECT schema_revision, page_token, started FROM sync_snapshots WHERE manifest_id = ?",
+                (manifest_id,),
+            ).fetchone()
+            if previous and (previous[0], previous[2]) == (schema_revision, started):
+                db.execute(
+                    "INSERT OR IGNORE INTO sync_snapshot_cursors VALUES (?, ?)",
+                    (manifest_id, hashlib.sha256(previous[1].encode("utf-8")).digest()),
+                )
+            else:
+                db.execute(
+                    "DELETE FROM sync_snapshot_cursors WHERE manifest_id = ?", (manifest_id,)
+                )
+            if next_token:
+                digest = hashlib.sha256(next_token.encode("utf-8")).digest()
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO sync_snapshot_cursors VALUES (?, ?)",
+                    (manifest_id, digest),
+                ).rowcount
+                if not inserted:
+                    raise DuplicateSnapshotCursor("duplicate snapshot cursor")
             written = self._upsert_documents(db, manifest_id, documents)
             if next_token:
                 db.execute(
@@ -356,6 +383,9 @@ class HealthCache:
                     (manifest_id, started, schema_revision),
                 )
                 db.execute("DELETE FROM sync_snapshots WHERE manifest_id = ?", (manifest_id,))
+                db.execute(
+                    "DELETE FROM sync_snapshot_cursors WHERE manifest_id = ?", (manifest_id,)
+                )
             return written
 
     def apply_events(

@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .auth import SamsungHealthCloudError, safe_http_call, validate_response_url
-from .exceptions import DownloadBudgetExceeded
+from .exceptions import DocumentRequestError, DownloadBudgetExceeded
 from .models import DeviceProfile
 from .scsp import APP_VERSION
 
@@ -197,7 +197,7 @@ class CloudDataClient:
         if getattr(response, "history", None) or response.is_redirect:
             raise SamsungHealthCloudError("document GET redirect not allowed")
         if response.status_code != 200:
-            raise SamsungHealthCloudError(f"document GET failed with HTTP {response.status_code}")
+            raise DocumentRequestError(response.status_code)
         try:
             payload = response.json()
         except ValueError as exc:

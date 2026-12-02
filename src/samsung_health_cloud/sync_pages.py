@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .exceptions import SamsungHealthCloudError
+from .exceptions import DocumentRequestError, SamsungHealthCloudError, SavedSnapshotCursorRejected
 from .models import ManifestInfo, document_id
 
 
@@ -18,7 +18,7 @@ class SnapshotPage:
     next_token: str | None
 
     @classmethod
-    def parse(cls, page: dict, started: int | None, seen_tokens: set[str]) -> SnapshotPage:
+    def parse(cls, page: dict, started: int | None) -> SnapshotPage:
         documents = page.get("documents")
         timestamp = page.get("pagingStartedAt")
         has_next = page.get("hasNext")
@@ -35,7 +35,7 @@ class SnapshotPage:
         ):
             raise InvalidSyncPage("invalid snapshot page")
         token = page.get("nextPageToken") if has_next else None
-        if has_next and (not isinstance(token, str) or not token or token in seen_tokens):
+        if has_next and (not isinstance(token, str) or not token):
             raise InvalidSyncPage("invalid snapshot pagination")
         return cls(documents, timestamp, token)
 
@@ -98,21 +98,24 @@ def snapshot_pages(
     data_client, manifest: ManifestInfo, authorization: str, progress: tuple[str, int] | None
 ) -> Iterator[SnapshotPage]:
     token, started = progress if progress else (None, None)
-    seen_tokens = {token} if token else set()
     while True:
-        page = data_client.list_documents(
-            manifest_id=manifest.manifest_id,
-            schema_revision=manifest.schema_revision,
-            cloud_authorization=authorization,
-            limit=1000,
-            page_token=token,
-        )
-        snapshot = SnapshotPage.parse(page, started, seen_tokens)
+        try:
+            page = data_client.list_documents(
+                manifest_id=manifest.manifest_id,
+                schema_revision=manifest.schema_revision,
+                cloud_authorization=authorization,
+                limit=1000,
+                page_token=token,
+            )
+        except DocumentRequestError as exc:
+            if token is not None and exc.status_code in (400, 404, 410):
+                raise SavedSnapshotCursorRejected("saved snapshot cursor rejected") from exc
+            raise
+        snapshot = SnapshotPage.parse(page, started)
         yield snapshot
         if snapshot.next_token is None:
             return
         started = snapshot.started
-        seen_tokens.add(snapshot.next_token)
         token = snapshot.next_token
 
 
