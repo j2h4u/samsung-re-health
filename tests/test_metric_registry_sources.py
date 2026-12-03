@@ -171,7 +171,7 @@ def test_7z_archive_names_only_and_member_limit(
     archives = tmp_path / "archives"
     archives.mkdir()
 
-    subprocess.run(
+    subprocess.run(  # noqa: S603 - Build a synthetic archive with the resolved 7-Zip executable.
         [binary, "a", str(archives / "samsunghealth_export.7z"), str(source)],
         check=True,
         stdout=subprocess.DEVNULL,

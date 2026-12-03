@@ -72,13 +72,13 @@ def test_stored_stream_without_description_is_discoverable_and_queryable(tmp_pat
         if table.get("source") == "raw_record"
     )
     name = table["name"]
-    assert isinstance(name, str)
+    assert name == "raw_161136f1dbae96493b16895a463becbd6c371bda6062071b29e4ebc5753427aa"
     result = invoke_tool(
         server,
         "query",
         # Missing source timestamps still allow the record to be queried.
         {
-            "sql": f"SELECT start_time_ms, json_extract(data, '$.goal_value'), json_extract(data, '$.goal_type_id'), json_extract(data, '$.intensity'), json_extract(item.value, '$.value'), json_extract(item.value, '$.deviceUuid'), json_extract(data, '$.authorization') FROM {name}, json_each(data, '$.options') AS item",
+            "sql": "SELECT start_time_ms, json_extract(data, '$.goal_value'), json_extract(data, '$.goal_type_id'), json_extract(data, '$.intensity'), json_extract(item.value, '$.value'), json_extract(item.value, '$.deviceUuid'), json_extract(data, '$.authorization') FROM raw_161136f1dbae96493b16895a463becbd6c371bda6062071b29e4ebc5753427aa, json_each(data, '$.options') AS item",
             "tables": [name],
             "since": "2024-01-01",
             "until": "2024-01-01",

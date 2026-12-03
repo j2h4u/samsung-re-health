@@ -88,7 +88,7 @@ class ToolContracts:
             return error_envelope("invalid_arguments", str(exc))
         except SamsungHealthError as exc:
             return error_envelope("health_error", str(exc))
-        except Exception:
+        except Exception:  # noqa: BLE001 - Keep unexpected tool errors private.
             return error_envelope(
                 "internal_error", "An internal error occurred during tool execution."
             )

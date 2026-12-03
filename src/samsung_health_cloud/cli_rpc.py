@@ -82,7 +82,8 @@ class _Handler(BaseHTTPRequestHandler):
         env = os.environ.copy()
         env.pop("SAMSUNG_HEALTH_CLI_SOCKET", None)
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            result = subprocess.run(
+            # The private socket can pass CLI arguments to this fixed Python module.
+            result = subprocess.run(  # noqa: S603
                 [sys.executable, "-m", "samsung_health_cloud.cli", *argv],
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,

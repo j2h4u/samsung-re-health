@@ -227,7 +227,7 @@ def export_all(
             )
             summary["exported_manifests"] += 1
             summary["total_records"] += res.record_count
-        except Exception as exc:  # Isolate each manifest export failure.
+        except Exception as exc:  # noqa: BLE001 - Isolate each manifest export failure.
             summary["failed_manifests"] += 1
             if isinstance(exc, DownloadBudgetExceeded):
                 message = "download budget exhausted"

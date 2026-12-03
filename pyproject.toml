@@ -150,6 +150,7 @@ ignore = ["E501", "UP007", "UP035", "ISC001"]
 "scripts/qa_package.py" = ["S603", "S607"]
 "scripts/qa_release_metadata.py" = ["S603", "S607"]
 "scripts/qa_runtime.py" = ["S603", "S607"]
+"scripts/smoke_wheel_mcp.py" = ["S603"]
 "scripts/validate_pr_commits.py" = ["S603"]
 "tests/qa/test_crap_local_classes.py" = ["S102"]
 
@@ -241,7 +242,8 @@ forbidden_modules = ["samsung_health_cloud.cli", "samsung_health_cloud.mcp_serve
 paths = ["src", "deploy", "scripts", "tests", "pyproject.toml", "Justfile", ".github/workflows"]
 
 [tool.samsung_re_health.suppressions.baseline]
-noqa = 0
+# 15 production sites and 4 test sites. See docs/qa.md.
+noqa = 19
 type_ignore = 0
 pyright = 0
 pylint = 0

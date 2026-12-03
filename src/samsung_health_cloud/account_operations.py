@@ -102,7 +102,7 @@ def install_account_handler(master_path: str | Path | None = None) -> dict[str, 
     xdg_mime = shutil.which("xdg-mime")
     if not xdg_mime:
         raise StateError("xdg-mime is required to install the callback handler")
-    subprocess.run(
+    subprocess.run(  # noqa: S603 - Resolved xdg-mime with the fixed callback association.
         [xdg_mime, "default", desktop.name, "x-scheme-handler/ms-app"],
         check=True,
         stdout=subprocess.DEVNULL,

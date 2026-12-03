@@ -202,31 +202,9 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     assert _object(call("inventory", {}))["records"] == 1
     assert _object(call("inventory", {"manifest_id": "weight"}))["records"] == 1
     assert (
-        _object(
-            _array(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(
-                                    _object(
-                                        _object(
-                                            _object(
-                                                _object(
-                                                    _object(
-                                                        call("inventory", {"query": "energy score"})
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )["matches"]
-            )[0]
-        )["field"]
+        _object(_array(_object(call("inventory", {"query": "energy score"}))["matches"])[0])[
+            "field"
+        ]
         == "total_score"
     )
     assert _object(call("inventory", {"group": "Healthcare"}))["types"] == [WEIGHT]
@@ -234,14 +212,8 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     matches = _object(call("inventory", {"query": " BODY-fat "}))["matches"]
     assert _object(call("inventory", {"query": "Body—Fat"}))["matches"] == matches
     assert (
-        _object(_array(_array(_array(_array(_array(_array(_array(_array(_array(matches)))))))))[0])[
-            "manifest_id"
-        ]
-        == WEIGHT
-        and _object(
-            _array(_array(_array(_array(_array(_array(_array(_array(_array(matches)))))))))[0]
-        )["field"]
-        == "body_fat"
+        _object(_array(matches)[0])["manifest_id"] == WEIGHT
+        and _object(_array(matches)[0])["field"] == "body_fat"
     )
     assert {_object(m)["manifest_id"] for m in _array(matches)} == {WEIGHT, "unknown.type"}
     detail = call("inventory", {"manifest_id": WEIGHT, "field": "body_fat"})
@@ -265,31 +237,13 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     ]
     record = _array(
         _object(
-            _object(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(
-                                    _object(
-                                        _object(
-                                            _object(
-                                                call(
-                                                    "read_records",
-                                                    {
-                                                        "manifest_id": "weight",
-                                                        "field": "body_fat",
-                                                        "limit": 1,
-                                                    },
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
+            call(
+                "read_records",
+                {
+                    "manifest_id": "weight",
+                    "field": "body_fat",
+                    "limit": 1,
+                },
             )
         )["records"]
     )[0]
@@ -301,52 +255,19 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     assert not _object(
         _object(
             _object(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(
-                                    _object(
-                                        _object(
-                                            _object(
-                                                _object(
-                                                    invoke_tool(
-                                                        disabled,
-                                                        "inventory",
-                                                        {
-                                                            "manifest_id": WEIGHT,
-                                                            "field": "body_fat",
-                                                        },
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
+                invoke_tool(
+                    disabled,
+                    "inventory",
+                    {
+                        "manifest_id": WEIGHT,
+                        "field": "body_fat",
+                    },
                 )
             )["data"]
         )["read_records"]
     )["available"]
     registry.unlink()
-    assert (
-        _object(
-            _object(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(_object(_object(_object(_object(call("inventory", {}))))))
-                            )
-                        )
-                    )
-                )
-            )["discovery"]
-        )["registry"]
-        == "unavailable"
-    )
+    assert _object(_object(call("inventory", {}))["discovery"])["registry"] == "unavailable"
 
 
 def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path: pathlib.Path):
@@ -415,14 +336,22 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
     assert _object(_object(total)["energy_score"])["component_fields"] == labels
     found = _object(call("inventory", {"query": "Energy Score"}))["matches"]
     assert {_object(match)["field"] for match in _array(found)} == {"total_score", *labels}
-    assert (
-        _object(_array(_array(_array(_array(_array(_array(_array(_array(_array(found)))))))))[0])[
-            "field"
-        ]
-        == "total_score"
-    )
+    assert _object(_array(found)[0])["field"] == "total_score"
     window = {"since": "2024-01-01", "until": "2024-01-02"}
-    table = "com_samsung_shealth_vitality_score_scalars"
+    sql = call(
+        "query",
+        {
+            "sql": (
+                "SELECT COUNT(sleep_score), AVG(sleep_score), "
+                "COUNT(activity_score), AVG(activity_score), "
+                "COUNT(shr_score), AVG(shr_score), COUNT(shrv_score), AVG(shrv_score) "
+                "FROM com_samsung_shealth_vitality_score_scalars"
+            ),
+            "tables": ["com_samsung_shealth_vitality_score_scalars"],
+            **window,
+        },
+    )
+    expected_sql_row: list[object] = []
     for field, label in labels.items():
         detail = call("inventory", {"manifest_id": SCORE, "field": field})
         assert _object(detail)["display_name"] == f"Energy Score: {label}"
@@ -430,18 +359,10 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
         result = call(
             "analyze", {"health_type": SCORE, "field": field, "group_by": "week", **window}
         )
-        sql = call(
-            "query",
-            {
-                # S608: field and table come from the locally registered metric fixture.
-                "sql": f"SELECT COUNT({field}), AVG({field}) FROM {table}",
-                "tables": [table],
-                **window,
-            },
-        )
-        bucket = _array(_object(result)["buckets"])[0]
-        assert _object(sql)["rows"] == [[_object(bucket)["count"], _object(bucket)["mean"]]]
-        assert _object(bucket)["count"] == (1 if field == "shrv_score" else 2)
+        bucket = _object(_array(_object(result)["buckets"])[0])
+        assert bucket["count"] == (1 if field == "shrv_score" else 2)
+        expected_sql_row.extend([bucket["count"], bucket["mean"]])
+    assert _object(sql)["rows"] == [expected_sql_row]
 
 
 def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path: pathlib.Path):
@@ -632,7 +553,7 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(
         "query",
         {
             # Identifiers come from the parametrized local schema fixture.
-            "sql": f"SELECT {', '.join(values)} FROM {table}",
+            "sql": f"SELECT {', '.join(values)} FROM {table}",  # noqa: S608
             "tables": [table],
             **window,
         },
@@ -830,31 +751,13 @@ def test_multiple_numeric_fields_and_pagination(tmp_path: pathlib.Path):
     ]
     assert _object(
         _object(
-            _object(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(
-                                    _object(
-                                        _object(
-                                            _object(
-                                                invoke_tool(
-                                                    server,
-                                                    "inventory",
-                                                    {
-                                                        "manifest_id": WEIGHT,
-                                                        "field": "body_fat_mass",
-                                                    },
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
+            invoke_tool(
+                server,
+                "inventory",
+                {
+                    "manifest_id": WEIGHT,
+                    "field": "body_fat_mass",
+                },
             )
         )["data"]
     )["field_selection"]
@@ -891,28 +794,10 @@ def test_multiple_numeric_fields_and_pagination(tmp_path: pathlib.Path):
     default = _array(
         _object(
             _object(
-                _object(
-                    _object(
-                        _object(
-                            _object(
-                                _object(
-                                    _object(
-                                        _object(
-                                            _object(
-                                                _object(
-                                                    invoke_tool(
-                                                        server,
-                                                        "read_records",
-                                                        {"manifest_id": "weight", "limit": 1},
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        )
-                    )
+                invoke_tool(
+                    server,
+                    "read_records",
+                    {"manifest_id": "weight", "limit": 1},
                 )
             )["data"]
         )["records"]

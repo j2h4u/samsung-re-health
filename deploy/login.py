@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import time
 from contextlib import ExitStack
@@ -39,7 +40,8 @@ def start_login() -> None:
         raise SystemExit("Set SAMSUNG_VNC_PASSWORD to eight ASCII characters.")
 
     password_file = home / "vnc.pass"
-    subprocess.run(
+    # x11vnc takes the validated VNC password and output path as arguments.
+    subprocess.run(  # noqa: S603
         ["/usr/bin/x11vnc", "-storepasswd", password, str(password_file)],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -79,7 +81,7 @@ def start_login() -> None:
             str(password_file),
             "-forever",
             "-afteraccept",
-            f"touch {connected}",
+            f"/usr/bin/touch {shlex.quote(str(connected))}",
         ],
         [
             "/usr/bin/websockify",
@@ -95,7 +97,8 @@ def start_login() -> None:
     with ExitStack() as stack:
         processes = []
         for command in commands:
-            process = subprocess.Popen(command)
+            # All three commands above use container-installed programs and local paths.
+            process = subprocess.Popen(command)  # noqa: S603
             stack.callback(process.terminate)
             processes.append(process)
         wait_for(connected, processes, timeout=1800)
@@ -105,7 +108,8 @@ def start_login() -> None:
             ),
             "login_url",
         )
-        if subprocess.run([*browser_command, login_url], timeout=15).returncode:
+        # auth-start validates the Samsung sign-in URL before returning it.
+        if subprocess.run([*browser_command, login_url], timeout=15).returncode:  # noqa: S603
             raise SystemExit("Unable to open the Samsung sign-in page.")
         wait_for(callback, processes, timeout=900)
         subprocess.run(["/app/.venv/bin/samsung-re-health", "auth-complete"], check=True)

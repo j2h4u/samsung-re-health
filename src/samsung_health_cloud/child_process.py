@@ -25,7 +25,7 @@ def _child(
         os._exit(1)
     try:
         sender.send(target(*args))
-    except Exception:  # Do not expose private data in the status.
+    except Exception:  # noqa: BLE001 - Report arbitrary job failures without private data.
         sender.send("error")
     finally:
         sender.close()

@@ -29,7 +29,7 @@ else:
 finally:
     db.close()
 """
-    process = subprocess.run(
+    process = subprocess.run(  # noqa: S603 - Run the local SQLite heap-limit probe in a child.
         [sys.executable, "-c", code], capture_output=True, timeout=12, check=True
     )
     assert process.stdout == b"limited\n"

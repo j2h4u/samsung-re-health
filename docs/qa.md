@@ -13,7 +13,9 @@ The QA gate follows the [Python service template at c2b35e7](https://github.com/
 
 Use `just test` or `just test-optimized` to run the existing suite. A focused gate can run independently while you work on a finding. The CI quality job runs the same five gates on Linux with Python 3.13. Separate test jobs cover Linux with Python 3.11–3.13 and macOS and Windows with Python 3.12.
 
-The suppression budget is zero for inline Ruff, Pyright and Pylint directives and for `type: ignore`. Ruff policy exceptions in `pyproject.toml` name the owning file and rule. Keep them tied to their documented purpose, such as a fixed subprocess invocation, a vendor protocol or a public API.
+The budget allows 19 rule-specific `noqa` lines, with 15 in application and deployment code and four in tests. Every line is justified where it occurs. The application and deployment exceptions preserve process launches, error isolation and redaction, SQL with validated identifiers and bound values, the Samsung redirect cipher, and the public `HealthConfig` constructor. Budgets for `type: ignore`, Pyright and Pylint directives, and file-wide Ruff comments are zero.
+
+Ruff's file-and-rule settings in `pyproject.toml` define the lint policy separately from that budget. The installed-wheel smoke runner has an `S603` exception because it starts the wheel's executables in a temporary environment as part of the test. Review the source of executables and arguments whenever an exempt subprocess adapter changes.
 
 The Compose E2E starts the normal Supervisor command and waits for the service health check. It reads a synthetic heart-rate record through Streamable HTTP MCP and exercises the installed CLI through its RPC socket. The runner validates the generated Compose configuration before it creates resources. It uses project-specific volumes, an internal network and an empty authorization fixture, and removes its own resources after the run.
 
