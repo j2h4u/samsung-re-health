@@ -88,7 +88,7 @@ class ToolContracts:
             return error_envelope("invalid_arguments", str(exc))
         except SamsungHealthError as exc:
             return error_envelope("health_error", str(exc))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - Unexpected errors may contain private health data.
             return error_envelope(
                 "internal_error", "An internal error occurred during tool execution."
             )
@@ -101,9 +101,6 @@ class ToolContracts:
         handler: Callable[..., object],
         *,
         read_only: bool = True,
-        destructive: bool = False,
-        idempotent: bool = True,
-        open_world: bool = False,
     ) -> None:
         self._tools[name] = {
             "name": name,
@@ -111,9 +108,9 @@ class ToolContracts:
             "inputSchema": input_schema,
             "annotations": {
                 "readOnlyHint": read_only,
-                "destructiveHint": destructive,
-                "idempotentHint": idempotent,
-                "openWorldHint": open_world,
+                "destructiveHint": False,
+                "idempotentHint": read_only,
+                "openWorldHint": not read_only,
             },
             "handler": handler,
         }
@@ -266,8 +263,6 @@ class ToolContracts:
             },
             handler=handlers["sync_status"],
             read_only=not refresh_enabled,
-            idempotent=not refresh_enabled,
-            open_world=refresh_enabled,
         )
 
         # 7. read_records (sensitive / bounded / opt-in)
@@ -369,9 +364,6 @@ class ToolContracts:
                 },
                 handler=handlers["sync"],
                 read_only=False,
-                destructive=False,
-                idempotent=False,
-                open_world=True,
             )
 
     # Tool implementations

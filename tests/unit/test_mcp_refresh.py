@@ -76,7 +76,7 @@ def test_refresh_socket_failure_and_timeout(
         def close(self) -> None:
             pass
 
-        def connect(self, path: str):
+        def connect(self, _path: str):
             raise TimeoutError("private detail")
 
     monkeypatch.setattr(socket, "socket", lambda *_args: TimeoutSocket())

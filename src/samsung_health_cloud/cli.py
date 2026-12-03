@@ -216,11 +216,13 @@ def _dispatch_locked(args: CliArgs, cache: HealthCache | None = None) -> tuple[o
     if args.command in ("install-handler", "account-status", "auth-start", "auth-complete"):
         return _account_command(args)
     store = StateStore(args.state)
-    if args.command == "status":
-        return _status(store), 0
-    if args.command == "doctor":
-        doc = _doctor(args.master_state, args.state, args.cache)
-        return doc, 0 if doc["ok"] else 2
+    if args.command in ("status", "doctor"):
+        if args.command == "status":
+            result, exit_code = _status(store), 0
+        else:
+            result = _doctor(args.master_state, args.state, args.cache)
+            exit_code = 0 if result["ok"] else 2
+        return result, exit_code
     if args.command == "cache-status":
         return _cache_status(args)
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
@@ -378,15 +380,16 @@ def _online_command(args: CliArgs, store: StateStore) -> tuple[object, int]:
         manifests = cast(list[ManifestInfo], manifests)
         if args.command == "analyze":
             return _online_analysis(args, cache, manifests, data_client, state)
-        if args.command == "data":
-            return _online_data(args, cache, manifests, data_client, state)
-        if args.command == "sync":
-            return _online_sync(args, cache, manifests, data_client, state)
+        if args.command in ("data", "sync"):
+            handler = _online_data if args.command == "data" else _online_sync
+            return handler(args, cache, manifests, data_client, state)
         if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
             return _online_report(args, cache, manifests, data_client, state)
-        if args.command == "read":
-            return _online_read(args, manifests, data_client, state)
-        return _online_export(args, manifests, data_client, state)
+        return (
+            _online_read(args, manifests, data_client, state)
+            if args.command == "read"
+            else _online_export(args, manifests, data_client, state)
+        )
 
 
 def _online_analysis(

@@ -20,7 +20,8 @@ def cli_socket(
     env = os.environ | {"SAMSUNG_HEALTH_CLI_SOCKET": str(path)}
     process = subprocess.Popen([sys.executable, "-m", "samsung_health_cloud.cli_rpc"], env=env)
     try:
-        for _ in range(100):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             if path.exists():
                 break
             if process.poll() is not None:

@@ -39,19 +39,22 @@ def start_login() -> None:
         raise SystemExit("Set SAMSUNG_VNC_PASSWORD to eight ASCII characters.")
 
     password_file = home / "vnc.pass"
-    subprocess.run(
-        ["x11vnc", "-storepasswd", password, str(password_file)],
+    subprocess.run(  # noqa: S603 - Fixed service executables and explicit argument vectors.
+        ["x11vnc", "-storepasswd", password, str(password_file)],  # noqa: S607 - Fixed service executables and explicit argument vectors.
         check=True,
         stdout=subprocess.DEVNULL,
     )
     password_file.chmod(0o600)
     callback = Path(
         _response_field(
-            subprocess.check_output(["samsung-re-health", "install-handler"]), "redirect_file"
+            subprocess.check_output(
+                ["samsung-re-health", "install-handler"],  # noqa: S607 - Fixed installed CLI.
+            ),
+            "redirect_file",
         )
     )
     if callback.is_file():
-        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
+        subprocess.run(["samsung-re-health", "auth-complete"], check=True)  # noqa: S607 - Fixed service executables and explicit argument vectors.
         return
     connected = home / "vnc-connected"
     connected.unlink(missing_ok=True)
@@ -92,17 +95,20 @@ def start_login() -> None:
     with ExitStack() as stack:
         processes = []
         for command in commands:
-            process = subprocess.Popen(command)
+            process = subprocess.Popen(command)  # noqa: S603 - Fixed service executables and explicit argument vectors.
             stack.callback(process.terminate)
             processes.append(process)
         wait_for(connected, processes, timeout=1800)
         login_url = _response_field(
-            subprocess.check_output(["samsung-re-health", "auth-start"]), "login_url"
+            subprocess.check_output(
+                ["samsung-re-health", "auth-start"],  # noqa: S607 - Fixed installed CLI.
+            ),
+            "login_url",
         )
-        if subprocess.run([*browser_command, login_url], timeout=15).returncode:
+        if subprocess.run([*browser_command, login_url], timeout=15).returncode:  # noqa: S603 - Fixed service executables and explicit argument vectors.
             raise SystemExit("Unable to open the Samsung sign-in page.")
         wait_for(callback, processes, timeout=900)
-        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
+        subprocess.run(["samsung-re-health", "auth-complete"], check=True)  # noqa: S607 - Fixed service executables and explicit argument vectors.
 
 
 if __name__ == "__main__":

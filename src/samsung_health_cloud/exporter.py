@@ -40,7 +40,8 @@ def _valid_continuation(complete: bool, token: object) -> bool:
 
 
 class ExportPageClient(Protocol):
-    def iter_pages(
+    # Protocol matches the public cloud pagination interface.
+    def iter_pages(  # noqa: PLR0913
         self,
         *,
         manifest_id: str,
@@ -123,7 +124,8 @@ class ExportResult:
 
 
 class JsonlExporter:
-    def export_manifest(
+    # Public exporter accepts cloud, output, and filtering options.
+    def export_manifest(  # noqa: PLR0913
         self,
         *,
         data_client: ExportPageClient,
@@ -150,7 +152,8 @@ class JsonlExporter:
                 until_ms=until_ms,
             )
 
-    def _export_locked(
+    # Locked export forwards the public export options unchanged.
+    def _export_locked(  # noqa: PLR0913
         self,
         *,
         data_client: ExportPageClient,
@@ -217,9 +220,7 @@ class JsonlExporter:
             self._save_json(state_path, state)
 
         if state["complete"] is True:
-            return self._restore_complete_export(
-                output_path, page_dir, state_path, state, page_index, record_count, page_hashes
-            )
+            return self._restore_complete_export(output_path, page_dir, state_path, state)
 
         start_page_token = state.get("next_page_token")
         for payload in data_client.iter_pages(
@@ -268,9 +269,6 @@ class JsonlExporter:
         page_dir: Path,
         state_path: Path,
         state: ExportState,
-        page_index: int,
-        record_count: int,
-        page_hashes: list[str],
     ) -> ExportResult:
         if output_path.is_symlink():
             raise SamsungHealthCloudError("export output must not be a symlink")
@@ -282,13 +280,16 @@ class JsonlExporter:
             or not output_path.exists()
             or self._sha256_file(output_path) != final_hash
         ):
-            rebuilt_hash = self._assemble(page_dir, output_path, page_index, page_hashes)
+            rebuilt_hash = self._assemble(
+                page_dir, output_path, state["page_index"], state["page_hashes"]
+            )
             state["final_sha256"] = rebuilt_hash
             self._save_json(state_path, state)
-        return ExportResult(output_path, record_count, page_index)
+        return ExportResult(output_path, state["record_count"], state["page_index"])
 
     @staticmethod
-    def _validate_state(
+    # Checkpoint validation compares every persisted export option.
+    def _validate_state(  # noqa: PLR0913
         state: dict[str, object],
         *,
         manifest: ManifestInfo,

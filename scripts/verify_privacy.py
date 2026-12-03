@@ -13,10 +13,10 @@ from contextlib import closing
 from pathlib import Path
 
 # Construct forbidden patterns dynamically to avoid self-matching
-_MAINTAINER_NAME = "".join(["her", "mes"])
-_MAINTAINER_HOME = "".join(["/ho", "me/", _MAINTAINER_NAME])
-_PERSONAL_EMAIL = "".join(["char", "les@"])
-_FORBIDDEN_MODELS = ["".join(["SM-S", "928B"]), "".join(["SM-S", "938B"])]
+_MAINTAINER_NAME = "".join(["her", "mes"])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
+_MAINTAINER_HOME = "".join(["/ho", "me/", _MAINTAINER_NAME])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
+_PERSONAL_EMAIL = "".join(["char", "les@"])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
+_FORBIDDEN_MODELS = ["".join(["SM-S", "928B"]), "".join(["SM-S", "938B"])]  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
 
 FORBIDDEN_REGEXES = [
     re.compile(re.escape(_MAINTAINER_HOME)),
@@ -90,7 +90,7 @@ def scan_git_history(repo_root: Path) -> list[str]:
     violations = []
     try:
         res = subprocess.run(
-            ["git", "log", "-p", "-n", "50", "--", "."],
+            ["git", "log", "-p", "-n", "50", "--", "."],  # noqa: S607 - Fixed git command reads the selected repository.
             cwd=repo_root,
             capture_output=True,
             text=True,

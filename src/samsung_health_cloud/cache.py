@@ -321,8 +321,10 @@ class HealthCache:
     ) -> None:
         mid = manifest.manifest_id
         for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
+            # Table names come from this fixed tuple; the manifest ID is bound.
             if db.execute(
-                f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1", (mid,)
+                f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1",  # noqa: S608
+                (mid,),
             ).fetchone():
                 raise SamsungHealthCloudError(
                     "live stream is not empty; publication requires a fresh stream"
@@ -335,7 +337,7 @@ class HealthCache:
         )
         for table in ("documents", "sync_checkpoints"):
             db.execute(
-                f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
+                f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",  # noqa: S608 - table is chosen from the fixed tuple above
                 (mid,),
             )
         db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
@@ -706,8 +708,9 @@ class HealthCache:
             return set()
         placeholders = ", ".join("?" for _ in fields)
         with closing(self._connect()) as db, db:
+            # Placeholders contain only generated question marks; field names are bound.
             rows = db.execute(
-                "SELECT DISTINCT fields.key FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
+                "SELECT DISTINCT fields.key FROM documents, json_each(documents.envelope_json, '$.data') AS fields "  # noqa: S608
                 f"WHERE manifest_id = ? AND fields.key IN ({placeholders}) "
                 "AND fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999",
                 (manifest_id, *fields),
@@ -732,9 +735,10 @@ class HealthCache:
             condition += " AND fields.value != ?"
             params += (missing_value,)
         with closing(self._connect()) as db, db:
+            # The condition consists only of fixed SQL fragments; values are bound.
             return (
                 db.execute(
-                    "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
+                    "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "  # noqa: S608
                     f"WHERE manifest_id = ? AND fields.key = ? AND {condition} LIMIT 1",
                     params,
                 ).fetchone()

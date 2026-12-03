@@ -76,7 +76,8 @@ class HealthConfig:
     device_profile: DeviceProfile = field(default_factory=DeviceProfile)
     timeout: float = 30.0
 
-    def __init__(
+    # Preserve the public positional constructor signature.
+    def __init__(  # noqa: PLR0913, PLR0917
         self,
         master_state_path: Path | str | None = None,
         state_path: Path | str | None = None,

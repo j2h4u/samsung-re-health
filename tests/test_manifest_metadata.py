@@ -17,7 +17,8 @@ def test_catalog_projection_uses_only_metadata_and_never_creates_cache(tmp_path:
         db.execute("CREATE TABLE documents (private_record)")
         db.execute("INSERT INTO documents VALUES ('private health data')")
     script = Path(__file__).parents[1] / "deploy" / "manifest_metadata.py"
-    result = subprocess.run(
+    # S603: test launches the fixed local metadata script with a temporary database path.
+    result = subprocess.run(  # noqa: S603
         ["/usr/bin/python3", str(script), str(cache)], capture_output=True, text=True
     )
     assert result.returncode == 0
@@ -26,7 +27,8 @@ def test_catalog_projection_uses_only_metadata_and_never_creates_cache(tmp_path:
     ]
     assert read_manifest_names(cache) == ["com.samsung.health.sleep"]
     missing = tmp_path / "missing.sqlite"
-    result = subprocess.run(
+    # S603: test launches the same fixed script against a temporary missing database path.
+    result = subprocess.run(  # noqa: S603
         ["/usr/bin/python3", str(script), str(missing)], capture_output=True, text=True
     )
     assert result.returncode == 2

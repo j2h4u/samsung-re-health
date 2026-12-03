@@ -91,7 +91,7 @@ def _validate_http_options(parser: argparse.ArgumentParser, args: _ServerArgs) -
         parser.error("HTTP options require --transport streamable-http")
     if args.port is not None and not 1 <= args.port <= MAX_PORT:
         parser.error("--port must be between 1 and 65535")
-    if args.host in {"0.0.0.0", "::"} and not args.allowed_host:
+    if args.host in {"0.0.0.0", "::"} and not args.allowed_host:  # noqa: S104 - Reject wildcard binds without an allowlist.
         parser.error("a wildcard bind address requires --allowed-host")
     if any("*" in value for value in args.allowed_host):
         parser.error("--allowed-host requires an exact HTTP Host header value")

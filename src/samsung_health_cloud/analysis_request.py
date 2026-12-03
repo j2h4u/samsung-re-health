@@ -79,7 +79,8 @@ def daily_analysis(analytics: HealthAnalytics, command: str, day: date) -> dict[
     raise ValueError(f"unknown report command: {command}")
 
 
-def analyze_request(
+# The adapter preserves the CLI and SDK request options at their shared boundary.
+def analyze_request(  # noqa: PLR0913
     cache: HealthCache,
     engine: HealthAnalysisEngine,
     catalog_store: Catalog,
@@ -120,7 +121,8 @@ def _validate_grouped_options(
         raise UsageError("grouped analysis does not accept period, latest, all_history or compare")
 
 
-def analyze_grouped(
+# Grouped requests retain the same selectors as the ungrouped adapter.
+def analyze_grouped(  # noqa: PLR0913
     cache: HealthCache,
     catalog_store: Catalog,
     config: GroupedConfig,
@@ -232,16 +234,17 @@ def _validate_field_selection(
     cache: HealthCache,
     manifest: str,
     field: str,
-    form: MetricForm,
-    scale: CategoryScale | ScoreCategoryScale | AgesScale | None,
     schemas: Registry,
+    form_and_scale: tuple[MetricForm, CategoryScale | ScoreCategoryScale | AgesScale | None],
 ) -> None:
-    if form.shape == "scalar" and scale is None:
-        policy = field_selection_policy(manifest, field, schemas)
-        if policy == "invalid" or (
-            policy == "observed" and field not in cache.numeric_fields(manifest, [field])
-        ):
-            raise UsageError("field selection is not approved for this manifest and field")
+    form, scale = form_and_scale
+    if form.shape != "scalar" or scale is not None:
+        return
+    policy = field_selection_policy(manifest, field, schemas)
+    if policy == "invalid" or (
+        policy == "observed" and field not in cache.numeric_fields(manifest, [field])
+    ):
+        raise UsageError("field selection is not approved for this manifest and field")
 
 
 def _measurement_unit(manifest: str, field: str, schemas: Registry) -> str | None:
@@ -256,7 +259,8 @@ def _measurement_unit(manifest: str, field: str, schemas: Registry) -> str | Non
     return metric_unit(manifest, field, declared)
 
 
-def analyze_measurement_field(
+# Keep parsed bounds and their original strings together in the response adapter.
+def analyze_measurement_field(  # noqa: PLR0913, PLR0917
     cache: HealthCache,
     config: GroupedConfig,
     manifest: str,
@@ -276,7 +280,7 @@ def analyze_measurement_field(
     include_numeric = scale is None or isinstance(scale, (ScoreCategoryScale, AgesScale))
 
     schemas, _ = load_registry(config.cache_path)
-    _validate_field_selection(cache, manifest, field, form, scale, schemas)
+    _validate_field_selection(cache, manifest, field, schemas, (form, scale))
     cache_start, cache_end = start, end
     if form.time_basis != "instant":
         cache_start, cache_end = utc_date_bounds(start, end, config.timezone)
@@ -334,7 +338,8 @@ def analyze_measurement_field(
     return result
 
 
-def exercise_previous_bounds(
+# Both CLI and analysis use the same calendar and explicit-range comparison options.
+def exercise_previous_bounds(  # noqa: PLR0913
     since_ms: int,
     until_ms: int,
     *,
@@ -355,18 +360,18 @@ def analyze_exercise(
     engine: HealthAnalysisEngine,
     since_ms: int,
     until_ms: int,
-    *,
-    compare: str | None,
-    period: str | None = None,
-    today: date | None = None,
-    timezone: ZoneInfo | None = None,
-    bounded: bool = True,
+    selection: _BoundedSelection,
 ) -> dict[str, object]:
     previous = (
         exercise_previous_bounds(
-            since_ms, until_ms, period=period, today=today, timezone=timezone, bounded=bounded
+            since_ms,
+            until_ms,
+            period=None if selection.explicit_range else selection.period or "week",
+            today=selection.today,
+            timezone=selection.timezone,
+            bounded=bool(selection.since and selection.until),
         )
-        if compare == "previous"
+        if selection.compare == "previous"
         else None
     )
     result = engine.exercise(since_ms, until_ms)
@@ -379,12 +384,12 @@ def _analysis_bounds(
     period: str | None,
     today: date,
     timezone: ZoneInfo,
-    since_ms: int | None,
-    until_ms: int | None,
+    bounds: tuple[int | None, int | None],
     *,
     explicit_range: bool,
 ) -> tuple[int, int]:
     if explicit_range:
+        since_ms, until_ms = bounds
         return since_ms if since_ms is not None else 0, until_ms if until_ms is not None else MAX_MS
     return period_bounds(period or "week", today, tz=timezone)
 
@@ -443,8 +448,7 @@ def _bounded_analysis(
             selection.period,
             selection.today,
             selection.timezone,
-            selection.since_ms,
-            selection.until_ms,
+            (selection.since_ms, selection.until_ms),
             explicit_range=selection.explicit_range,
         )
         return engine.activity_interval(*bounds, compare_previous=(selection.compare == "previous"))
@@ -453,20 +457,10 @@ def _bounded_analysis(
         sel_period,
         selection.today,
         selection.timezone,
-        selection.since_ms,
-        selection.until_ms,
+        (selection.since_ms, selection.until_ms),
         explicit_range=sel_period is None,
     )
-    return analyze_exercise(
-        engine,
-        start,
-        end,
-        compare=selection.compare,
-        period=sel_period,
-        today=selection.today,
-        timezone=selection.timezone,
-        bounded=bool(selection.since and selection.until),
-    )
+    return analyze_exercise(engine, start, end, selection)
 
 
 def _sleep_analysis(
@@ -477,7 +471,8 @@ def _sleep_analysis(
     return engine.sleep_latest()
 
 
-def analyze_health(
+# The shared adapter receives the complete set of CLI and SDK selectors.
+def analyze_health(  # noqa: PLR0913
     engine: HealthAnalysisEngine,
     catalog_store: Catalog,
     config: AnalysisConfig,
@@ -540,8 +535,7 @@ def analyze_health(
         period,
         today,
         config.timezone,
-        since_ms,
-        until_ms,
+        (since_ms, until_ms),
         explicit_range=explicit_range,
     )
     return engine.generic(resolved.manifest_id, *bounds)

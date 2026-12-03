@@ -161,7 +161,7 @@ def _insert_tables(
 
     for name, table in tables.items():
         placeholders = ", ".join("?" for _ in table.columns)
-        statement = f"INSERT INTO {_identifier(name)} VALUES ({placeholders})"
+        statement = f"INSERT INTO {_identifier(name)} VALUES ({placeholders})"  # noqa: S608 - identifier is validated and all values are bound
         db.executemany(statement, validated_rows(table))
 
 

@@ -10,7 +10,8 @@ from samsung_health_cloud import catalog_refresh
 
 A = "com.samsung.health.exercise"
 B = "com.samsung.health.extra"
-SECRET = "synthetic-authorization"
+# S105: synthetic authorization value is confined to the MockTransport fixture.
+SECRET = "synthetic-authorization"  # noqa: S105
 CatalogRow = dict[str, object]
 
 

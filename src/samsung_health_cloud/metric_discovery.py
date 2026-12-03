@@ -363,7 +363,8 @@ def _myotest_matches(schemas: Registry, needle: str) -> list[_SearchRow]:
     return matches
 
 
-def search(
+# Catalog callers supply pagination and the optional local-manifest filter independently.
+def search(  # noqa: PLR0913, PLR0917
     schemas: Registry,
     status: str,
     query: str,
@@ -733,7 +734,8 @@ def _add_unit_status(result: _FieldResult, context: _DiscoveryField) -> None:
         )
 
 
-def field_detail(
+# The catalog supplies distinct availability and permission facts for this field.
+def field_detail(  # noqa: PLR0913, PLR0917
     schemas: Registry,
     manifest_id: str,
     field: str,

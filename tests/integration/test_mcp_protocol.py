@@ -121,7 +121,8 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                     release_sync.set()
 
     def run(app: Starlette, *, host: str, port: int) -> None:
-        assert (host, port) == ("0.0.0.0", 8123)
+        # S104: wildcard bind is an explicit rejected-input case in this test.
+        assert (host, port) == ("0.0.0.0", 8123)  # noqa: S104
         anyio.run(exercise, app)
 
     monkeypatch.setattr("uvicorn.run", run)
@@ -135,7 +136,8 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                 "--transport",
                 "streamable-http",
                 "--host",
-                "0.0.0.0",
+                # S104: verifies server startup refuses wildcard binding without allowlist.
+                "0.0.0.0",  # noqa: S104
                 "--port",
                 "8123",
                 "--allowed-host",
@@ -330,7 +332,8 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     assert res_types.structuredContent is None
 
 
-def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
+# PLR0915: one end-to-end handshake scenario asserts the complete stdio contract.
+def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):  # noqa: PLR0915
     import json
     import os
     import subprocess

@@ -20,7 +20,8 @@ HEADERS: dict[str, str] = dict.fromkeys(
 )
 A = "com.samsung.health.a"
 B = "com.samsung.health.b"
-SECRET = "synthetic-metadata-key"
+# S105: synthetic key lets this test verify metadata authorization isolation.
+SECRET = "synthetic-metadata-key"  # noqa: S105
 
 
 def row(name: str = A, revision: int = 0, **extra: object) -> dict[str, object]:

@@ -6,7 +6,9 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
+from functools import cache as memoize
 from pathlib import Path
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -19,7 +21,7 @@ from .metric_forms import (
     SLEEP_COACHING_SESSION,
     STRESS,
 )
-from .metric_scales import STRESS_VARIANT
+from .metric_scales import STRESS_VARIANT, Variant
 from .myotest_source import iter_myotest_workouts
 from .projection_limits import MAX_BYTES, MAX_DOCUMENTS, document_budget
 from .record_output import project_sql_record
@@ -140,8 +142,68 @@ def _ages_dataset(
     return selected
 
 
+def _raw_records(
+    snapshot: ProjectionSnapshot,
+    dataset: SqlDataset,
+    window: tuple[int, int],
+    check_document: Callable[[int], None],
+    unreadable: dict[str, int],
+) -> Iterator[tuple[object, ...]]:
+    start, end = window
+    for document_id, length, source_start, source_end in snapshot.raw_candidates(
+        dataset.manifest_id, since_ms=start, until_ms=end
+    ):
+        check_document(length)
+        try:
+            record = record_from_envelope(
+                snapshot.envelope_json(dataset.manifest_id, document_id), error="Invalid record"
+            )
+            yield (
+                opaque_id(dataset.manifest_id, document_id),
+                source_start,
+                source_end,
+                json.dumps(
+                    project_sql_record(record, binary_fields=dataset.binary_fields),
+                    ensure_ascii=False,
+                ),
+            )
+        except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
+            unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+
+def _projected_records(
+    snapshot: ProjectionSnapshot,
+    dataset: SqlDataset,
+    context: ProjectionContext,
+    check_document: Callable[[int], None],
+    outcomes: tuple[dict[str, int], dict[str, Variant]],
+) -> Iterator[tuple[object, ...]]:
+    unreadable, variants = outcomes
+    for document_id, length in _candidate_documents(snapshot, dataset, context.start, context.end):
+        check_document(length)
+        envelope = snapshot.envelope_json(dataset.manifest_id, document_id)
+        try:
+            record = record_from_envelope(envelope, error="Invalid record")
+            record_id = opaque_id(dataset.manifest_id, document_id)
+            session_bounds, exercise_linked = _document_links(
+                snapshot, dataset, record, (context.start, context.end), context.timezone
+            )
+            for row, variant in project_record(
+                dataset,
+                record,
+                record_id,
+                replace(context, session_bounds=session_bounds, exercise_linked=exercise_linked),
+            ):
+                if variant is not None:
+                    variants[variant.scale_id] = variant
+                yield row
+        except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
+            unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+
 @contextmanager
-def dataset_rows(
+# Existing snapshot callers supply independent window, deadline and accounting options.
+def dataset_rows(  # noqa: PLR0913
     cache: HealthCache,
     datasets: tuple[SqlDataset, ...],
     *,
@@ -183,26 +245,7 @@ def dataset_rows(
                 else (since_ms, until_ms)
             )
             if dataset.source == "raw_record":
-                for document_id, length, source_start, source_end in snapshot.raw_candidates(
-                    dataset.manifest_id, since_ms=start, until_ms=end
-                ):
-                    check_document(length)
-                    try:
-                        record = record_from_envelope(
-                            snapshot.envelope_json(dataset.manifest_id, document_id),
-                            error="Invalid record",
-                        )
-                        yield (
-                            opaque_id(dataset.manifest_id, document_id),
-                            source_start,
-                            source_end,
-                            json.dumps(
-                                project_sql_record(record, binary_fields=dataset.binary_fields),
-                                ensure_ascii=False,
-                            ),
-                        )
-                    except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
-                        unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+                yield from _raw_records(snapshot, dataset, (start, end), check_document, unreadable)
                 return
             if dataset.name in ("running_dynamics_points", "running_dynamics_ratings"):
 
@@ -219,47 +262,19 @@ def dataset_rows(
                     on_unreadable,
                 )
                 return
-            cursor = _candidate_documents(snapshot, dataset, start, end)
-            for document_id, length in cursor:
-                check_document(length)
-                envelope = snapshot.envelope_json(dataset.manifest_id, document_id)
-                try:
-                    record = record_from_envelope(envelope, error="Invalid record")
-                    record_id = opaque_id(dataset.manifest_id, document_id)
-                    session_bounds, exercise_linked = _document_links(
-                        snapshot, dataset, record, (start, end), timezone
-                    )
-                    for row, variant in project_record(
-                        dataset,
-                        record,
-                        record_id,
-                        ProjectionContext(
-                            since_ms,
-                            until_ms,
-                            start,
-                            end,
-                            timezone,
-                            registered,
-                            classify,
-                            session_bounds=session_bounds,
-                            exercise_linked=exercise_linked,
-                        ),
-                    ):
-                        if variant is not None:
-                            variants[variant.scale_id] = variant
-                        yield row
-                except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
-                    unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+            context = ProjectionContext(
+                since_ms, until_ms, start, end, timezone, registered, classify
+            )
+            yield from _projected_records(
+                snapshot, dataset, context, check_document, (unreadable, variants)
+            )
 
         ages_name = "com_samsung_health_advanced_glycation_endproduct_scalars"
         age_dataset = _ages_dataset(datasets, ages_dataset)
-        age_rows: list[tuple[object, ...]] | None = None
 
+        @memoize
         def prepare_ages() -> list[tuple[object, ...]]:
-            nonlocal age_rows
-            if age_rows is None:
-                age_rows = list(raw_rows(age_dataset)) if age_dataset else []
-            return age_rows
+            return list(raw_rows(age_dataset)) if age_dataset else []
 
         def rows(dataset: SqlDataset) -> Iterator[tuple[object, ...]]:
             if dataset.name == "metric_scale_categories":

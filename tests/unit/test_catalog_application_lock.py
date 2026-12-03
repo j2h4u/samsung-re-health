@@ -27,7 +27,7 @@ def test_discovery_inventory_holds_publication_lock_for_entire_operation(
 
     cache = Cache()
 
-    def inventory(current_cache: Cache, manifest_id: str | None):
+    def inventory(current_cache: Cache, _manifest_id: str | None):
         assert current_cache.locked
         return {"records": 0}
 

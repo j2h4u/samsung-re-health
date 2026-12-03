@@ -106,7 +106,7 @@ def _seven_zip_names(archive: Path):
     executable = shutil.which("7zz") or shutil.which("7za")
     if not executable:
         raise SourceError("archive")
-    process = subprocess.Popen(
+    process = subprocess.Popen(  # noqa: S603 - 7-Zip is PATH-resolved; archive follows the option terminator.
         [executable, "l", "-slt", "-ba", "-p-", "--", str(archive)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

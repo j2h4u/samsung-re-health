@@ -86,9 +86,11 @@ def _valid_field(key: str, value: object) -> bool:
     if key in {"manifest_id", "error_kind"}:
         if not isinstance(value, str):
             return False
-        if key == "manifest_id":
-            return len(value) <= _MAX_MANIFEST_LENGTH and bool(_MANIFEST.fullmatch(value))
-        return bool(_ERROR.fullmatch(value))
+        return (
+            len(value) <= _MAX_MANIFEST_LENGTH and bool(_MANIFEST.fullmatch(value))
+            if key == "manifest_id"
+            else bool(_ERROR.fullmatch(value))
+        )
     return False
 
 
@@ -165,7 +167,8 @@ def emit(
 
 def _timestamp(value: str) -> str:
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # Replacing every Z preserves the CLI's existing accepted date forms.
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))  # noqa: FURB162
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC).isoformat()

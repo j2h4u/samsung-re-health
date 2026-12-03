@@ -242,7 +242,7 @@ forbidden_modules = ["samsung_health_cloud.cli", "samsung_health_cloud.mcp_serve
 paths = ["src", "deploy", "scripts", "tests", "pyproject.toml", "Justfile", ".github/workflows"]
 
 [tool.samsung_re_health.suppressions.baseline]
-noqa = 0
+# Reviewed Ruff suppressions are tracked by statement in .suppression-acceptances.json.
 type_ignore = 0
 pyright = 0
 pylint = 0

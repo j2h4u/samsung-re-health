@@ -13,7 +13,8 @@ from .file_lock import SidecarLock, secure_atomic_write, secure_read_file
 
 
 def _absolute_lexical(path: str | Path) -> Path:
-    return Path(os.path.abspath(os.path.expanduser(str(path))))
+    # Preserve lexical paths for symlink checks and unknown-user expansion behavior.
+    return Path(os.path.abspath(os.path.expanduser(str(path))))  # noqa: PTH100, PTH111
 
 
 def verify_no_symlink_components(path: str | Path) -> Path:

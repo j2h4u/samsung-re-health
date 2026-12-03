@@ -122,12 +122,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "16213d3d86326ea75107d62f69095d1dc0e7663be5d357fa76b46daf8d69011d",
-      "count": 1,
-      "reason": "`data._list_data` requests/validates remote pages, while `exporter` acquires an output lock and writes export artifacts. Similar parameter names connect data acquisition to export, but responsibilities differ."
-    },
-    {
-      "detector": "jscpd",
       "identity": "168fc1bd8caf38f5d9039a07a18da3e83a3bfd1b1158158f93f094f401db4412",
       "count": 1,
       "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs exercise.duration, exercise.distance, exercise.calorie. These name separate metrics/fields on their respective records."
@@ -137,12 +131,6 @@
       "identity": "18f7d2d428bf1724b593175e29448afdfc1f449d5285954fab43153bd14d9bba",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs heart_rate.comment, oxygen_saturation.start_time, oxygen_saturation.end_time. These name separate metrics/fields on their respective records."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "1c7945f3edb51f7487a17451156fa859ca70eb6eef48b510e6add52f8cf13465",
-      "count": 1,
-      "reason": "Both ranges route parsed analysis options into analysis calls, but `analyze_grouped` rejects period/latest/all-history/compare options and `analyze_health` selects health-specific analysis including latest sleep. These are distinct grouped-versus-single-type request paths. Overlapping option validation/routing is related but not a duplicate call body."
     },
     {
       "detector": "jscpd",
@@ -167,6 +155,12 @@
       "identity": "2baf8110e10b4ddbcb75d5cdc040c85d70b2db75536dea9b754f12181cfc6808",
       "count": 1,
       "reason": "Metric candidate exclusions (timestamps, labels, descriptions) differ from positive metric modifier vocabulary (body, sleep, active, mean/min/max). These are complementary filters in the classifier."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "2bfe8bbe652320304e63413042b017b9730a80cce9304cbf64ea1cac5ced5a3f",
+      "count": 1,
+      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. Their similar request signatures serve different routing rules."
     },
     {
       "detector": "jscpd",
@@ -374,12 +368,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "73dcaffe75fd5f28962a56c5ac829c1b9161be155080c298d22d1f35fe1848b1",
-      "count": 1,
-      "reason": "The inventory query and schema command definitions have different destinations/semantics. Adjacent argparse declarations share syntax but expose distinct commands."
-    },
-    {
-      "detector": "jscpd",
       "identity": "76decb03b70a4edb707b3bed0d4c4ff7f550c3c3706e79733d15f3835e6cbcb2",
       "count": 1,
       "reason": "Different semantic-map keys: step_daily_trend.binning_data, heart_rate.start_time, heart_rate.end_time vs exercise.comment, exercise.additional, weight.start_time. These name separate metrics/fields on their respective records."
@@ -446,6 +434,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "8a92b7484ef97c84a5c5998134177cb9d5cd3640aa327e8b2a90deddb9dddc10",
+      "count": 1,
+      "reason": "The data reader forwards document pagination arguments to its HTTP implementation. The exporter acquires an output lock and forwards export options to its writer. Each has a distinct effect and shares the page-selection vocabulary."
+    },
+    {
+      "detector": "jscpd",
       "identity": "8b37117b88faed2b17f21607e773c68e82b8a39db155ddd875ba7aa1d2d7d407",
       "count": 1,
       "reason": "Both ranges return adjacent health-refresh/cloud credential presence and expiry metadata from the same auth state and timestamp. This is one account-status response construction responsibility, and the overlap at lines 179-185 reflects detector windowing of one continuous dictionary literal."
@@ -497,12 +491,6 @@
       "identity": "a6de6b02ec3c90bdc3c65404e5845dff02117dd35f2b499e0f04e8af45a3e1c6",
       "count": 1,
       "reason": "`exercise_laps` maps interval records and interval type/group fields. `running_dynamics_points` maps chart-series samples. Both describe nested exercise data but different record kinds and output schemas."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "a6fbeabee26495237e4f3890e03f0e707241a2a0d70619a5796f696557befdb7",
-      "count": 1,
-      "reason": "The adjacent class declarations define different exception categories (authentication, network, state, etc.) under a common base. Their repeated class boilerplate is necessary distinct public error types, not duplicated handling logic."
     },
     {
       "detector": "jscpd",
@@ -602,15 +590,21 @@
     },
     {
       "detector": "jscpd",
+      "identity": "c7da6fef62a386c0a11caa3eb9647967eb6d003f6c70734d32143aafdd2ca77f",
+      "count": 1,
+      "reason": "The public list_documents method forwards options to _list_data, which owns the service request and response parsing. The two signatures mirror the established options at separate API and transport boundaries."
+    },
+    {
+      "detector": "jscpd",
       "identity": "c7ebc0eda24a617c9ace133999b762e5abc26215de80ede897c6b6fd35fa5215",
       "count": 1,
       "reason": "The public client analyze method and MCP `_tool_analyze` expose the same health_type/period/latest/date/all-history/compare request fields. One is the client API and one adapts the MCP call into it, so this is intentional contract mirroring, not duplicate analysis computation."
     },
     {
       "detector": "jscpd",
-      "identity": "c834ec7c8b08295ed0416959ae0400d87265ddd4d11f7ee5400df90bd434ce05",
+      "identity": "c815d13ce7bf27df726059dcb26ce6b451f6c58e3aea26c70f27a809984681c2",
       "count": 1,
-      "reason": "`_list_data` performs the service request/response parsing. `list_documents` is the public forwarding method with the same request parameters. This is intentionally layered API-to-transport delegation, not duplicated listing implementation."
+      "reason": "The windows overlap the same exception declarations. Each named type represents a different failure and supports existing catches and error reporting."
     },
     {
       "detector": "jscpd",

@@ -18,7 +18,8 @@ def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
             seen["authorize"] = params
             assert params["client_id"] == HEALTH_CLIENT_ID
             assert params["response_type"] == "code"
-            assert params["userauth_token"] == "synthetic-test-master-token"
+            # S105: verifies the mock receives the synthetic master credential.
+            assert params["userauth_token"] == "synthetic-test-master-token"  # noqa: S105
             assert "scope" not in params
             return httpx.Response(
                 200,
@@ -45,15 +46,17 @@ def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         token = HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            # S106: synthetic credential is passed only through MockTransport.
+            master_token="synthetic-test-master-token",  # noqa: S106
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",
         )
 
     assert token.user_id == "uid-1"
-    assert token.access_token == "synthetic-test-health-token"
-    assert token.refresh_token == "synthetic-test-refresh-token"
+    # S105: synthetic credentials verify token results and redaction behavior.
+    assert token.access_token == "synthetic-test-health-token"  # noqa: S105
+    assert token.refresh_token == "synthetic-test-refresh-token"  # noqa: S105
     assert "synthetic-test-health-token" not in repr(token)
     assert "synthetic-test-refresh-token" not in repr(token)
     assert set(seen) == {"authorize", "token"}
@@ -69,7 +72,8 @@ def test_health_auth_detaches_sensitive_httpx_exception():
     ):
         HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            # S106: synthetic credential is sent to the local mocked transport.
+            master_token="synthetic-test-master-token",  # noqa: S106
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",
@@ -101,7 +105,8 @@ def test_health_auth_rejects_redirects_and_prevents_credential_replay():
     ):
         HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            # S106: verifies rejected redirects cannot replay this test credential.
+            master_token="synthetic-test-master-token",  # noqa: S106
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",

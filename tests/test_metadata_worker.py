@@ -82,8 +82,9 @@ def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(
     assert started == [300, 300]
 
 
+# PLR0914/PLR0915: one worker scenario checks reporting order and failure isolation.
 @pytest.mark.parametrize("description_fails", [False, True])
-def test_worker_shares_resolution_and_reports_before_updating(
+def test_worker_shares_resolution_and_reports_before_updating(  # noqa: PLR0914, PLR0915
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from multiprocessing.context import ForkContext
 from pathlib import Path
 from typing import cast
@@ -114,33 +115,42 @@ def test_launch_failure_keeps_run_for_recovery_without_finished_event(
     assert claimed is not None and claimed.id == run.id
 
 
-def _slow_sync(*_args: object, **_kwargs: object) -> dict[str, object]:
+def _slow_sync(
+    *_args: object, _started_path: str | None = None, **_kwargs: object
+) -> dict[str, object]:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if _started_path is not None:
+        Path(_started_path).touch()
     time.sleep(30)
     return {"failed_manifests": 0, "synced_manifests": 1, "skipped_fresh": 0, "errors": []}
 
 
-def _serve(path: str) -> None:
-    sync_worker.synchronize = _slow_sync
+def _serve(path: str, timeout: float = 0.4, started_path: str | None = None) -> None:
+    sync_worker.synchronize = partial(_slow_sync, _started_path=started_path)
     child_process.multiprocessing.get_context = lambda _method: ForkContext()
-    sync_worker.serve(Path(path), timeout=0.4)
+    sync_worker.serve(Path(path), timeout=timeout)
 
 
 def test_requests_coalesce_and_timeout_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     journal = tmp_path / "journal.sqlite"
     monkeypatch.setenv("SAMSUNG_HEALTH_JOURNAL_PATH", str(journal))
     directory = tmp_path / "worker"
-    process = multiprocessing.get_context("fork").Process(target=_serve, args=(str(directory),))
+    started_path = directory / "sync-started"
+    process = multiprocessing.get_context("fork").Process(
+        target=_serve, args=(str(directory), 3.0, str(started_path))
+    )
     process.start()
     path = directory / "request.sock"
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 20
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         first = request(path, "POST", "/sync")
         second = request(path, "POST", "/sync")
         assert first["run_id"] == second["run_id"]
-        time.sleep(1)
+        while not started_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started_path.exists()
         start = time.monotonic()
         active = cast(dict[str, object], request(path, "GET", "/sync/status")["active"])
         assert active["id"] == first["run_id"]

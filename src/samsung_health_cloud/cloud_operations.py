@@ -51,7 +51,8 @@ class ExportSummary(TypedDict):
 
 
 @contextmanager
-def online_session(
+# Session setup needs both storage paths and explicit operation options.
+def online_session(  # noqa: PLR0913
     store: StateStore,
     master_state_path: Path,
     profile: DeviceProfile,
@@ -79,7 +80,8 @@ def online_session(
         yield state, data_client, cache, manifests
 
 
-def sync_manifests(
+# Sync forwards selection and run options to the synchronizer.
+def sync_manifests(  # noqa: PLR0913
     cache: HealthCache,
     data_client: CloudDataClient,
     cloud_authorization: str,
@@ -134,7 +136,8 @@ def selected_manifests(
     return [m for m in manifests if m.manifest_id in CORE_MANIFEST_IDS] or manifests
 
 
-def export_all(
+# Export forwards credentials, pagination, time bounds, and failure policy.
+def export_all(  # noqa: PLR0913
     *,
     data_client: CloudDataClient,
     exporter: JsonlExporter,
@@ -169,7 +172,7 @@ def export_all(
             )
             summary["exported_manifests"] += 1
             summary["total_records"] += res.record_count
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  # Isolate each manifest export failure.
             summary["failed_manifests"] += 1
             summary["errors"].append({"manifest_id": manifest.manifest_id, "error": str(exc)})
             if stop_on_error:
@@ -197,7 +200,8 @@ def analysis_manifests(query: str, manifests: list[ManifestInfo]) -> list[Manife
     return [item for item in manifests if item.manifest_id in ids]
 
 
-def sdk_sync(
+# SDK callers supply their established sync options separately.
+def sdk_sync(  # noqa: PLR0913, PLR0917
     service: SamsungHealthService,
     cache: HealthCache,
     http_client: httpx.Client,
@@ -222,7 +226,8 @@ def sdk_sync(
     return sync_manifests(cache, data_client, state.cloud_token, targets, force=force, max_age_ms=0)
 
 
-def read_documents(
+# Document queries forward pagination, encryption, time bounds, and limit.
+def read_documents(  # noqa: PLR0913
     data_client: CloudDataClient,
     manifest: ManifestInfo,
     cloud_authorization: str,
@@ -309,7 +314,8 @@ def refresh_report(
     sync_manifests(cache, data_client, cloud_authorization, selected)
 
 
-def sync_selected(
+# Sync selection preserves the caller options and run identifier.
+def sync_selected(  # noqa: PLR0913
     cache: HealthCache,
     data_client: CloudDataClient,
     cloud_authorization: str,

@@ -141,7 +141,8 @@ def test_cli_emits_json_names_without_opening_exports(tmp_path: Path) -> None:
     for extension in ("zip", "7z"):
         (tmp_path / f"samsunghealth_export.{extension}").write_text("invalid archive")
     script = Path(__file__).parents[1] / "deploy" / "metric_registry_sources.py"
-    result = subprocess.run(
+    # S603: fixed Python entry point receives only controlled temporary fixture paths.
+    result = subprocess.run(  # noqa: S603
         [
             sys.executable,
             str(script),
@@ -171,7 +172,8 @@ def test_7z_archive_names_only_and_member_limit(
     source.write_text("private rows")
     archives = tmp_path / "archives"
     archives.mkdir()
-    subprocess.run(
+    # S603: archive utility is discovered from PATH and operates on this temporary fixture.
+    subprocess.run(  # noqa: S603
         [binary, "a", str(archives / "samsunghealth_export.7z"), str(source)],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -206,7 +208,8 @@ def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_pa
     with zipfile.ZipFile(selected, "w") as archive:
         archive.writestr("com.samsung.health.steps.20260508123456.csv", "placeholder")
     (tmp_path / "samsunghealth_other.7z").write_text("invalid archive")
-    result = subprocess.run(
+    # S603: fixed Python entry point receives controlled temporary source paths.
+    result = subprocess.run(  # noqa: S603
         [
             sys.executable,
             str(Path(registry_sources.__file__)),

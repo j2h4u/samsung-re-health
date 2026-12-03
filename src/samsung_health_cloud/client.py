@@ -111,7 +111,7 @@ class SamsungHealthLocalClient:
         return daily_analysis(self._analytics, "summary", target_day)
 
     @_publication_read
-    def analyze(
+    def analyze(  # noqa: PLR0913 - Public SDK signature.
         self,
         health_type: str,
         *,
@@ -143,7 +143,7 @@ class SamsungHealthLocalClient:
         )
 
     @_publication_read
-    def read_data(
+    def read_data(  # noqa: PLR0913 - Public SDK signature.
         self,
         manifest_id: str,
         *,

@@ -43,10 +43,14 @@ def test_scsp_registers_without_hardware_id_then_issues_redacted_cloud_token():
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         identity = ScspIdentity(client, profile=profile)
         registration_id = identity.register(
-            health_access_token="synthetic-test-health-token", user_id="uid-1", cdid="stable-cdid"
+            health_access_token="synthetic-test-health-token",  # noqa: S106 - synthetic token for request contract
+            user_id="uid-1",
+            cdid="stable-cdid",
         )
         token = identity.issue_token(
-            health_access_token="synthetic-test-health-token", user_id="uid-1", cdid="stable-cdid"
+            health_access_token="synthetic-test-health-token",  # noqa: S106 - synthetic token for request contract
+            user_id="uid-1",
+            cdid="stable-cdid",
         )
 
     assert registration_id == "registration-1"

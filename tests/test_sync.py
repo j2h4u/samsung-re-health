@@ -108,7 +108,7 @@ def test_snapshot_resumes_after_page_failure(tmp_path: Path):
         {"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False},
     ]
     assert sync.sync([MANIFEST], force=True)["synced_manifests"] == 1
-    assert client.calls[-2]["page_token"] == "next"
+    assert client.calls[-2]["page_token"] == "next"  # noqa: S105 - opaque pagination fixture
     assert cache.total_records() == 2
 
 
@@ -411,7 +411,9 @@ def test_generated_snapshot_cursors_across_attempts(
     from samsung_health_cloud.exceptions import DownloadBudgetExceeded
 
     monkeypatch.setattr(ops_journal, "emit", lambda *_args, **_kwargs: None)
-    for index, tokens in enumerate(product(("α", "β", "γ"), repeat=3)):
+    for index, tokens in enumerate(
+        product(("α", "β", "γ"), repeat=3)  # noqa: RUF001 - preserves distinct Unicode opaque cursors
+    ):
         path = tmp_path / f"generated-{index}.sqlite"
         seen = set()
         for token in tokens:
@@ -493,7 +495,7 @@ def test_saved_cursor_rejection_retains_progress_and_retries(
 
     class Client:
         def list_documents(self, **kwargs: object) -> dict[str, object]:
-            assert kwargs["page_token"] == "secret-cursor"
+            assert kwargs["page_token"] == "secret-cursor"  # noqa: S105 - synthetic cursor for rejection test
             raise DocumentRequestError(status)
 
     for _ in range(2):

@@ -19,7 +19,8 @@ def _object_dict(value: object) -> dict[str, object]:
     return result
 
 
-def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
+# PLR0914: one end-to-end food scenario covers both serving and meal unit mappings.
+def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):  # noqa: PLR0914
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     info = "com.samsung.health.food_info"
@@ -143,7 +144,8 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
     rows = call(
         "query",
         {
-            "sql": f"SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM {info_table} ORDER BY calorie",
+            # S608: only the locally declared fixture table is interpolated into this query.
+            "sql": f"SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM {info_table} ORDER BY calorie",  # noqa: S608
             "tables": [info_table],
             **window,
         },
@@ -164,7 +166,8 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
     rows = call(
         "query",
         {
-            "sql": f"SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM {table} ORDER BY calorie",
+            # S608: only the locally declared fixture table is interpolated into this query.
+            "sql": f"SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM {table} ORDER BY calorie",  # noqa: S608
             "tables": [table],
             **window,
         },
@@ -185,7 +188,8 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
     filtered = call(
         "query",
         {
-            "sql": f"SELECT meal_type, amount, unit FROM {table} WHERE meal_type_category = 'Breakfast'",
+            # S608: only the locally declared fixture table is interpolated into this query.
+            "sql": f"SELECT meal_type, amount, unit FROM {table} WHERE meal_type_category = 'Breakfast'",  # noqa: S608
             "tables": [table],
             **window,
         },

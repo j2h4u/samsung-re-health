@@ -32,7 +32,8 @@ def _parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> CliArgs
     return parser.parse_args(argv, namespace=CliArgs())
 
 
-def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):
+# PLR0914/PLR0915: one parser contract test covers every supported read-only command.
+def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):  # noqa: PLR0914, PLR0915
     parser = build_parser()
     sleep_output = tmp_path / "sleep.jsonl"
     export_root = tmp_path / "health"
@@ -267,7 +268,8 @@ def test_cli_online_commands_with_mock_transport(
     seed_published_catalog(cache_path)
     monkeypatch.setenv("SAMSUNG_HEALTH_CACHE", str(cache_path))
 
-    def mock_handler(request: httpx.Request) -> httpx.Response:
+    # PLR0911: distinct mocked endpoint responses preserve each CLI branch case.
+    def mock_handler(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
         url = str(request.url)
         if "authorize" in url:
             return httpx.Response(200, json={"code": "auth-code", "auth_data": {"userId": "uid"}})

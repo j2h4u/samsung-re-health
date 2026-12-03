@@ -82,7 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
         env = os.environ.copy()
         env.pop("SAMSUNG_HEALTH_CLI_SOCKET", None)
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S603 - Fixed Python module; argv is passed without a shell.
                 [sys.executable, "-m", "samsung_health_cloud.cli", *argv],
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,

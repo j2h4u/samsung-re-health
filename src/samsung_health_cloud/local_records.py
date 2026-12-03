@@ -35,7 +35,8 @@ def _validate_fields(selected: list[str]) -> None:
         raise UsageError("fields must contain 1 to 50 distinct field names")
 
 
-def cached_records(
+# The CLI uses this keyword interface for bounded reads.
+def cached_records(  # noqa: PLR0913
     cache: HealthCache,
     manifest_id: str,
     *,
@@ -49,7 +50,8 @@ def cached_records(
     return reader(manifest_id, since_ms=since_ms, until_ms=until_ms, limit=limit, offset=offset)
 
 
-def select_data(
+# The local SDK forwards these established selection options.
+def select_data(  # noqa: PLR0913
     cache: HealthCache,
     config: HealthConfig,
     manifest_id: str,
@@ -85,7 +87,8 @@ def select_data(
     )
 
 
-def read_records(
+# MCP record requests expose these independent selection options.
+def read_records(  # noqa: PLR0913
     cache: HealthCache,
     config: HealthConfig,
     manifest_id: str,

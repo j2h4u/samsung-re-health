@@ -75,7 +75,8 @@ def _event_params(checkpoint: int, limit: int) -> dict[str, str]:
     return {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
 
 
-def _data_request(
+# Samsung document and event requests share these protocol parameters.
+def _data_request(  # noqa: PLR0913
     *,
     manifest_id: str,
     schema_revision: int,
@@ -155,7 +156,8 @@ class CloudDataClient:
                 request=response.request,
             )
 
-    def _list_data(
+    # Both document and event endpoints share these request parameters.
+    def _list_data(  # noqa: PLR0913
         self,
         *,
         manifest_id: str,
@@ -216,7 +218,8 @@ class CloudDataClient:
             raise SamsungHealthCloudError("document GET returned an invalid payload")
         return cast(dict[str, object], payload)
 
-    def list_documents(
+    # Public data client exposes Samsung document query parameters.
+    def list_documents(  # noqa: PLR0913
         self,
         *,
         manifest_id: str,
@@ -256,7 +259,8 @@ class CloudDataClient:
             limit=limit,
         )
 
-    def iter_pages(
+    # Public pagination exposes Samsung document query parameters.
+    def iter_pages(  # noqa: PLR0913
         self,
         *,
         manifest_id: str,
@@ -295,7 +299,8 @@ class CloudDataClient:
             yield page
             page_token = next_token
 
-    def iter_documents(
+    # Public document iterator exposes Samsung query parameters.
+    def iter_documents(  # noqa: PLR0913
         self,
         *,
         manifest_id: str,

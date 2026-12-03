@@ -14,9 +14,9 @@ def test_state_store_writes_atomically_with_private_permissions_and_redacted_rep
 ):
     path = tmp_path / "state.json"
     state = HealthState(
-        health_access_token="synthetic-test-health-token",
-        health_refresh_token="synthetic-test-refresh-token",
-        cloud_token="synthetic-test-cloud-token",
+        health_access_token="synthetic-test-health-token",  # noqa: S106 - synthetic state redaction fixture
+        health_refresh_token="synthetic-test-refresh-token",  # noqa: S106 - synthetic state redaction fixture
+        cloud_token="synthetic-test-cloud-token",  # noqa: S106 - synthetic state redaction fixture
         user_id="user-id",
         cdid="client-device-id",
         registration_id="registration-id",

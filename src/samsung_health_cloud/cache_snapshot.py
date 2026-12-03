@@ -31,6 +31,7 @@ _CONDITIONS = {
     "best_record_date": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?",
     "cycle_date": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?",
     "coaching_session_dates": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.end_date') >= ? AND json_extract(envelope_json, '$.data.start_date') <= ?",
+    # SLEEP_COACHING_SESSION is a fixed module constant; query values are bound.
     "coaching_mission_dates": f"""json_valid(envelope_json) AND EXISTS (
         SELECT 1 FROM documents AS session
         WHERE session.manifest_id = '{SLEEP_COACHING_SESSION}'
@@ -38,7 +39,7 @@ _CONDITIONS = {
           AND json_valid(session.envelope_json)
           AND json_extract(session.envelope_json, '$.data.end_date') >= ?
           AND json_extract(session.envelope_json, '$.data.start_date') <= ?
-    )""",
+    )""",  # noqa: S608
     "myotest": """start_time BETWEEN ? AND ?
         AND CASE WHEN json_valid(envelope_json) THEN
           CASE WHEN json_type(envelope_json, '$.data') = 'object' THEN

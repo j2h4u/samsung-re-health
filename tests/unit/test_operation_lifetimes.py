@@ -49,7 +49,7 @@ def test_online_session_orders_auth_data_catalog_and_closes(monkeypatch: pytest.
             events.append("close")
 
     class Cache:
-        def __init__(self, path: Path):
+        def __init__(self, _path: Path):
             events.append("cache")
 
         def load(self):

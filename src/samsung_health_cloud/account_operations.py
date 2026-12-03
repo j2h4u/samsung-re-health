@@ -102,7 +102,7 @@ def install_account_handler(master_path: str | Path | None = None) -> dict[str, 
     xdg_mime = shutil.which("xdg-mime")
     if not xdg_mime:
         raise StateError("xdg-mime is required to install the callback handler")
-    subprocess.run(  # nosec B603
+    subprocess.run(  # noqa: S603 - Fixed xdg-mime command and arguments; no shell.
         [xdg_mime, "default", desktop.name, "x-scheme-handler/ms-app"],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -143,7 +143,7 @@ def sdk_doctor(config: HealthConfig, cache: HealthCache) -> dict[str, object]:
         try:
             load_master_credentials(config.master_state_path)
             master_valid = True
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - Report a failed check rather than a healthy status.
             master_valid = False
 
     state_exists = config.state_path.exists()

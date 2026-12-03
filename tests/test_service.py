@@ -31,7 +31,7 @@ class AssertingLockedStore(StateStore):
 
 class FakeHealthAuth:
     def issue(self, **kwargs: object) -> HealthToken:
-        assert kwargs["master_token"] == "synthetic-test-master-token"
+        assert kwargs["master_token"] == "synthetic-test-master-token"  # noqa: S105 - synthetic fixture credential
         assert kwargs["login_id"] == "person@example.com"
         assert kwargs["physical_address"] == "physical-id"
         assert kwargs["auth_server_url"] == "https://eu-auth2.samsungosp.com"
@@ -47,7 +47,7 @@ class FakeHealthAuth:
 
 class FakeScsp:
     def register(self, **kwargs: object) -> str:
-        assert kwargs["health_access_token"] == "synthetic-test-health-token"
+        assert kwargs["health_access_token"] == "synthetic-test-health-token"  # noqa: S105 - synthetic fixture credential
         assert kwargs["user_id"] == "uid-1"
         assert kwargs["cdid"]
         return "registration-1"
@@ -131,7 +131,7 @@ def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path: 
 
     checkpoint = store.load()
     assert checkpoint.cdid
-    assert checkpoint.health_access_token == "synthetic-test-health-token"
+    assert checkpoint.health_access_token == "synthetic-test-health-token"  # noqa: S105 - checkpoint redaction fixture
     assert checkpoint.registration_id == "registration-1"
     assert not checkpoint.cloud_token
 
@@ -185,12 +185,12 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
     )
     state1 = service.initialize()
     assert state1.master_generation == "generation-1"
-    assert state1.health_access_token == "token-v1"
+    assert state1.health_access_token == "token-v1"  # noqa: S105 - synthetic generation-specific token
     assert auth.count == 1
 
     # Second initialize with same generation -> no re-issue
     state2 = service.initialize()
-    assert state2.health_access_token == "token-v1"
+    assert state2.health_access_token == "token-v1"  # noqa: S105 - synthetic generation-specific token
     assert auth.count == 1
 
     # Rotate master state generation
@@ -215,7 +215,7 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
 
     state3 = service.initialize()
     assert state3.master_generation == "generation-2"
-    assert state3.health_access_token == "token-v2"
+    assert state3.health_access_token == "token-v2"  # noqa: S105 - synthetic generation-specific token
     assert auth.count == 2
 
 
@@ -245,11 +245,11 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
     store = StateStore(tmp_path / "health-state.json")
     store.save(
         HealthState(
-            health_access_token="stale-health-access",
-            health_refresh_token="stale-health-refresh",
+            health_access_token="stale-health-access",  # noqa: S106 - stale synthetic state fixture
+            health_refresh_token="stale-health-refresh",  # noqa: S106 - stale synthetic state fixture
             health_access_expires_at=2_000_000_000,
             health_refresh_expires_at=2_000_000_000,
-            cloud_token="stale-cloud-token",
+            cloud_token="stale-cloud-token",  # noqa: S106 - stale synthetic state fixture
             cloud_expires_at=2_000_000_000,
             user_id="stale-user-id",
             cdid=stale_cdid,
@@ -268,7 +268,7 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
     class ReissuingScsp:
         def register(self, **kwargs: object) -> str:
             assert kwargs["cdid"] != stale_cdid
-            assert kwargs["health_access_token"] == "fresh-access"
+            assert kwargs["health_access_token"] == "fresh-access"  # noqa: S105 - synthetic reissue token
             assert kwargs["user_id"] == "fresh-user"
             return "fresh-registration"
 
@@ -287,9 +287,9 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
 
     assert auth.count == 1
     assert state.master_generation == "generation-current"
-    assert state.health_access_token == "fresh-access"
-    assert state.health_refresh_token == "fresh-refresh"
+    assert state.health_access_token == "fresh-access"  # noqa: S105 - synthetic reissue token
+    assert state.health_refresh_token == "fresh-refresh"  # noqa: S105 - synthetic reissue token
     assert state.user_id == "fresh-user"
     assert state.cdid != stale_cdid
     assert state.registration_id == "fresh-registration"
-    assert state.cloud_token == "Bearer fresh-cloud"
+    assert state.cloud_token == "Bearer fresh-cloud"  # noqa: S105 - synthetic reissue token
