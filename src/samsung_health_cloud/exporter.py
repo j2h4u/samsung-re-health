@@ -8,12 +8,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NotRequired, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, Unpack, cast
 
 from .auth import SamsungHealthCloudError
 from .catalog import ManifestInfo
 from .file_lock import SidecarLock, atomic_binary_writer
 from .filters import filter_records
+from .models import reject_unknown_options
+
+if TYPE_CHECKING:
+    from .data import PageOptions
 
 _SHA256_LENGTH = 64
 _MAX_PAGE_SIZE = 1000
@@ -47,11 +51,7 @@ class ExportPageClient(Protocol):
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int,
-        start_page_token: str | None,
-        e2ee_state: str,
-        start_time: int | None,
-        end_time: int | None,
+        **options: Unpack[PageOptions],
     ) -> Iterator[dict[str, object]]: ...
 
 
@@ -131,6 +131,13 @@ class _ExportOptions:
     until_ms: int | None
 
 
+class _ExportArguments(TypedDict, total=False):
+    page_size: int
+    e2ee_state: str
+    since_ms: int | None
+    until_ms: int | None
+
+
 class JsonlExporter:
     # Public exporter accepts cloud, output, and filtering options.
     def export_manifest(
@@ -140,11 +147,10 @@ class JsonlExporter:
         manifest: ManifestInfo,
         cloud_authorization: str,
         output_path: Path,
-        page_size: int = 200,
-        e2ee_state: str = "disabled",
-        since_ms: int | None = None,
-        until_ms: int | None = None,
+        **options: Unpack[_ExportArguments],
     ) -> ExportResult:
+        reject_unknown_options(options.keys(), _ExportArguments.__annotations__.keys())
+        page_size = options.get("page_size", 200)
         if page_size < 1 or page_size > _MAX_PAGE_SIZE:
             raise ValueError("page size must be between 1 and 1000")
         output_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -154,7 +160,12 @@ class JsonlExporter:
                 manifest=manifest,
                 cloud_authorization=cloud_authorization,
                 output_path=output_path,
-                options=_ExportOptions(page_size, e2ee_state, since_ms, until_ms),
+                options=_ExportOptions(
+                    page_size,
+                    options.get("e2ee_state", "disabled"),
+                    options.get("since_ms"),
+                    options.get("until_ms"),
+                ),
             )
 
     def _export_locked(

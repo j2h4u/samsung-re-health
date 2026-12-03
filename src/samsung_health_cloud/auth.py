@@ -6,12 +6,13 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import SupportsInt, cast
+from typing import NotRequired, SupportsInt, TypedDict, Unpack, cast
 from urllib.parse import urlparse
 
 import httpx
 
 from .exceptions import SamsungHealthCloudError
+from .models import reject_unknown_options
 
 HEALTH_CLIENT_ID = "1y90e30264"
 _HTTPS_PORT = 443
@@ -138,6 +139,31 @@ class HealthToken:
         )
 
 
+class _IssueOptions(TypedDict):
+    user_id: NotRequired[str | None]
+    verifier: NotRequired[str | None]
+    physical_address: NotRequired[str | None]
+
+
+def _authorization_result(response: httpx.Response, user_id: str | None) -> tuple[str, str]:
+    payload = json_response(response, "authorize")
+    code = payload.get("code")
+    auth_data = payload.get("auth_data")
+    response_user_id = (
+        cast("dict[str, object]", auth_data).get("userId") if isinstance(auth_data, dict) else None
+    )
+    resolved_user_id = response_user_id or user_id
+    if (
+        not isinstance(code, str)
+        or not code
+        or not isinstance(resolved_user_id, str)
+        or not resolved_user_id
+    ):
+        raise SamsungHealthCloudError("authorize response missing code or user id")
+
+    return code, resolved_user_id
+
+
 class HealthAuth:
     def __init__(self, client: httpx.Client) -> None:
         self.client = client
@@ -149,12 +175,14 @@ class HealthAuth:
         auth_server_url: str,
         master_token: str,
         login_id: str,
-        user_id: str | None = None,
-        verifier: str | None = None,
-        physical_address: str | None = None,
+        **options: Unpack[_IssueOptions],
     ) -> HealthToken:
-        verifier = verifier or secrets.token_urlsafe(64)
-        physical_address = physical_address or base64.b64encode(secrets.token_bytes(18)).decode()
+        reject_unknown_options(options.keys(), _IssueOptions.__annotations__.keys())
+        user_id = options.get("user_id")
+        verifier = options.get("verifier") or secrets.token_urlsafe(64)
+        physical_address = (
+            options.get("physical_address") or base64.b64encode(secrets.token_bytes(18)).decode()
+        )
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
             .decode()
@@ -188,22 +216,7 @@ class HealthAuth:
             operation="authorize",
             expected_query=str(httpx.QueryParams(params)),
         )
-        payload = json_response(response, "authorize")
-        code = payload.get("code")
-        auth_data = payload.get("auth_data")
-        response_user_id = (
-            cast("dict[str, object]", auth_data).get("userId")
-            if isinstance(auth_data, dict)
-            else None
-        )
-        resolved_user_id = response_user_id or user_id
-        if (
-            not isinstance(code, str)
-            or not code
-            or not isinstance(resolved_user_id, str)
-            or not resolved_user_id
-        ):
-            raise SamsungHealthCloudError("authorize response missing code or user id")
+        code, resolved_user_id = _authorization_result(response, user_id)
 
         response = safe_http_call(
             "token",

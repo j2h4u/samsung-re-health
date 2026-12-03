@@ -31,10 +31,9 @@ _CONDITIONS = {
     "best_record_date": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.date') BETWEEN ? AND ?",
     "cycle_date": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.menstruation_start_date') BETWEEN ? AND ?",
     "coaching_session_dates": "json_valid(envelope_json) AND json_extract(envelope_json, '$.data.end_date') >= ? AND json_extract(envelope_json, '$.data.start_date') <= ?",
-    # SLEEP_COACHING_SESSION is a fixed module constant; query values are bound.
-    "coaching_mission_dates": f"""json_valid(envelope_json) AND EXISTS (
+    "coaching_mission_dates": """json_valid(envelope_json) AND EXISTS (
         SELECT 1 FROM documents AS session
-        WHERE session.manifest_id = '{SLEEP_COACHING_SESSION}'
+        WHERE session.manifest_id = ?
           AND session.document_id = json_extract(documents.envelope_json, '$.data.session_id')
           AND json_valid(session.envelope_json)
           AND json_extract(session.envelope_json, '$.data.end_date') >= ?
@@ -60,6 +59,8 @@ class ProjectionSnapshot:
         params: tuple[str | int, ...] = (manifest_id,)
         if selection != "all":
             sql += " AND " + _CONDITIONS[selection]
+            if selection == "coaching_mission_dates":
+                params += (SLEEP_COACHING_SESSION,)
             params += (since_ms, until_ms)
         return cast("Iterator[tuple[str, int]]", iter(self._db.execute(sql, params)))
 

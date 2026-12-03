@@ -164,7 +164,7 @@ def _add_account_commands(subparsers: argparse._SubParsersAction[JsonArgumentPar
     )
     auth_start = subparsers.add_parser(
         "auth-start",
-        help="Générer l’URL de connexion Samsung Account",
+        help="Générer l'URL de connexion Samsung Account",
     )
     auth_start.add_argument("--country", default="us")
     auth_start.add_argument("--locale", default="en-US")
@@ -181,7 +181,7 @@ def _add_account_commands(subparsers: argparse._SubParsersAction[JsonArgumentPar
     manifest_commands = manifests.add_subparsers(dest="manifests_command", required=True)
     list_parser = manifest_commands.add_parser("list", help="Lister tous les types connus")
     list_parser.add_argument("--filter", default="")
-    show_parser = manifest_commands.add_parser("show", help="Afficher les métadonnées d’un type")
+    show_parser = manifest_commands.add_parser("show", help="Afficher les métadonnées d'un type")
     show_parser.add_argument("manifest_id")
     export_parser = manifest_commands.add_parser(
         "export", help="Export the active catalog for candidate preparation"
@@ -190,7 +190,7 @@ def _add_account_commands(subparsers: argparse._SubParsersAction[JsonArgumentPar
 
 
 def _add_record_commands(subparsers: argparse._SubParsersAction[JsonArgumentParser]) -> None:
-    read_parser = subparsers.add_parser("read", help="Lire et afficher les documents d’un type")
+    read_parser = subparsers.add_parser("read", help="Lire et afficher les documents d'un type")
     read_parser.add_argument("manifest_id")
     read_limit = read_parser.add_mutually_exclusive_group()
     read_limit.add_argument("--limit", type=int, default=20)
@@ -250,13 +250,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_account_commands(subparsers)
     _add_record_commands(subparsers)
     for name, help_text in (
-        ("summary", "Résumé santé consolidé d’une journée"),
-        ("steps", "Pas consolidés d’une journée"),
+        ("summary", "Résumé santé consolidé d'une journée"),
+        ("steps", "Pas consolidés d'une journée"),
         ("sleep", "Sommeil consolidé de la nuit se terminant ce jour"),
-        ("heart-rate", "Statistiques cardiaques consolidées d’une journée"),
+        ("heart-rate", "Statistiques cardiaques consolidées d'une journée"),
     ):
         report = subparsers.add_parser(name, help=help_text)
-        report.add_argument("day", nargs="?", help="Date YYYY-MM-DD (aujourd’hui par défaut)")
+        report.add_argument("day", nargs="?", help="Date YYYY-MM-DD (aujourd'hui par défaut)")
         report.add_argument(
             "--no-sync",
             action="store_true",
@@ -284,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     data_parser = subparsers.add_parser(
         "data",
-        help="Lire n’importe quel type depuis le miroir universel",
+        help="Lire n'importe quel type depuis le miroir universel",
     )
     data_parser.add_argument("query", help="Nom humain, suffixe ou identifiant complet du type")
     data_parser.add_argument("--since", help="Début ISO-8601")
@@ -314,11 +314,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     analyze = subparsers.add_parser(
         "analyze",
-        help="Vue analytique pertinente d’un type, événement ou intervalle",
+        help="Vue analytique pertinente d'un type, événement ou intervalle",
     )
     analyze.add_argument(
         "query",
-        help="sleep, activity, exercise ou n’importe quel type du catalogue",
+        help="sleep, activity, exercise ou n'importe quel type du catalogue",
     )
     analyze.add_argument(
         "--latest", action="store_true", help="Analyser le dernier événement pertinent"
@@ -334,7 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument(
         "--all-history",
         action="store_true",
-        help="Analyser tout l’historique disponible",
+        help="Analyser tout l'historique disponible",
     )
     analyze.add_argument(
         "--no-sync",

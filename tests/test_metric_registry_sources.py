@@ -1,7 +1,6 @@
 import json
 import sqlite3
 import subprocess
-import sys
 import zipfile
 from contextlib import closing
 from pathlib import Path
@@ -134,30 +133,29 @@ def test_existing_invalid_cache_is_a_sanitized_error(tmp_path: Path) -> None:
     assert "private.sqlite" not in str(error.value)
 
 
-def test_cli_emits_json_names_without_opening_exports(tmp_path: Path) -> None:
+def test_cli_emits_json_names_without_opening_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     (source_dir / "names.txt").write_text("com.samsung.health.steps\n")
     for extension in ("zip", "7z"):
         (tmp_path / f"samsunghealth_export.{extension}").write_text("invalid archive")
-    script = Path(__file__).parents[1] / "deploy" / "metric_registry_sources.py"
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(script),
-            "--cache",
-            str(tmp_path / "missing.sqlite"),
-            "--source-dir",
-            str(source_dir),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
+    monkeypatch.chdir(tmp_path)
+    assert (
+        registry_sources.main(
+            [
+                "--cache",
+                str(tmp_path / "missing.sqlite"),
+                "--source-dir",
+                str(source_dir),
+            ]
+        )
+        == 0
     )
-    assert json.loads(result.stdout) == ["com.samsung.health.steps"]
-    assert result.stderr == ""
+    output = capsys.readouterr()
+    assert json.loads(output.out) == ["com.samsung.health.steps"]
+    assert output.err == ""
 
 
 def test_7z_archive_names_only_and_member_limit(
@@ -194,7 +192,9 @@ def test_7z_failure_is_sanitized(tmp_path: Path) -> None:
     assert "private" not in str(error.value)
 
 
-def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_path: Path) -> None:
+def test_report_compares_one_selected_export_and_marks_account_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     _write_apk(
@@ -209,24 +209,24 @@ def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_pa
         archive.writestr("com.samsung.health.steps.20260508123456.csv", "placeholder")
     (tmp_path / "samsunghealth_other.7z").write_text("invalid archive")
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(Path(registry_sources.__file__)),
-            "--cache",
-            str(tmp_path / "none"),
-            "--archive",
-            str(selected),
-            "--source-dir",
-            str(source_dir),
-            "--report-against",
-            str(registry),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+    assert (
+        registry_sources.main(
+            [
+                "--cache",
+                str(tmp_path / "none"),
+                "--archive",
+                str(selected),
+                "--source-dir",
+                str(source_dir),
+                "--report-against",
+                str(registry),
+            ]
+        )
+        == 0
     )
-    assert json.loads(result.stdout) == {
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert json.loads(output.out) == {
         "missing_from_registry": {
             "cache": [],
             "apk": ["com.samsung.health.a"],

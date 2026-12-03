@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -63,6 +63,9 @@ class AnalysisOptions(TypedDict):
     compare: str | None
     today: NotRequired[date | None]
     specialized: NotRequired[bool]
+    group_by: NotRequired[str | None]
+    field: NotRequired[str | None]
+    _stats: NotRequired[dict[str, int] | None]
 
 
 def daily_analysis(analytics: HealthAnalytics, command: str, day: date) -> dict[str, object]:
@@ -86,22 +89,18 @@ def analyze_request(
     catalog_store: Catalog,
     config: AnalysisConfig,
     health_type: str,
-    *,
-    group_by: str | None = None,
-    field: str | None = None,
-    _stats: dict[str, int] | None = None,
     **options: Unpack[AnalysisOptions],
 ) -> dict[str, object]:
+    group_by = options.pop("group_by", None)
+    field = options.pop("field", None)
+    stats = options.pop("_stats", None)
     if group_by is not None or field is not None:
-        return cast(Callable[..., dict[str, object]], analyze_grouped)(
+        return analyze_grouped(
             cache,
             catalog_store,
             cast(GroupedConfig, config),
             health_type,
-            group_by=group_by,
-            field=field,
-            _stats=_stats,
-            **options,
+            {**options, "group_by": group_by, "field": field, "_stats": stats},
         )
     return analyze_health(engine, catalog_store, config, health_type, **options)
 
@@ -127,17 +126,12 @@ def analyze_grouped(
     catalog_store: Catalog,
     config: GroupedConfig,
     health_type: str,
-    *,
-    period: str | None,
-    latest: bool,
-    since: str | None,
-    until: str | None,
-    all_history: bool,
-    compare: str | None,
-    group_by: str | None,
-    field: str | None,
-    _stats: dict[str, int] | None,
+    options: AnalysisOptions,
 ) -> dict[str, object]:
+    period, latest = options["period"], options["latest"]
+    since, until = options["since"], options["until"]
+    all_history, compare = options["all_history"], options["compare"]
+    group_by, field, _stats = options.get("group_by"), options.get("field"), options.get("_stats")
     _validate_grouped_options(group_by, field, since, until, (period, latest, all_history, compare))
     since = cast(str, since)
     until = cast(str, until)
@@ -187,7 +181,10 @@ def analyze_grouped(
             **result,
         }
     return analyze_measurement_field(
-        cache, config, manifest, field, start, end, group_by, since, until, _stats
+        cache,
+        config,
+        _MeasurementSelection(manifest, field, start, end, group_by, since, until),
+        _stats,
     )
 
 
@@ -259,33 +256,37 @@ def _measurement_unit(manifest: str, field: str, schemas: Registry) -> str | Non
     return metric_unit(manifest, field, declared)
 
 
-# Keep parsed bounds and their original strings together in the response adapter.
+@dataclass(frozen=True)
+class _MeasurementSelection:
+    manifest: str
+    field: str
+    start: int
+    end: int
+    group_by: str
+    since: str
+    until: str
+
+
 def analyze_measurement_field(
     cache: HealthCache,
     config: GroupedConfig,
-    manifest: str,
-    field: str,
-    start: int,
-    end: int,
-    group_by: str,
-    since: str,
-    until: str,
+    selection: _MeasurementSelection,
     _stats: dict[str, int] | None,
 ) -> dict[str, object]:
-    form = metric_form(manifest, field)
+    form = metric_form(selection.manifest, selection.field)
     if form is None:
         raise UsageError("unsupported measurement field")
-    scale = CATEGORY_SCALES.get((manifest, field))
+    scale = CATEGORY_SCALES.get((selection.manifest, selection.field))
     scope = "records" if form.shape == "scalar" else "points"
     include_numeric = scale is None or isinstance(scale, (ScoreCategoryScale, AgesScale))
 
     schemas, _ = load_registry(config.cache_path)
-    _validate_field_selection(cache, manifest, field, schemas, (form, scale))
-    cache_start, cache_end = start, end
+    _validate_field_selection(cache, selection.manifest, selection.field, schemas, (form, scale))
+    cache_start, cache_end = selection.start, selection.end
     if form.time_basis != "instant":
-        cache_start, cache_end = utc_date_bounds(start, end, config.timezone)
+        cache_start, cache_end = utc_date_bounds(selection.start, selection.end, config.timezone)
     records = cache.iter_records(
-        manifest,
+        selection.manifest,
         since_ms=cache_start,
         until_ms=cache_end,
         scan_all=form.scan_all,
@@ -296,7 +297,7 @@ def analyze_measurement_field(
         scale,
         scope,
         include_numeric,
-        SCALAR_MISSING_VALUES.get((manifest, field)),
+        SCALAR_MISSING_VALUES.get((selection.manifest, selection.field)),
         _stats is not None,
     )
 
@@ -305,9 +306,9 @@ def analyze_measurement_field(
     try:
         buckets = grouped_analysis(
             reader,
-            since_ms=start,
-            until_ms=end,
-            group_by=group_by,
+            since_ms=selection.start,
+            until_ms=selection.end,
+            group_by=selection.group_by,
             timezone=config.timezone,
             category_scales=scales,
             include_numeric=include_numeric,
@@ -321,16 +322,18 @@ def analyze_measurement_field(
                 records_processed=reader.records_processed,
             )
     result: dict[str, object] = {
-        "manifest_id": manifest,
-        "field": field,
-        "unit": _measurement_unit(manifest, field, schemas),
-        "group_by": group_by,
+        "manifest_id": selection.manifest,
+        "field": selection.field,
+        "unit": _measurement_unit(selection.manifest, selection.field, schemas),
+        "group_by": selection.group_by,
         "timezone": str(config.timezone),
-        "since": since,
-        "until": until,
+        "since": selection.since,
+        "until": selection.until,
         "buckets": buckets,
     }
-    result["unit_status"] = metric_unit_status(manifest, field, cast(str | None, result["unit"]))
+    result["unit_status"] = metric_unit_status(
+        selection.manifest, selection.field, cast(str | None, result["unit"])
+    )
     if scale:
         result["category_scales"] = {scope: scale.describe()}
     if reader.unreadable_records:
@@ -476,16 +479,12 @@ def analyze_health(
     catalog_store: Catalog,
     config: AnalysisConfig,
     health_type: str,
-    *,
-    period: str | None,
-    latest: bool,
-    since: str | None,
-    until: str | None,
-    all_history: bool,
-    compare: str | None,
-    today: date | None = None,
-    specialized: bool = True,
+    **options: Unpack[AnalysisOptions],
 ) -> dict[str, object]:
+    period, latest = options["period"], options["latest"]
+    since, until = options["since"], options["until"]
+    all_history, compare = options["all_history"], options["compare"]
+    today, specialized = options.get("today"), options.get("specialized", True)
     _validate_analysis_options(
         period, compare, (bool(latest), bool(since or until), bool(all_history))
     )

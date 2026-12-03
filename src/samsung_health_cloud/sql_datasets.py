@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache as memoize
 from pathlib import Path
@@ -201,20 +201,25 @@ def _projected_records(
             unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
 
 
+@dataclass(frozen=True)
+class DatasetRowsOptions:
+    since_ms: int
+    until_ms: int
+    timezone: ZoneInfo
+    deadline: float
+    unreadable: dict[str, int]
+    ages_dataset: SqlDataset | None = None
+
+
 @contextmanager
-# Existing snapshot callers supply independent window, deadline and accounting options.
 def dataset_rows(
     cache: HealthCache,
     datasets: tuple[SqlDataset, ...],
-    *,
-    since_ms: int,
-    until_ms: int,
-    timezone: ZoneInfo,
-    deadline: float,
-    unreadable: dict[str, int],
-    ages_dataset: SqlDataset | None = None,
+    options: DatasetRowsOptions,
 ) -> Iterator[dict[str, Iterator[tuple[object, ...]]]]:
     """Stream selected tables from one read-only snapshot, within shared input budgets."""
+    since_ms, until_ms, timezone = options.since_ms, options.until_ms, options.timezone
+    deadline, unreadable = options.deadline, options.unreadable
     with cache.projection_snapshot(
         deadline=deadline, timeout=max(0, min(1, deadline - time.monotonic()))
     ) as snapshot:
@@ -270,7 +275,7 @@ def dataset_rows(
             )
 
         ages_name = "com_samsung_health_advanced_glycation_endproduct_scalars"
-        age_dataset = _ages_dataset(datasets, ages_dataset)
+        age_dataset = _ages_dataset(datasets, options.ages_dataset)
 
         @memoize
         def prepare_ages() -> list[tuple[object, ...]]:

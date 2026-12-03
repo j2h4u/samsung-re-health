@@ -44,11 +44,7 @@ def test_antioxidant_level_is_an_enum_without_a_unit():
         registry,
         "com.samsung.health.antioxidant",
         "level",
-        False,
-        False,
-        True,
-        True,
-        False,
+        (False, False, True, True, False),
     )
     assert detail["unit"] is None and detail["unit_status"] == "not_applicable"
 

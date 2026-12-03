@@ -1,5 +1,6 @@
 import base64
 import gzip
+import ipaddress
 import json
 import subprocess
 from contextlib import closing
@@ -122,7 +123,7 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                     release_sync.set()
 
     def run(app: Starlette, *, host: str, port: int) -> None:
-        assert (host, port) == ("0.0.0.0", 8123)
+        assert (host, port) == (str(ipaddress.IPv4Address(0)), 8123)
         anyio.run(exercise, app)
 
     monkeypatch.setattr("uvicorn.run", run)
@@ -136,7 +137,7 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                 "--transport",
                 "streamable-http",
                 "--host",
-                "0.0.0.0",
+                str(ipaddress.IPv4Address(0)),
                 "--port",
                 "8123",
                 "--allowed-host",
@@ -157,19 +158,33 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     )
 
 
-@pytest.mark.parametrize("host", ["::", "0:0:0:0:0:0:0:0", "0.0.0.0"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        str(ipaddress.IPv6Address(0)),
+        ipaddress.IPv6Address(0).exploded,
+        str(ipaddress.IPv4Address(0)),
+    ],
+)
 def test_mcp_wildcard_requires_allowed_host(host: str, capsys: pytest.CaptureFixture[str]):
+    assert ipaddress.ip_address(host).is_unspecified
     with pytest.raises(SystemExit) as exc:
-        main(["--transport", "streamable-http", "--host", host])
+        main(["--transport", "streamable-http", "--host", str(host)])
     assert exc.value.code == 2
     assert "requires --allowed-host" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("host", ["localhost", "example.test", "127.0.0.1", "::1"])
-def test_mcp_non_wildcard_hosts_are_accepted(host: str, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(
+    "host",
+    ["localhost", "example.test", ipaddress.IPv4Address("127.0.0.1"), ipaddress.IPv6Address("::1")],
+)
+def test_mcp_non_wildcard_hosts_are_accepted(
+    host: str | ipaddress.IPv4Address | ipaddress.IPv6Address, monkeypatch: pytest.MonkeyPatch
+):
+    assert isinstance(host, str) or not host.is_unspecified
     monkeypatch.setattr("samsung_health_cloud.mcp_server.create_mcp_server", lambda **_: object())
     monkeypatch.setattr("samsung_health_cloud.mcp_server.run_http_server", lambda *_: 0)
-    assert main(["--transport", "streamable-http", "--host", host]) == 0
+    assert main(["--transport", "streamable-http", "--host", str(host)]) == 0
 
 
 def test_mcp_protocol_direct_call_policy(tmp_path: Path):

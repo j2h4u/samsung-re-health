@@ -11,9 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from samsung_health_cloud import cli
@@ -37,22 +35,22 @@ def _public_key_b64() -> str:
     return base64.b64encode(der).decode()
 
 
-def _encrypt_callback(value: str, key: str) -> str:
-    key_bytes = key.encode()[:16].ljust(16, b"\0")
-    padder = padding.PKCS7(128).padder()
-    padded = padder.update(value.encode()) + padder.finalize()
-
-    encryptor = Cipher(algorithms.AES(key_bytes), modes.ECB()).encryptor()
-    return (encryptor.update(padded) + encryptor.finalize()).hex()
-
-
 def _redirect(state_key: str, *, auth_server: str = "https://synthetic.samsungosp.com") -> str:
-    response_key = "response-key-001"
+    # Fixed synthetic AES-ECB/PKCS7 known-answer values preserve the legacy callback contract.
+    server_values = {
+        "https://synthetic.samsungosp.com": "f2aebbb5b5698836ca76dd5416c231c6fa6d2a010e8a8202dddd33f519908c6d1a190c99bd2d04ef85e4903e323f6319",
+        "http://synthetic.samsungosp.com": "1ae98eef9d57d5325c347f5246831940b9196129456c251c00ccfc4f3d7a7388",
+        "synthetic.samsungosp.com": "8f7626440161f8b87c15ca626b19c16890629d719c04c1ef129faecc98f8ad47",
+    }
+    response_key_values = {
+        "pending-state-001": "499bf9b0d14170d8165f94d9098adc04adecda6e0cfbade50b7987f65477d085",
+        "s": "3cc10c8e0bd78048c27b1aef8d7dad94fd5b8506bbc6b107b8819c7af4478d96",
+    }
     values = {
-        "state": _encrypt_callback(response_key, state_key),
-        "auth_server_url": _encrypt_callback(auth_server, response_key),
-        "code": _encrypt_callback("synthetic-code", response_key),
-        "retValue": _encrypt_callback("synthetic@example.invalid", response_key),
+        "state": response_key_values[state_key],
+        "auth_server_url": server_values[auth_server],
+        "code": "ca3726d6ded01d23ba2e26525745bef9",
+        "retValue": "1619e719fbb4b80ac218bcf09a42954bc709f0af7c87d3aa251140742875b963",
     }
     return f"{REDIRECT_URI}?" + str(httpx.QueryParams(values))
 

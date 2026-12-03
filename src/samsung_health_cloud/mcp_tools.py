@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
-from typing import cast
+from typing import NotRequired, TypedDict, Unpack, cast
 
 from . import ops_journal
 from .account_operations import health_status
@@ -20,6 +20,37 @@ from .sync_control import request as sync_request
 MAX_IDENTIFIER_LENGTH = 100
 MAX_DATE_LENGTH = 30
 _MANIFEST_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
+
+
+class InventoryRequest(TypedDict, total=False):
+    manifest_id: str | None
+    group: str | None
+    query: str | None
+    field: str | None
+    limit: int
+    offset: int
+
+
+class AnalyzeRequest(TypedDict):
+    health_type: str
+    period: NotRequired[str | None]
+    latest: NotRequired[bool]
+    since: NotRequired[str | None]
+    until: NotRequired[str | None]
+    all_history: NotRequired[bool]
+    compare: NotRequired[str | None]
+    group_by: NotRequired[str | None]
+    field: NotRequired[str | None]
+
+
+class RecordsRequest(TypedDict):
+    manifest_id: str
+    since: NotRequired[str | None]
+    until: NotRequired[str | None]
+    limit: NotRequired[int]
+    offset: NotRequired[int]
+    field: NotRequired[str | None]
+    fields: NotRequired[list[str] | None]
 
 
 def _invalid_optional_manifest_id(manifest_id: str | None) -> bool:
@@ -78,17 +109,10 @@ class SamsungHealthMcpServer:
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.types(query=query)
 
-    def _tool_inventory(
-        self,
-        *,
-        manifest_id: str | None = None,
-        group: str | None = None,
-        query: str | None = None,
-        field: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
-        **_kwargs: object,
-    ) -> object:
+    def _tool_inventory(self, **request: Unpack[InventoryRequest]) -> object:
+        manifest_id, group = request.get("manifest_id"), request.get("group")
+        query, field = request.get("query"), request.get("field")
+        limit, offset = request.get("limit", 50), request.get("offset", 0)
         if _invalid_optional_manifest_id(manifest_id):
             raise UsageError("invalid manifest ID parameter")
         with SamsungHealthLocalClient(config=self.config) as client:
@@ -104,20 +128,12 @@ class SamsungHealthMcpServer:
 
         return run_query_worker(self.config, sql=sql, tables=tables, since=since, until=until)
 
-    def _tool_analyze(
-        self,
-        *,
-        health_type: str,
-        period: str | None = None,
-        latest: bool = False,
-        since: str | None = None,
-        until: str | None = None,
-        all_history: bool = False,
-        compare: str | None = None,
-        group_by: str | None = None,
-        field: str | None = None,
-        **_kwargs: object,
-    ) -> object:
+    def _tool_analyze(self, **request: Unpack[AnalyzeRequest]) -> object:
+        health_type = request["health_type"]
+        period, latest = request.get("period"), request.get("latest", False)
+        since, until = request.get("since"), request.get("until")
+        all_history, compare = request.get("all_history", False), request.get("compare")
+        group_by, field = request.get("group_by"), request.get("field")
         if (
             not health_type
             or len(health_type) > MAX_IDENTIFIER_LENGTH
@@ -137,7 +153,7 @@ class SamsungHealthMcpServer:
                 compare=compare,
                 group_by=group_by,
                 field=field,
-                **({"_stats": call_stats.get()} if call_stats.get() is not None else {}),
+                _stats=call_stats.get(),
             )
 
     def _tool_summary(self, day: str | None = None, **_kwargs: object) -> object:
@@ -174,18 +190,11 @@ class SamsungHealthMcpServer:
                 "Refresh request failed; check that the local refresh service is running and accessible."
             ) from exc
 
-    def _tool_read_records(
-        self,
-        *,
-        manifest_id: str,
-        since: str | None = None,
-        until: str | None = None,
-        limit: int = 20,
-        offset: int = 0,
-        field: str | None = None,
-        fields: list[str] | None = None,
-        **_kwargs: object,
-    ) -> object:
+    def _tool_read_records(self, **request: Unpack[RecordsRequest]) -> object:
+        manifest_id = request["manifest_id"]
+        since, until = request.get("since"), request.get("until")
+        limit, offset = request.get("limit", 20), request.get("offset", 0)
+        field, fields = request.get("field"), request.get("fields")
         if (
             not manifest_id
             or len(manifest_id) > MAX_IDENTIFIER_LENGTH
@@ -199,12 +208,14 @@ class SamsungHealthMcpServer:
                 client.cache,
                 self.config,
                 manifest_id,
-                since=since,
-                until=until,
-                limit=limit,
-                offset=offset,
-                field=field,
-                fields=fields,
+                {
+                    "since": since,
+                    "until": until,
+                    "limit": limit,
+                    "offset": offset,
+                    "field": field,
+                    "fields": fields,
+                },
             )
 
     def _tool_sync(

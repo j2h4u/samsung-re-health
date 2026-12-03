@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date, datetime
 from functools import wraps
-from typing import Concatenate, ParamSpec, Self, TypeVar, cast
+from typing import Concatenate, ParamSpec, Self, TypedDict, TypeVar, Unpack, cast
 
 import httpx
 
@@ -16,7 +16,7 @@ from .catalog_application import catalog_types, inventory
 from .cloud_operations import SyncSelection, cloud_service, sdk_sync
 from .config import HealthConfig
 from .local_operations import sync_status
-from .local_records import select_data
+from .local_records import DataSelection, select_data
 from .state import HealthState, StateStore
 
 __all__ = ["SamsungHealthClient", "SamsungHealthLocalClient"]
@@ -46,6 +46,18 @@ def _sync_locked(
             return method(self, *args, **kwargs)
 
     return wrapped
+
+
+class AnalysisSelection(TypedDict, total=False):
+    period: str | None
+    latest: bool
+    since: str | None
+    until: str | None
+    all_history: bool
+    compare: str | None
+    group_by: str | None
+    field: str | None
+    _stats: dict[str, int] | None
 
 
 class SamsungHealthLocalClient:
@@ -112,57 +124,36 @@ class SamsungHealthLocalClient:
 
     @_publication_read
     def analyze(
-        self,
-        health_type: str,
-        *,
-        period: str | None = None,
-        latest: bool = False,
-        since: str | None = None,
-        until: str | None = None,
-        all_history: bool = False,
-        compare: str | None = None,
-        group_by: str | None = None,
-        field: str | None = None,
-        _stats: dict[str, int] | None = None,
+        self, health_type: str, **selection: Unpack[AnalysisSelection]
     ) -> dict[str, object]:
+        unknown = selection.keys() - AnalysisSelection.__annotations__.keys()
+        if unknown:
+            raise TypeError(f"unexpected keyword argument: {next(iter(unknown))!r}")
         return analyze_request(
             self._cache,
             self._analysis_engine,
             self._catalog_store,
             self.config,
             health_type,
-            group_by=group_by,
-            field=field,
-            _stats=_stats,
-            period=period,
-            latest=latest,
-            since=since,
-            until=until,
-            all_history=all_history,
-            compare=compare,
+            period=selection.get("period"),
+            latest=selection.get("latest", False),
+            since=selection.get("since"),
+            until=selection.get("until"),
+            all_history=selection.get("all_history", False),
+            compare=selection.get("compare"),
+            group_by=selection.get("group_by"),
+            field=selection.get("field"),
+            _stats=selection.get("_stats"),
         )
 
     @_publication_read
     def read_data(
-        self,
-        manifest_id: str,
-        *,
-        since: str | None = None,
-        until: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-        envelope: bool = False,
+        self, manifest_id: str, **selection: Unpack[DataSelection]
     ) -> list[dict[str, object]]:
-        return select_data(
-            self._cache,
-            self.config,
-            manifest_id,
-            since=since,
-            until=until,
-            limit=limit,
-            offset=offset,
-            envelope=envelope,
-        )
+        unknown = selection.keys() - DataSelection.__annotations__.keys()
+        if unknown:
+            raise TypeError(f"unexpected keyword argument: {next(iter(unknown))!r}")
+        return select_data(self._cache, self.config, manifest_id, selection)
 
 
 class SamsungHealthClient(SamsungHealthLocalClient):

@@ -739,12 +739,9 @@ def field_detail(
     schemas: Registry,
     manifest_id: str,
     field: str,
-    present: bool,
-    local_stream: bool,
-    allow_records: bool,
-    active: bool,
-    selectable: bool,
+    availability: tuple[bool, bool, bool, bool, bool],
 ) -> dict[str, object]:
+    present, local_stream, allow_records, active, selectable = availability
     details = _resolve_field(schemas, manifest_id, field, selectable)
     schema, match = details.schema, details.match
     readable, reason = _record_access(field, present, selectable, active, allow_records)

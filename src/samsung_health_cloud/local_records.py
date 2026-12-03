@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from .cache import HealthCache
 from .catalog_application import catalog_types
@@ -16,6 +16,31 @@ if TYPE_CHECKING:
 
 _MAX_RECORDS = 10_000
 _MAX_FIELDS = 50
+
+
+class CachedRecordSelection(TypedDict):
+    since_ms: int
+    until_ms: int
+    limit: int
+    offset: int
+    envelope: bool
+
+
+class DataSelection(TypedDict, total=False):
+    since: str | None
+    until: str | None
+    limit: int
+    offset: int
+    envelope: bool
+
+
+class RecordSelection(TypedDict):
+    since: str | None
+    until: str | None
+    limit: int
+    offset: int
+    field: str | None
+    fields: list[str] | None
 
 
 def _validate_pagination(limit: int, offset: int) -> None:
@@ -37,31 +62,21 @@ def _validate_fields(selected: list[str]) -> None:
 
 # The CLI uses this keyword interface for bounded reads.
 def cached_records(
-    cache: HealthCache,
-    manifest_id: str,
-    *,
-    since_ms: int,
-    until_ms: int,
-    limit: int,
-    offset: int,
-    envelope: bool,
+    cache: HealthCache, manifest_id: str, selection: CachedRecordSelection
 ) -> list[dict[str, object]]:
+    since_ms, until_ms = selection["since_ms"], selection["until_ms"]
+    limit, offset, envelope = selection["limit"], selection["offset"], selection["envelope"]
     reader = cache.envelopes if envelope else cache.records
     return reader(manifest_id, since_ms=since_ms, until_ms=until_ms, limit=limit, offset=offset)
 
 
 # The local SDK forwards these established selection options.
 def select_data(
-    cache: HealthCache,
-    config: HealthConfig,
-    manifest_id: str,
-    *,
-    since: str | None = None,
-    until: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-    envelope: bool = False,
+    cache: HealthCache, config: HealthConfig, manifest_id: str, selection: DataSelection
 ) -> list[dict[str, object]]:
+    since, until = selection.get("since"), selection.get("until")
+    limit, offset = selection.get("limit", 100), selection.get("offset", 0)
+    envelope = selection.get("envelope", False)
     _validate_pagination(limit, offset)
 
     manifests = cache.load()
@@ -79,39 +94,37 @@ def select_data(
     return cached_records(
         cache,
         resolved.manifest_id,
-        since_ms=since_val,
-        until_ms=until_val,
-        limit=limit,
-        offset=offset,
-        envelope=envelope,
+        {
+            "since_ms": since_val,
+            "until_ms": until_val,
+            "limit": limit,
+            "offset": offset,
+            "envelope": envelope,
+        },
     )
 
 
 # MCP record requests expose these independent selection options.
 def read_records(
-    cache: HealthCache,
-    config: HealthConfig,
-    manifest_id: str,
-    *,
-    since: str | None,
-    until: str | None,
-    limit: int,
-    offset: int,
-    field: str | None,
-    fields: list[str] | None,
+    cache: HealthCache, config: HealthConfig, manifest_id: str, selection: RecordSelection
 ) -> dict[str, object]:
+    since, until = selection["since"], selection["until"]
+    limit, offset = selection["limit"], selection["offset"]
+    field, fields = selection["field"], selection["fields"]
     with cache.publication_lock():
         types = catalog_types(cache.load(), manifest_id, resolve=True)
         selected, resolved = _approved_record_fields(cache, config, types, field, fields)
         records = select_data(
             cache,
             config,
-            manifest_id=manifest_id,
-            since=since,
-            until=until,
-            limit=limit,
-            offset=offset,
-            envelope=False,
+            manifest_id,
+            {
+                "since": since,
+                "until": until,
+                "limit": limit,
+                "offset": offset,
+                "envelope": False,
+            },
         )
         is_hrv = len(types) == 1 and types[0].manifest_id == "com.samsung.health.hrv"
         clean_records = (

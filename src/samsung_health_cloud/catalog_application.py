@@ -197,11 +197,7 @@ def _discover_field(
         schemas,
         manifest_id,
         field,
-        present,
-        cache.total_records(manifest_id) > 0,
-        allow_records,
-        active,
-        selectable,
+        (present, cache.total_records(manifest_id) > 0, allow_records, active, selectable),
     )
     if active and allow_records and (manifest_id, field) in scales():
         _add_field_sql(cache, cache_path, manifest_id, field, detail)

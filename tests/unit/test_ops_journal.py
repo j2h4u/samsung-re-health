@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import pathlib
@@ -12,6 +13,18 @@ from typing import Callable, cast
 import pytest
 
 from samsung_health_cloud import ops_journal as journal
+
+
+@pytest.mark.parametrize(
+    "value", ["2020-01-01Z", "2020-01-01T00:00:00Z", "2020-01-01T01:00:00+01:00"]
+)
+def test_timestamp_accepts_utc_forms(value: str) -> None:
+    assert journal._timestamp(value) == "2020-01-01T00:00:00+00:00"
+
+
+def test_timestamp_rejects_embedded_z() -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        journal._timestamp("2020-01-01Z12:00:00")
 
 
 def _append_many(count: int) -> None:

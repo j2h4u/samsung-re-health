@@ -123,7 +123,7 @@ def test_every_published_numeric_column_has_a_unit_status(tmp_path: pathlib.Path
             for column in table.columns
             if column.source_path == field
         )
-        detail = field_detail({}, manifest, field, False, False, True, True, False)
+        detail = field_detail({}, manifest, field, (False, False, True, True, False))
         assert (column.unit, column.describe()["unit_status"]) == (
             detail["unit"],
             detail["unit_status"],
@@ -392,7 +392,7 @@ def test_myotest_value_discovery_and_permissions(tmp_path: pathlib.Path):
         assert isinstance(grouping_time_basis, str)
         assert form["time_basis"] == "relative" and "workout start" in grouping_time_basis
         assert form["grouped_analysis_supported"] is allowed
-    inactive = field_detail({}, manifest, field, False, False, True, False, False)
+    inactive = field_detail({}, manifest, field, (False, False, True, False, False))
     assert not inactive["grouped_analysis_supported"] and "sql" not in inactive
 
 

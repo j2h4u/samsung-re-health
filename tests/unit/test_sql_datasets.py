@@ -24,7 +24,7 @@ from samsung_health_cloud.metric_forms import (
     STRESS,
 )
 from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
-from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
+from samsung_health_cloud.sql_datasets import DatasetRowsOptions, dataset_rows, sql_datasets
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
 
 
@@ -101,11 +101,13 @@ def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_
     with dataset_rows(
         cache,
         (raw[retired],),
-        since_ms=150,
-        until_ms=250,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=150,
+            until_ms=250,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = list(rows[raw[retired].name])
     assert {(row[1], row[2], json.loads(cast(str, row[3]))["score"]) for row in result} == {
@@ -129,11 +131,13 @@ def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path: pathlib.Path
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 2,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 2,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         items = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -191,11 +195,13 @@ def test_catalog_and_grouped_points(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         selected,
-        since_ms=t,
-        until_ms=t + 10,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t + 10,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         stress = [
             dict(zip((c.name for c in selected[0].columns), row, strict=True))
@@ -225,11 +231,13 @@ def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_pa
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         cache.upsert_documents(
             daily, [{"data": {"datauuid": "b", "day_time": day, "total_score": 90}}]
@@ -246,11 +254,13 @@ def test_unreadable_and_budget(tmp_path: pathlib.Path, monkeypatch: pytest.Monke
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable=errors,
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable=errors,
+        ),
     ) as rows:
         assert list(rows[dataset.name]) == []
     assert errors == {"stress_points": 1}
@@ -260,11 +270,13 @@ def test_unreadable_and_budget(tmp_path: pathlib.Path, monkeypatch: pytest.Monke
         dataset_rows(
             cache,
             (dataset,),
-            since_ms=t,
-            until_ms=t,
-            timezone=ZoneInfo("UTC"),
-            deadline=time.monotonic() + 5,
-            unreadable={},
+            DatasetRowsOptions(
+                since_ms=t,
+                until_ms=t,
+                timezone=ZoneInfo("UTC"),
+                deadline=time.monotonic() + 5,
+                unreadable={},
+            ),
         ) as rows,
     ):
         list(rows[dataset.name])
@@ -314,11 +326,13 @@ def test_myotest_candidates_window_and_budget(
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable=errors,
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable=errors,
+        ),
     ) as rows:
         result = list(rows[dataset.name])
     columns = [column.name for column in dataset.columns]
@@ -332,11 +346,13 @@ def test_myotest_candidates_window_and_budget(
         dataset_rows(
             cache,
             (dataset,),
-            since_ms=t,
-            until_ms=t,
-            timezone=ZoneInfo("UTC"),
-            deadline=time.monotonic() + 5,
-            unreadable={},
+            DatasetRowsOptions(
+                since_ms=t,
+                until_ms=t,
+                timezone=ZoneInfo("UTC"),
+                deadline=time.monotonic() + 5,
+                unreadable={},
+            ),
         ) as rows,
     ):
         list(rows[dataset.name])
@@ -389,11 +405,13 @@ def test_myotest_sql_self_join_decodes_workout_once(
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=deadline,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=deadline,
+            unreadable={},
+        ),
     ) as rows:
         result = execute_sql(
             "SELECT a.data_type, a.normalized_value, b.value_unit FROM running_dynamics_points a "
@@ -523,11 +541,13 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path: pathl
     with dataset_rows(
         cache,
         selected,
-        since_ms=t + 10,
-        until_ms=t + 20,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 10,
+            until_ms=t + 20,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = [
             [dict(zip((c.name for c in ds.columns), row, strict=True)) for row in rows[ds.name]]
@@ -567,11 +587,13 @@ def test_explicit_enum_is_a_typed_scalar(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         assert (
             dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))[
@@ -634,11 +656,13 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         selected,
-        since_ms=t + 10,
-        until_ms=t + 10,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 10,
+            until_ms=t + 10,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         assert next(iter(rows[selected[2].name]))[3] == 20
 
@@ -687,11 +711,13 @@ def test_exercise_zone_settings_preserve_activity_type(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = list(rows[dataset.name])
     running = next(row for row in result if row[-1] == 2)
@@ -784,11 +810,13 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
     with dataset_rows(
         cache,
         selected,
-        since_ms=day,
-        until_ms=day + 1000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 1000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         best_row = next(iter(rows["best_records"]))
         photo_row = next(iter(rows["exercise_photos"]))
@@ -796,11 +824,13 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
     with dataset_rows(
         cache,
         selected,
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=ZoneInfo("America/Los_Angeles"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=ZoneInfo("America/Los_Angeles"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         coaching_row = next(iter(rows["sleep_coaching_sessions"]))
     assert best_row[1:6] == (day + 100, "2024-01-01", 2, 3, 42)
@@ -869,11 +899,13 @@ def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(
     with dataset_rows(
         cache,
         (sessions, missions),
-        since_ms=since,
-        until_ms=since + 86400000 - 1,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=since,
+            until_ms=since + 86400000 - 1,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         (session,) = rows[sessions.name]
         results = list(rows[missions.name])
@@ -929,11 +961,13 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=since,
-        until_ms=since + 86400000 - 1,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=since,
+            until_ms=since + 86400000 - 1,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         assert sorted(row[1:] for row in rows[table.name]) == [
             (since, "2024-01-01", 45, "W01-2024"),
@@ -970,11 +1004,13 @@ def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path: path
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
     assert row["menstruation_start_day"] == "2024-01-01"
@@ -1012,11 +1048,13 @@ def test_route_scalars_use_save_time_and_hide_private_route(tmp_path: pathlib.Pa
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
     assert row["saved_at_ms"] == t and row["distance"] == 1234 and row["duration"] == 5000
@@ -1064,11 +1102,13 @@ def test_alerted_heart_rate_intervals_and_outside_points(tmp_path: pathlib.Path)
     with dataset_rows(
         cache,
         (interval,),
-        since_ms=t + 5,
-        until_ms=t + 5,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 5,
+            until_ms=t + 5,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in interval.columns), next(rows[interval.name]), strict=True))
     assert (row["threshold"], row["heart_rate"], row["min"], row["max"], row["alert_type"]) == (
@@ -1081,11 +1121,13 @@ def test_alerted_heart_rate_intervals_and_outside_points(tmp_path: pathlib.Path)
     with dataset_rows(
         cache,
         (points,),
-        since_ms=t + 100,
-        until_ms=t + 100,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 100,
+            until_ms=t + 100,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in points.columns), next(rows[points.name]), strict=True))
     assert (row["time_ms"], row["end_time_ms"], row["heart_rate"]) == (t + 100, t + 110, 112)
@@ -1126,11 +1168,13 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path: pathlib.Path
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86399999,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86399999,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1201,11 +1245,13 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path: path
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86399999,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86399999,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
     assert row["day"] == "2024-01-01"
@@ -1277,11 +1323,13 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path: path
     with dataset_rows(
         cache,
         (table,),
-        since_ms=instant - 3600000,
-        until_ms=instant + 3000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=time.monotonic() + 5,
-        unreadable=unreadable,
+        DatasetRowsOptions(
+            since_ms=instant - 3600000,
+            until_ms=instant + 3000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=time.monotonic() + 5,
+            unreadable=unreadable,
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1371,11 +1419,13 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path: pathlib.Path
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86400000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86400000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1436,11 +1486,13 @@ def test_ages_percent_preserves_value_and_samsung_date(tmp_path: pathlib.Path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day - 36000000,
-        until_ms=day + 36000000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 36000000,
+            until_ms=day + 36000000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
     assert (row["day"], row["score"], row["percent"]) == ("2024-01-01", 250, 0)
@@ -1493,11 +1545,13 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path: pat
             with dataset_rows(
                 cache,
                 (table,),
-                since_ms=day,
-                until_ms=day + 86399999,
-                timezone=ZoneInfo("UTC"),
-                deadline=time.monotonic() + 5,
-                unreadable={},
+                DatasetRowsOptions(
+                    since_ms=day,
+                    until_ms=day + 86399999,
+                    timezone=ZoneInfo("UTC"),
+                    deadline=time.monotonic() + 5,
+                    unreadable={},
+                ),
             ) as rows:
                 row = dict(
                     zip((c.name for c in table.columns), next(rows[table.name]), strict=True)
@@ -1566,11 +1620,13 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
     with dataset_rows(
         cache,
         selected,
-        since_ms=day - 5 * 3600000,
-        until_ms=day + 17 * 3600000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 5 * 3600000,
+            until_ms=day + 17 * 3600000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         intervals, units = (list(rows[name]) for name in names)
     assert [row[1:] for row in intervals] == [
@@ -1586,11 +1642,13 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
     with dataset_rows(
         cache,
         selected,
-        since_ms=day - 5 * 3600000,
-        until_ms=day + 17 * 3600000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=deadline,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 5 * 3600000,
+            until_ms=day + 17 * 3600000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=deadline,
+            unreadable={},
+        ),
     ) as rows:
         result = execute_sql(
             "SELECT i.day, i.start_offset_ms, u.duration_ms FROM activity_day_intervals i "
@@ -1668,7 +1726,7 @@ def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path
         item.get("field") == field
         for item in search({}, "available", "anaerobic threshold", (20, 0), {EXERCISE})["matches"]
     )
-    detail = field_detail({}, EXERCISE, field, False, True, True, True, False)
+    detail = field_detail({}, EXERCISE, field, (False, True, True, True, False))
     assert detail["unit"] == "bpm"
     assert obj(detail["sql"])["table"] == "exercise_heart_rate_thresholds"
     assert obj(detail["documented_semantics"])["source_path"] == field

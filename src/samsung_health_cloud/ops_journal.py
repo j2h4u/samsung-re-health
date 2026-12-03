@@ -9,7 +9,7 @@ import sys
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -167,8 +167,16 @@ def emit(
 
 def _timestamp(value: str) -> str:
     try:
-        # Replacing every Z preserves the CLI's existing accepted date forms.
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if "Z" in value[:-1]:
+            raise ValueError("embedded Z is invalid")
+        if value.endswith("Z"):
+            try:
+                day = date.fromisoformat(value[:-1])
+            except ValueError:
+                pass
+            else:
+                return datetime.combine(day, datetime.min.time(), tzinfo=UTC).isoformat()
+        parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC).isoformat()

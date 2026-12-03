@@ -68,12 +68,6 @@
   "accepted": [
     {
       "detector": "jscpd",
-      "identity": "09d6c3adb3e3bba43a95193fce0b1b68fc6d68e6a26234ea9d21c8cbeed2148a",
-      "count": 1,
-      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. The similar signatures serve different routing rules."
-    },
-    {
-      "detector": "jscpd",
       "identity": "0b0911dd19f0a6f38f864577981bcbad5bdcfe59ab4b89c8ebb90d1e19c43db8",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance. These name separate metrics/fields on their respective records."
@@ -206,12 +200,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "446d8370d51297aa1227d0cff15904fed59f3f853c5fd33a54c9efec6f53126b",
-      "count": 1,
-      "reason": "The SDK method delegates to select_data. It mirrors the filters and pagination arguments so the public SDK signature stays stable while selection lives in one implementation."
-    },
-    {
-      "detector": "jscpd",
       "identity": "47ecc23d74f7c473e747df995559fbc9945f925ddb4e152308bc96cb13cd464a",
       "count": 1,
       "reason": "The metric definition code has separate denylist/allowlist checks for candidate metric fields. `record_output` enumerates safe record keys. Both govern field exposure, but one screens metadata candidates and the other explicitly selects public record output, so policy purpose differs."
@@ -263,6 +251,12 @@
       "identity": "52ecec9412cb3c23673a4830690e27a207a107eedfae30e52609d252ec40d3b3",
       "count": 1,
       "reason": "The analysis engine documents sleep-record time-in-bed/stage derivations. Analytics documents sleep-day window union duration and source-record counts. They describe distinct metrics and formulas despite sharing a calculations mapping format."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "53c24036e8e03cba215af63b5626536d1ac8c8aa0edbc7aa361f4ffa5e6ac308",
+      "count": 1,
+      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. The similar signatures serve different routing rules."
     },
     {
       "detector": "jscpd",
@@ -380,6 +374,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "772e6c23029ee90d10abe0c27377b73d7492dfecfa0f53183733a1e9027f54a2",
+      "count": 1,
+      "reason": "The windows overlap the same exception declarations. Each type represents a different failure and supports existing catches and error reporting."
+    },
+    {
+      "detector": "jscpd",
       "identity": "7764080448b8e37af401ddfdab359abeee9207171511d4703740063635b01c0a",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.movement_awakening, sleep.physical_recovery, sleep.mental_recovery vs sleep.factor_01, sleep.factor_02, sleep.factor_03. These name separate metrics/fields on their respective records."
@@ -482,12 +482,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "9c6a1a6bc50e120254743f72304b58d3a5d4be69ab35fe3ea76e7571e0cd9bac",
-      "count": 1,
-      "reason": "The windows overlap the same exception declarations. Each named type represents a different failure and supports existing catches and error reporting."
-    },
-    {
-      "detector": "jscpd",
       "identity": "a022bb9646124555c7a3452df32539ea4a4ad0688c7fac84eabed40565b94fde",
       "count": 1,
       "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.start_time, exercise.end_time, exercise.duration. These name separate metrics/fields on their respective records."
@@ -572,6 +566,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "babd2ed5ac46acdc0b534d4301fc9aa834961f6c5f111e1052111e1d949ec6c4",
+      "count": 1,
+      "reason": "The page iterator owns continuation and loop detection. The document iterator calls it to iterate individual records, with a different public option for page size. Neither repeats pagination logic."
+    },
+    {
+      "detector": "jscpd",
       "identity": "bbdbb7d015296c9254278a06fab19db110ded1c16a612a3e95cfa3642ec662e6",
       "count": 1,
       "reason": "Different semantic-map keys: NUTRITION.calorie, breathing.cycle, stress.min vs exercise.sweat_loss, oxygen_saturation.min, oxygen_saturation.max. These name separate metrics/fields on their respective records."
@@ -587,12 +587,6 @@
       "identity": "c40aa25f25b43dda736164a97ba1bd97d4f5c669157a589936597d8a411c9d9e",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs exercise.max_heart_rate, exercise.altitude_gain, exercise.altitude_loss. These name separate metrics/fields on their respective records."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "c7ebc0eda24a617c9ace133999b762e5abc26215de80ede897c6b6fd35fa5215",
-      "count": 1,
-      "reason": "The public client analyze method and MCP `_tool_analyze` expose the same health_type/period/latest/date/all-history/compare request fields. One is the client API and one adapts the MCP call into it, so this is intentional contract mirroring, not duplicate analysis computation."
     },
     {
       "detector": "jscpd",
@@ -848,6 +842,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "653ef13254e30ff6cfe0b6182e802f68ed4a6e1e57e19925482770b4b9f84713",
+      "count": 1,
+      "reason": "Inventory accepts an optional manifest and returns catalog information. Record reads require a valid manifest and return bounded cached records. The client lifetime and option access are common adapter mechanics."
+    },
+    {
+      "detector": "pyscn",
       "identity": "76072595091e5db0ea4e39ee6c8b163a477bc6c0d1f6c33c8b6926d8a1c2bc0b",
       "count": 1,
       "reason": "Both fstat a file descriptor and enforce regular-file, current-owner, private-mode constraints. `_verify_sidecar` always requires private permissions for a lock target, while `_verify_read_file` makes privacy conditional for general read targets. This is overlapping file trust-boundary validation, with distinct caller policy and error messages."
@@ -863,6 +863,12 @@
       "identity": "a11cebecce246d0d6868137749d76893102af6a7ed9181f105d715758fdfc8a7",
       "count": 1,
       "reason": "Builders preserve separate evidence classes: official/conventional documentation carries documented source and schema caveat. Registry uses local manifest provenance. APK uses version, SHA-256, and reconstruction caveat. Their output metadata and validation options differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "b15704ebce3ef0177612557a36f50ef8dd0ef5e43fa7fb2cf461f973aff38c60",
+      "count": 1,
+      "reason": "Both MCP adapters extract typed request fields. Analyze selects analysis modes and may require group or field permission. Read records bounds a dataset by manifest, dates, pagination, and fields."
     },
     {
       "detector": "pyscn",

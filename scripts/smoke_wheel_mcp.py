@@ -334,33 +334,33 @@ def _install_wheel(target_wheel: Path, venv_dir: Path, venv_python: Path) -> Non
 
 
 def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
-    canonical_cli = venv_dir / "bin" / "samsung-re-health"
-    canonical_mcp = venv_dir / "bin" / "samsung-re-health-mcp"
-    legacy_cli_1 = venv_dir / "bin" / "samsung-health"
-    legacy_cli_2 = venv_dir / "bin" / "samsung-health-cloud"
-    legacy_mcp = venv_dir / "bin" / "samsung-health-mcp"
+    bin_dir = venv_dir / "bin"
+    canonical_cli = bin_dir / "samsung-re-health"
+    canonical_mcp = bin_dir / "samsung-re-health-mcp"
+    legacy_cli_1 = bin_dir / "samsung-health"
+    legacy_cli_2 = bin_dir / "samsung-health-cloud"
+    legacy_mcp = bin_dir / "samsung-health-mcp"
     print("1. Verifying existence of canonical and compatibility entry point binaries...")
     for ep in (canonical_cli, canonical_mcp, legacy_cli_1, legacy_cli_2, legacy_mcp):
         _require(ep.exists(), f"Expected entry point binary missing: {ep}")
 
+    def probe(executable: Path, argument: str) -> subprocess.CompletedProcess[str]:
+        _require(executable.parent == bin_dir, f"Unexpected executable directory: {executable}")
+        return subprocess.run(
+            [str(executable), argument],
+            capture_output=True,
+            text=True,
+            env=smoke_env,
+            check=True,
+            timeout=30,
+        )
+
     print("2. Verifying canonical CLI executable behavior...")
-    ver_res = subprocess.run(
-        [str(canonical_cli), "--version"],
-        capture_output=True,
-        text=True,
-        env=smoke_env,
-        check=True,
-    )
+    ver_res = probe(canonical_cli, "--version")
     _require("samsung-re-health 0.7.2" in ver_res.stdout, "")
     _require("deprecated" not in ver_res.stderr, "")
 
-    cmd_res = subprocess.run(
-        [str(canonical_cli), "types"],
-        capture_output=True,
-        text=True,
-        env=smoke_env,
-        check=True,
-    )
+    cmd_res = probe(canonical_cli, "types")
     cli_types = _json_object(cmd_res.stdout)
     _require(cli_types["ok"] is True, "")
     _require(
@@ -379,13 +379,7 @@ def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
 
     print("3. Verifying legacy CLI compatibility aliases with deprecation notices...")
     for legacy_cli in (legacy_cli_1, legacy_cli_2):
-        legacy_result = subprocess.run(
-            [str(legacy_cli), "types"],
-            capture_output=True,
-            text=True,
-            env=smoke_env,
-            check=True,
-        )
+        legacy_result = probe(legacy_cli, "types")
         _require(_json_object(legacy_result.stdout)["ok"] is True, "")
         _require(
             f"Warning: '{legacy_cli.name}' CLI command is deprecated; please use 'samsung-re-health'."

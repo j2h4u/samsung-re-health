@@ -16,7 +16,7 @@ from .cache import HealthCache
 from .catalog import ManifestInfo
 from .config import HealthConfig
 from .data import CloudDataClient
-from .exceptions import SamsungHealthCloudError, UsageError
+from .exceptions import DownloadBudgetExceeded, SamsungHealthCloudError, UsageError
 from .exporter import JsonlExporter
 from .filters import filter_records
 from .scsp import ScspIdentity
@@ -39,6 +39,29 @@ SDK_CORE_IDS = frozenset(
         "com.samsung.shealth.step_daily_trend",
         "com.samsung.health.exercise",
         "com.samsung.health.weight",
+    }
+)
+
+_SAFE_EXPORT_ERRORS = frozenset(
+    {
+        "export page is missing its documents list",
+        "export checkpoint page index is inconsistent",
+        "export page is missing its continuation flag",
+        "export page is missing its next page token",
+        "export page directory must not be a symlink",
+        "export stopped before the final page",
+        "export output must not be a symlink",
+        "invalid export checkpoint",
+        "export checkpoint does not match the requested export",
+        "export checkpoint must not be a symlink",
+        "unable to read export checkpoint",
+        "export file must not be a symlink",
+        "unexpected export page found",
+        "export checkpoint is missing a page",
+        "pending export page integrity check failed",
+        "export page must not be a symlink",
+        "export page integrity check failed",
+        "unable to verify export integrity",
     }
 )
 
@@ -206,7 +229,13 @@ def export_all(
             summary["total_records"] += res.record_count
         except Exception as exc:  # Isolate each manifest export failure.
             summary["failed_manifests"] += 1
-            summary["errors"].append({"manifest_id": manifest.manifest_id, "error": str(exc)})
+            if isinstance(exc, DownloadBudgetExceeded):
+                message = "download budget exhausted"
+            elif isinstance(exc, SamsungHealthCloudError) and str(exc) in _SAFE_EXPORT_ERRORS:
+                message = str(exc)
+            else:
+                message = f"{type(exc).__name__}: export failed"
+            summary["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
             if options.stop_on_error:
                 break
     summary["error_count"] = len(summary["errors"])

@@ -19,7 +19,7 @@ from .credentials import (
     load_master_credentials,
     resolve_master_state_path,
 )
-from .exceptions import StateError, UsageError
+from .exceptions import SamsungHealthError, StateError, UsageError
 from .state import StateStore
 
 _DEFAULT_MASTER_STATE = default_master_state_path()
@@ -143,7 +143,7 @@ def sdk_doctor(config: HealthConfig, cache: HealthCache) -> dict[str, object]:
         try:
             load_master_credentials(config.master_state_path)
             master_valid = True
-        except Exception:
+        except (SamsungHealthError, OSError, UnicodeError, ValueError):
             master_valid = False
 
     state_exists = config.state_path.exists()

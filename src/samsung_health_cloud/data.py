@@ -4,14 +4,14 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import cast
+from typing import TypedDict, Unpack, cast
 from urllib.parse import ParseResult, urlparse
 
 import httpx
 
 from .auth import SamsungHealthCloudError, safe_http_call, validate_response_url
 from .exceptions import DocumentRequestError, DownloadBudgetExceeded
-from .models import DeviceProfile
+from .models import DeviceProfile, reject_unknown_options
 from .scsp import APP_VERSION
 
 __all__ = ["DATA_URL", "CloudDataClient"]
@@ -120,6 +120,29 @@ def _data_request(
     return endpoint, params
 
 
+class _DocumentOptions(TypedDict, total=False):
+    limit: int
+    page_token: str | None
+    e2ee_state: str
+    start_time: int | None
+    end_time: int | None
+
+
+class PageOptions(TypedDict, total=False):
+    limit: int
+    e2ee_state: str
+    start_page_token: str | None
+    start_time: int | None
+    end_time: int | None
+
+
+class _IteratorOptions(TypedDict, total=False):
+    page_size: int
+    e2ee_state: str
+    start_time: int | None
+    end_time: int | None
+
+
 class CloudDataClient:
     """Strictly GET-only client for fetching documents from Samsung Cloud data endpoints."""
 
@@ -221,17 +244,13 @@ class CloudDataClient:
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1,
-        page_token: str | None = None,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
+        **options: Unpack[_DocumentOptions],
     ) -> dict[str, object]:
         return self._list_data(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            query=_DataQuery(limit, page_token, e2ee_state, start_time, end_time),
+            query=_DataQuery(**options),
         )
 
     def list_events(
@@ -257,13 +276,10 @@ class CloudDataClient:
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1000,
-        e2ee_state: str = "disabled",
-        start_page_token: str | None = None,
-        start_time: int | None = None,
-        end_time: int | None = None,
+        **options: Unpack[PageOptions],
     ) -> Iterator[dict[str, object]]:
-        page_token: str | None = start_page_token
+        reject_unknown_options(options.keys(), PageOptions.__annotations__.keys())
+        page_token: str | None = options.get("start_page_token")
         seen_tokens: set[str] = set()
         if page_token:
             seen_tokens.add(page_token)
@@ -274,11 +290,11 @@ class CloudDataClient:
                 manifest_id=manifest_id,
                 schema_revision=schema_revision,
                 cloud_authorization=cloud_authorization,
-                limit=limit,
+                limit=options.get("limit", 1000),
                 page_token=page_token,
-                e2ee_state=e2ee_state,
-                start_time=start_time,
-                end_time=end_time,
+                e2ee_state=options.get("e2ee_state", "disabled"),
+                start_time=options.get("start_time"),
+                end_time=options.get("end_time"),
             )
             next_token = page.get("nextPageToken")
             if not isinstance(next_token, str) or not next_token:
@@ -297,19 +313,17 @@ class CloudDataClient:
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        page_size: int = 1000,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
+        **options: Unpack[_IteratorOptions],
     ) -> Iterator[dict[str, object]]:
+        reject_unknown_options(options.keys(), _IteratorOptions.__annotations__.keys())
         for page in self.iter_pages(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            limit=page_size,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
+            limit=options.get("page_size", 1000),
+            e2ee_state=options.get("e2ee_state", "disabled"),
+            start_time=options.get("start_time"),
+            end_time=options.get("end_time"),
         ):
             documents = page.get("documents", [])
             if isinstance(documents, list):

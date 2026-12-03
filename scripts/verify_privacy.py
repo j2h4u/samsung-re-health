@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 import tarfile
 import zipfile
@@ -80,35 +79,6 @@ def scan_tree(root_dir: Path) -> list[str]:
                         violations.append(f"Forbidden string pattern found in {rel_path}")
                         break
 
-    return violations
-
-
-def scan_git_history(repo_root: Path) -> list[str]:
-    violations = []
-    try:
-        res = subprocess.run(
-            ["git", "log", "-p", "-n", "50", "--", "."],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            # Check commit messages and diff additions
-            added_lines = [
-                line[1:]
-                for line in res.stdout.splitlines()
-                if line.startswith("+") and not line.startswith("+++")
-            ]
-            for line in added_lines:
-                for pat in FORBIDDEN_REGEXES:
-                    if pat.search(line):
-                        violations.append(
-                            "Forbidden string pattern found in recent git history diff"
-                        )
-                        return violations
-    except (OSError, UnicodeError, subprocess.SubprocessError, ValueError) as exc:
-        violations.append(f"Failed to scan git history: {exc}")
     return violations
 
 

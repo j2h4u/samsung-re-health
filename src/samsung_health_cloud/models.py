@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -12,6 +12,11 @@ _COUNTRY_PATTERN = re.compile(r"^[A-Z]{3}$")
 _SDK_PATTERN = re.compile(r"^[0-9]{1,3}$")
 _VALID_DEVICE_TYPES = {"phone", "tablet", "wearable", "watch", "generic", "desktop"}
 _VALID_CLIENT_TAGS = {"ANDROID", "IOS", "TIZEN", "GENERIC"}
+
+
+def reject_unknown_options(actual_keys: Set[str], allowed_keys: Set[str]) -> None:
+    if unknown := actual_keys - allowed_keys:
+        raise TypeError(f"unexpected keyword arguments: {sorted(unknown)}")
 
 
 def document_id(envelope: Mapping[str, object]) -> str:

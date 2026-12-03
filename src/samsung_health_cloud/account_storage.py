@@ -4,7 +4,7 @@ import json
 import os
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import cast
 
@@ -13,8 +13,11 @@ from .file_lock import SidecarLock, secure_atomic_write, secure_read_file
 
 
 def _absolute_lexical(path: str | Path) -> Path:
-    # Preserve lexical paths for symlink checks and unknown-user expansion behavior.
-    return Path(os.path.abspath(os.path.expanduser(str(path))))
+    target = Path(path)
+    # Unknown users remain literal, as with os.path.expanduser.
+    with suppress(RuntimeError):
+        target = target.expanduser()
+    return Path(os.path.normpath(target.absolute()))
 
 
 def verify_no_symlink_components(path: str | Path) -> Path:

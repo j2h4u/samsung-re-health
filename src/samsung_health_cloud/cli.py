@@ -325,11 +325,13 @@ def _cached_data(args: CliArgs, cache: HealthCache, manifest: ManifestInfo) -> d
     rows = cached_records(
         cache,
         manifest.manifest_id,
-        since_ms=query_since,
-        until_ms=query_until,
-        limit=args.limit if args.envelope else -1,
-        offset=args.offset if args.envelope else 0,
-        envelope=args.envelope,
+        {
+            "since_ms": query_since,
+            "until_ms": query_until,
+            "limit": args.limit if args.envelope else -1,
+            "offset": args.offset if args.envelope else 0,
+            "envelope": args.envelope,
+        },
     )
     if not args.envelope:
         rows = rows[args.offset : args.offset + args.limit]

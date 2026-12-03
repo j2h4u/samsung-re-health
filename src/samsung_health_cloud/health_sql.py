@@ -8,7 +8,7 @@ from .config import HealthConfig
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
 from .projection_limits import DEADLINE_SECONDS
-from .sql_datasets import dataset_rows, sql_datasets
+from .sql_datasets import DatasetRowsOptions, dataset_rows, sql_datasets
 from .sql_execution import SqlResult, SqlTable, execute_sql
 
 _MAX_SQL_BYTES = 4096
@@ -74,13 +74,15 @@ def query(
                 dataset_rows(
                     cache,
                     selected,
-                    since_ms=since_ms,
-                    until_ms=until_ms,
-                    timezone=config.timezone,
-                    deadline=deadline,
-                    unreadable=unreadable,
-                    ages_dataset=datasets.get(
-                        "com_samsung_health_advanced_glycation_endproduct_scalars"
+                    DatasetRowsOptions(
+                        since_ms=since_ms,
+                        until_ms=until_ms,
+                        timezone=config.timezone,
+                        deadline=deadline,
+                        unreadable=unreadable,
+                        ages_dataset=datasets.get(
+                            "com_samsung_health_advanced_glycation_endproduct_scalars"
+                        ),
                     ),
                 )
             )

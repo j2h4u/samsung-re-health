@@ -193,7 +193,7 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
         m.get("field") == "binning_data.score" and m.get("measurement_form") == "intervals"
         for m in matches
     )
-    detail = field_detail(schemas, STRESS, "binning_data.score", False, True, True, True, False)
+    detail = field_detail(schemas, STRESS, "binning_data.score", (False, True, True, True, False))
     assert detail["measurement_form"] == {
         "shape": "intervals",
         "source": "binning_data",
@@ -204,10 +204,10 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
     }
     assert member(detail["local"], "available") is None
     assert detail["grouped_analysis_supported"] is True
-    detail = field_detail({}, "weight", "weight", True, True, True, True, True)
+    detail = field_detail({}, "weight", "weight", (True, True, True, True, True))
     assert member(detail["measurement_form"], "shape") == "scalar"
     detail = field_detail(
-        {}, "com.samsung.shealth.vitality_score", "total_score", True, True, True, True, True
+        {}, "com.samsung.shealth.vitality_score", "total_score", (True, True, True, True, True)
     )
     assert member(detail["measurement_form"], "time_field") == "day_time"
     assert member(detail["measurement_form"], "time_basis") == "utc_midnight_date"

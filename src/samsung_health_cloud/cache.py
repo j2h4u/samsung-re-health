@@ -320,26 +320,29 @@ class HealthCache:
         self, db: sqlite3.Connection, manifest: ManifestInfo, staged: sqlite3.Row
     ) -> None:
         mid = manifest.manifest_id
-        for table in ("documents", "sync_state", "sync_checkpoints", "sync_snapshots"):
-            # Table names come from this fixed tuple; the manifest ID is bound.
-            if db.execute(
-                f"SELECT 1 FROM {table} WHERE manifest_id = ? LIMIT 1",
-                (mid,),
-            ).fetchone():
-                raise SamsungHealthCloudError(
-                    "live stream is not empty; publication requires a fresh stream"
-                )
+        if db.execute(
+            "SELECT 1 FROM documents WHERE manifest_id = ? UNION ALL "
+            "SELECT 1 FROM sync_state WHERE manifest_id = ? UNION ALL "
+            "SELECT 1 FROM sync_checkpoints WHERE manifest_id = ? UNION ALL "
+            "SELECT 1 FROM sync_snapshots WHERE manifest_id = ? LIMIT 1",
+            (mid, mid, mid, mid),
+        ).fetchone():
+            raise SamsungHealthCloudError(
+                "live stream is not empty; publication requires a fresh stream"
+            )
         db.execute(
             "INSERT INTO sync_state (manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished) "
             "SELECT manifest_id, schema_revision, last_sync_ms, record_count, error, last_successful_sync_ms, unfinished "
             "FROM stage.sync_state WHERE manifest_id = ?",
             (mid,),
         )
-        for table in ("documents", "sync_checkpoints"):
-            db.execute(
-                f"INSERT INTO {table} SELECT * FROM stage.{table} WHERE manifest_id = ?",
-                (mid,),
-            )
+        db.execute(
+            "INSERT INTO documents SELECT * FROM stage.documents WHERE manifest_id = ?", (mid,)
+        )
+        db.execute(
+            "INSERT INTO sync_checkpoints SELECT * FROM stage.sync_checkpoints WHERE manifest_id = ?",
+            (mid,),
+        )
         db.execute("INSERT OR REPLACE INTO manifests VALUES (?, ?, ?, ?)", tuple(staged))
 
     document_id = staticmethod(document_id)
@@ -706,14 +709,12 @@ class HealthCache:
     def numeric_fields(self, manifest_id: str, fields: list[str]) -> set[str]:
         if not fields:
             return set()
-        placeholders = ", ".join("?" for _ in fields)
         with closing(self._connect()) as db, db:
-            # Placeholders contain only generated question marks; field names are bound.
             rows = db.execute(
                 "SELECT DISTINCT fields.key FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
-                f"WHERE manifest_id = ? AND fields.key IN ({placeholders}) "
+                "WHERE manifest_id = ? AND fields.key IN (SELECT value FROM json_each(?)) "
                 "AND fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999",
-                (manifest_id, *fields),
+                (manifest_id, json.dumps(fields)),
             )
             return {cast("str", row[0]) for row in cast("Iterator[sqlite3.Row]", iter(rows))}
 
@@ -725,22 +726,15 @@ class HealthCache:
         numeric: bool = False,
         missing_value: int | None = None,
     ) -> bool:
-        condition = (
-            "fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999"
-            if numeric
-            else "fields.type NOT IN ('null', 'array', 'object')"
-        )
-        params = (manifest_id, field)
-        if missing_value is not None:
-            condition += " AND fields.value != ?"
-            params += (missing_value,)
         with closing(self._connect()) as db, db:
-            # The condition consists only of fixed SQL fragments; values are bound.
             return (
                 db.execute(
                     "SELECT 1 FROM documents, json_each(documents.envelope_json, '$.data') AS fields "
-                    f"WHERE manifest_id = ? AND fields.key = ? AND {condition} LIMIT 1",
-                    params,
+                    "WHERE manifest_id = ? AND fields.key = ? AND "
+                    "((? AND fields.type IN ('integer', 'real') AND fields.value > -1e999 AND fields.value < 1e999) "
+                    "OR (NOT ? AND fields.type NOT IN ('null', 'array', 'object'))) "
+                    "AND (? IS NULL OR fields.value != ?) LIMIT 1",
+                    (manifest_id, field, numeric, numeric, missing_value, missing_value),
                 ).fetchone()
                 is not None
             )
