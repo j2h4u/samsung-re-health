@@ -1,3 +1,4 @@
+import secrets
 from collections.abc import Callable
 
 import httpx
@@ -20,8 +21,7 @@ HEADERS: dict[str, str] = dict.fromkeys(
 )
 A = "com.samsung.health.a"
 B = "com.samsung.health.b"
-# S105: synthetic key lets this test verify metadata authorization isolation.
-SECRET = "synthetic-metadata-key"  # noqa: S105
+SECRET = secrets.token_urlsafe()
 
 
 def row(name: str = A, revision: int = 0, **extra: object) -> dict[str, object]:

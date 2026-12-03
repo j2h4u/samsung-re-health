@@ -188,7 +188,7 @@ def test_discovery_exposes_nested_forms_and_scalar_shapes():
     from samsung_health_cloud.metric_discovery import field_detail, search
 
     schemas: Registry = {STRESS: {"fields": [{"path": ["binning_data"], "type": "string"}]}}
-    matches = search(schemas, "available", "binning_data.score", 50, 0)["matches"]
+    matches = search(schemas, "available", "binning_data.score", (50, 0))["matches"]
     assert any(
         m.get("field") == "binning_data.score" and m.get("measurement_form") == "intervals"
         for m in matches

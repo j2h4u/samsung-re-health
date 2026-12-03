@@ -29,7 +29,7 @@ else:
 finally:
     db.close()
 """
-    process = subprocess.run(  # noqa: S603 - fixed test code exercises the worker memory limit
+    process = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, timeout=12, check=True
     )
     assert process.stdout == b"limited\n"

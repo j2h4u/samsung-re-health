@@ -12,16 +12,13 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
-# Construct forbidden patterns dynamically to avoid self-matching
-_MAINTAINER_NAME = "".join(["her", "mes"])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
-_MAINTAINER_HOME = "".join(["/ho", "me/", _MAINTAINER_NAME])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
-_PERSONAL_EMAIL = "".join(["char", "les@"])  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
-_FORBIDDEN_MODELS = ["".join(["SM-S", "928B"]), "".join(["SM-S", "938B"])]  # noqa: FLY002 - Split patterns prevent this scanner from matching itself.
-
+# Escape one character in each pattern so the scanner does not match its own source.
 FORBIDDEN_REGEXES = [
-    re.compile(re.escape(_MAINTAINER_HOME)),
-    re.compile(re.escape(_PERSONAL_EMAIL), re.IGNORECASE),
-] + [re.compile(re.escape(m)) for m in _FORBIDDEN_MODELS]
+    re.compile(r"/home/\x68ermes"),
+    re.compile(r"char\x6ces@", re.IGNORECASE),
+    re.compile(r"SM-S\x3928B"),
+    re.compile(r"SM-S\x3938B"),
+]
 
 FORBIDDEN_EXTENSIONS = {
     ".apk",
@@ -90,7 +87,7 @@ def scan_git_history(repo_root: Path) -> list[str]:
     violations = []
     try:
         res = subprocess.run(
-            ["git", "log", "-p", "-n", "50", "--", "."],  # noqa: S607 - Fixed git command reads the selected repository.
+            ["git", "log", "-p", "-n", "50", "--", "."],
             cwd=repo_root,
             capture_output=True,
             text=True,

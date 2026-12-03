@@ -1,6 +1,7 @@
 import base64
 import gzip
 import json
+import subprocess
 from contextlib import closing
 from pathlib import Path
 from threading import Event
@@ -121,8 +122,7 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                     release_sync.set()
 
     def run(app: Starlette, *, host: str, port: int) -> None:
-        # S104: wildcard bind is an explicit rejected-input case in this test.
-        assert (host, port) == ("0.0.0.0", 8123)  # noqa: S104
+        assert (host, port) == ("0.0.0.0", 8123)
         anyio.run(exercise, app)
 
     monkeypatch.setattr("uvicorn.run", run)
@@ -136,8 +136,7 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                 "--transport",
                 "streamable-http",
                 "--host",
-                # S104: verifies server startup refuses wildcard binding without allowlist.
-                "0.0.0.0",  # noqa: S104
+                "0.0.0.0",
                 "--port",
                 "8123",
                 "--allowed-host",
@@ -156,6 +155,21 @@ def test_mcp_streamable_http_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("host", ["::", "0:0:0:0:0:0:0:0", "0.0.0.0"])
+def test_mcp_wildcard_requires_allowed_host(host: str, capsys: pytest.CaptureFixture[str]):
+    with pytest.raises(SystemExit) as exc:
+        main(["--transport", "streamable-http", "--host", host])
+    assert exc.value.code == 2
+    assert "requires --allowed-host" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host", ["localhost", "example.test", "127.0.0.1", "::1"])
+def test_mcp_non_wildcard_hosts_are_accepted(host: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("samsung_health_cloud.mcp_server.create_mcp_server", lambda **_: object())
+    monkeypatch.setattr("samsung_health_cloud.mcp_server.run_http_server", lambda *_: 0)
+    assert main(["--transport", "streamable-http", "--host", host]) == 0
 
 
 def test_mcp_protocol_direct_call_policy(tmp_path: Path):
@@ -332,8 +346,55 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     assert res_types.structuredContent is None
 
 
-# PLR0915: one end-to-end handshake scenario asserts the complete stdio contract.
-def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):  # noqa: PLR0915
+def _check_stdio_handshake(proc: subprocess.Popen[str]) -> None:
+    assert proc.stdin is not None and proc.stdout is not None
+    # Initialize
+    proc.stdin.write(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-stdio", "version": "1.0"},
+                },
+            }
+        )
+        + "\n"
+    )
+    proc.stdin.flush()
+    init_resp = _object(
+        _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+    )
+    assert _object(init_resp["serverInfo"])["name"] == "samsung-re-health"
+    assert _object(init_resp["serverInfo"])["version"] == "0.7.2"
+
+    # Notification
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    proc.stdin.flush()
+
+    # Tools list
+    proc.stdin.write(
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+    )
+    proc.stdin.flush()
+    tools_resp = _object(
+        _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
+    )
+    tools = _array(tools_resp["tools"])
+    assert len(tools) == 6
+    for item in tools:
+        tool = _object(item)
+        assert _object(tool["inputSchema"])["additionalProperties"] is False
+        assert _object(tool["annotations"])["readOnlyHint"] is True
+        assert _object(tool["annotations"])["destructiveHint"] is False
+        assert _object(tool["annotations"])["idempotentHint"] is True
+        assert _object(tool["annotations"])["openWorldHint"] is False
+
+
+def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):
     import json
     import os
     import subprocess
@@ -369,52 +430,7 @@ def test_mcp_stdio_handshake_synthetic_home(tmp_path: Path):  # noqa: PLR0915
 
     try:
         assert proc.stdin is not None and proc.stdout is not None
-        # Initialize
-        proc.stdin.write(
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "test-stdio", "version": "1.0"},
-                    },
-                }
-            )
-            + "\n"
-        )
-        proc.stdin.flush()
-        init_resp = _object(
-            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
-        )
-        assert _object(init_resp["serverInfo"])["name"] == "samsung-re-health"
-        assert _object(init_resp["serverInfo"])["version"] == "0.7.2"
-
-        # Notification
-        proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
-        )
-        proc.stdin.flush()
-
-        # Tools list
-        proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
-        )
-        proc.stdin.flush()
-        tools_resp = _object(
-            _object(cast(object, json.loads(cast(str, proc.stdout.readline()))))["result"]
-        )
-        tools = _array(tools_resp["tools"])
-        assert len(tools) == 6
-        for item in tools:
-            tool = _object(item)
-            assert _object(tool["inputSchema"])["additionalProperties"] is False
-            assert _object(tool["annotations"])["readOnlyHint"] is True
-            assert _object(tool["annotations"])["destructiveHint"] is False
-            assert _object(tool["annotations"])["idempotentHint"] is True
-            assert _object(tool["annotations"])["openWorldHint"] is False
+        _check_stdio_handshake(proc)
 
         # Tools call: types
         proc.stdin.write(

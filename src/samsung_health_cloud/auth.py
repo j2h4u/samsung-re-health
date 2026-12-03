@@ -143,7 +143,7 @@ class HealthAuth:
         self.client = client
 
     # Samsung authentication requires these fields and injectable verifier values.
-    def issue(  # noqa: PLR0913
+    def issue(
         self,
         *,
         auth_server_url: str,

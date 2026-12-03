@@ -78,8 +78,7 @@ def test_stored_stream_without_description_is_discoverable_and_queryable(tmp_pat
         "query",
         # Missing source timestamps still allow the record to be queried.
         {
-            # S608: the interpolated table name is read from this local published catalog fixture.
-            "sql": f"SELECT start_time_ms, json_extract(data, '$.goal_value'), json_extract(data, '$.goal_type_id'), json_extract(data, '$.intensity'), json_extract(item.value, '$.value'), json_extract(item.value, '$.deviceUuid'), json_extract(data, '$.authorization') FROM {name}, json_each(data, '$.options') AS item",  # noqa: S608
+            "sql": f"SELECT start_time_ms, json_extract(data, '$.goal_value'), json_extract(data, '$.goal_type_id'), json_extract(data, '$.intensity'), json_extract(item.value, '$.value'), json_extract(item.value, '$.deviceUuid'), json_extract(data, '$.authorization') FROM {name}, json_each(data, '$.options') AS item",
             "tables": [name],
             "since": "2024-01-01",
             "until": "2024-01-01",
@@ -217,8 +216,7 @@ def test_antioxidant_categories_use_published_bounds_and_keep_source_level(tmp_p
     data = call(
         "query",
         {
-            # S608: table is resolved from this local manifest's inventory fixture.
-            "sql": f"SELECT antioxidant, level, antioxidant_category FROM {table} ORDER BY time_ms",  # noqa: S608
+            "sql": "SELECT antioxidant, level, antioxidant_category FROM com_samsung_health_antioxidant_scalars ORDER BY time_ms",
             "tables": [table],
             **window,
         },

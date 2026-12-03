@@ -77,7 +77,7 @@ class HealthConfig:
     timeout: float = 30.0
 
     # Preserve the public positional constructor signature.
-    def __init__(  # noqa: PLR0913, PLR0917
+    def __init__(
         self,
         master_state_path: Path | str | None = None,
         state_path: Path | str | None = None,

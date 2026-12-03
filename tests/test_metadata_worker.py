@@ -82,18 +82,12 @@ def test_combined_schedule_reuses_registry_slot_and_ignores_catalog_slot(
     assert started == [300, 300]
 
 
-# PLR0914/PLR0915: one worker scenario checks reporting order and failure isolation.
-@pytest.mark.parametrize("description_fails", [False, True])
-def test_worker_shares_resolution_and_reports_before_updating(  # noqa: PLR0914, PLR0915
+def _prepare_worker_metadata(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    description_fails: bool,
-):
+) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path, dict[str, object]]:
     active = "com.samsung.health.active"
     new = "com.samsung.health.new"
     cached = "com.samsung.health.cached"
-    parent = "com.samsung.health.parent"
     cache = tmp_path / "health.sqlite3"
     with closing(sqlite3.connect(cache)) as db, db:
         db.execute(
@@ -118,6 +112,46 @@ def test_worker_shares_resolution_and_reports_before_updating(  # noqa: PLR0914,
         },
     }
     output.write_text(json.dumps(previous))
+    return cache, sources, auth, output, previous
+
+
+def _check_worker_report(
+    capsys: pytest.CaptureFixture[str],
+    events: list[tuple[tuple[str, str], dict[str, object]]],
+) -> dict[str, object]:
+    active = "com.samsung.health.active"
+    report, update = [
+        cast(dict[str, object], json.loads(line)) for line in capsys.readouterr().out.splitlines()
+    ]
+    counts = cast(dict[str, int], report["counts"])
+    actionable = cast(dict[str, list[dict[str, object]]], report["actionable"])
+    assert counts["higher"] == 1
+    assert sum(counts.values()) == 1
+    assert actionable["higher"][0]["name"] == active
+    assert [kind for kind, _ in events] == [
+        ("registry", "started"),
+        ("catalog", "started"),
+        ("catalog", "finished"),
+        ("registry", "finished"),
+    ]
+    assert len({fields["run_id"] for _, fields in events}) == 1
+    return update
+
+
+@pytest.mark.parametrize("description_fails", [False, True])
+def test_worker_shares_resolution_and_reports_before_updating(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    description_fails: bool,
+):
+    active, new, cached, parent = (
+        "com.samsung.health.active",
+        "com.samsung.health.new",
+        "com.samsung.health.cached",
+        "com.samsung.health.parent",
+    )
+    cache, sources, auth, output, previous = _prepare_worker_metadata(tmp_path)
     requests: list[tuple[str, list[str]]] = []
     events: list[tuple[tuple[str, str], dict[str, object]]] = []
 
@@ -169,21 +203,7 @@ def test_worker_shares_resolution_and_reports_before_updating(  # noqa: PLR0914,
         ("true", [parent]),
         ("false", [active, new, parent]),
     ]
-    report, update = [
-        cast(dict[str, object], json.loads(line)) for line in capsys.readouterr().out.splitlines()
-    ]
-    counts = cast(dict[str, int], report["counts"])
-    actionable = cast(dict[str, list[dict[str, object]]], report["actionable"])
-    assert counts["higher"] == 1
-    assert sum(counts.values()) == 1
-    assert actionable["higher"][0]["name"] == active
-    assert [kind for kind, _ in events] == [
-        ("registry", "started"),
-        ("catalog", "started"),
-        ("catalog", "finished"),
-        ("registry", "finished"),
-    ]
-    assert len({fields["run_id"] for _, fields in events}) == 1
+    update = _check_worker_report(capsys, events)
     if description_fails:
         assert result == "error"
         assert update == {"error": "registry refresh failed"}

@@ -1,6 +1,5 @@
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TypedDict, Unpack
 
 import httpx
 import pytest
@@ -16,11 +15,6 @@ from samsung_health_cloud.state import HealthState
 from samsung_health_cloud.sync import SyncResult
 
 SYNTHETIC_AUTHORIZATION = "synthetic"
-
-
-class SyncOptions(TypedDict):
-    force: bool
-    max_age_ms: int
 
 
 @pytest.fixture
@@ -87,12 +81,13 @@ def test_sdk_sync_selects_streams_and_passes_force(
         data: CloudDataClient,
         authorization: str,
         targets: list[ManifestInfo],
-        **options: Unpack[SyncOptions],
+        *,
+        options: cloud.SyncOptions,
     ) -> SyncResult:
         assert received_cache is cache
         assert data.client is http_client
         assert authorization == SYNTHETIC_AUTHORIZATION
-        assert options == {"force": True, "max_age_ms": 0}
+        assert options == cloud.SyncOptions(True, 0)
         selected.extend(targets)
         return {
             "synced_manifests": len(targets),
@@ -108,7 +103,9 @@ def test_sdk_sync_selects_streams_and_passes_force(
         }
 
     monkeypatch.setattr(cloud, "sync_manifests", sync)
-    result = cloud.sdk_sync(service, cache, http_client, config, manifest_id, all_types, True)
+    result = cloud.sdk_sync(
+        service, cache, http_client, config, cloud.SyncSelection(manifest_id, all_types, True)
+    )
     assert result["synced_manifests"] == len(expected)
     assert [item.manifest_id for item in selected] == expected
 
@@ -130,9 +127,7 @@ def test_sdk_sync_rejects_conflicting_selection_before_login(
             HealthCache(tmp_path / "cache"),
             http_client,
             HealthConfig(),
-            "weight",
-            True,
-            False,
+            cloud.SyncSelection("weight", True, False),
         )
     assert not called
 
@@ -147,7 +142,9 @@ def test_sdk_sync_rejects_empty_catalog(
     )
     monkeypatch.setattr(cache, "load", list)
     with pytest.raises(SamsungHealthCloudError, match="catalog is empty"):
-        cloud.sdk_sync(service, cache, http_client, HealthConfig(), None, False, False)
+        cloud.sdk_sync(
+            service, cache, http_client, HealthConfig(), cloud.SyncSelection(None, False, False)
+        )
 
 
 def test_sdk_sync_falls_back_when_no_core_streams(
@@ -170,10 +167,9 @@ def test_sdk_sync_falls_back_when_no_core_streams(
         _authorization: str,
         targets: list[ManifestInfo],
         *,
-        force: bool,
-        max_age_ms: int,
+        options: cloud.SyncOptions,
     ) -> SyncResult:
-        assert force is False and max_age_ms == 0
+        assert options == cloud.SyncOptions(False, 0)
         selected.extend(targets)
         return {
             "synced_manifests": len(targets),
@@ -189,5 +185,7 @@ def test_sdk_sync_falls_back_when_no_core_streams(
         }
 
     monkeypatch.setattr(cloud, "sync_manifests", sync)
-    cloud.sdk_sync(service, cache, http_client, HealthConfig(), None, False, False)
+    cloud.sdk_sync(
+        service, cache, http_client, HealthConfig(), cloud.SyncSelection(None, False, False)
+    )
     assert selected == manifests[2:]

@@ -72,10 +72,7 @@ def test_online_session_orders_auth_data_catalog_and_closes(monkeypatch: pytest.
         StateStore(Path("state")),
         Path("master"),
         DeviceProfile(),
-        Path("cache"),
-        None,
-        data=True,
-        catalog=True,
+        cloud_operations.SessionOptions(Path("cache"), None, data=True, catalog=True),
     ) as result:
         assert result[0:2] == ("state", "data")
         assert result[3] == ["manifest"]

@@ -1,5 +1,6 @@
 import json
 import pathlib
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -7,6 +8,17 @@ from samsung_health_cloud.auth import HealthToken
 from samsung_health_cloud.scsp import CloudToken
 from samsung_health_cloud.service import SamsungHealthService, load_master_credentials
 from samsung_health_cloud.state import HealthState, StateStore
+
+SYNTHETIC_CLOUD = secrets.token_hex(16)
+SYNTHETIC_MASTER = secrets.token_hex(16)
+SYNTHETIC_HEALTH = secrets.token_hex(16)
+SYNTHETIC_REFRESH = secrets.token_hex(16)
+STALE_ACCESS = secrets.token_hex(16)
+STALE_REFRESH = secrets.token_hex(16)
+STALE_CLOUD = secrets.token_hex(16)
+FRESH_ACCESS = secrets.token_hex(16)
+FRESH_REFRESH = secrets.token_hex(16)
+FRESH_CLOUD = secrets.token_hex(16)
 
 
 class AssertingLockedStore(StateStore):
@@ -31,13 +43,13 @@ class AssertingLockedStore(StateStore):
 
 class FakeHealthAuth:
     def issue(self, **kwargs: object) -> HealthToken:
-        assert kwargs["master_token"] == "synthetic-test-master-token"  # noqa: S105 - synthetic fixture credential
+        assert kwargs["master_token"] == SYNTHETIC_MASTER
         assert kwargs["login_id"] == "person@example.com"
         assert kwargs["physical_address"] == "physical-id"
         assert kwargs["auth_server_url"] == "https://eu-auth2.samsungosp.com"
         return HealthToken(
-            "synthetic-test-health-token",
-            "synthetic-test-refresh-token",
+            SYNTHETIC_HEALTH,
+            SYNTHETIC_REFRESH,
             "uid-1",
             100,
             200,
@@ -47,13 +59,13 @@ class FakeHealthAuth:
 
 class FakeScsp:
     def register(self, **kwargs: object) -> str:
-        assert kwargs["health_access_token"] == "synthetic-test-health-token"  # noqa: S105 - synthetic fixture credential
+        assert kwargs["health_access_token"] == SYNTHETIC_HEALTH
         assert kwargs["user_id"] == "uid-1"
         assert kwargs["cdid"]
         return "registration-1"
 
     def issue_token(self, **_kwargs: object) -> CloudToken:
-        return CloudToken("Bearer synthetic-test-cloud-token", 2_000_000_000)
+        return CloudToken(f"Bearer {SYNTHETIC_CLOUD}", 2_000_000_000)
 
 
 def test_service_initializes_from_samsung_find_state_without_exposing_master(
@@ -64,7 +76,7 @@ def test_service_initializes_from_samsung_find_state_without_exposing_master(
         json.dumps(
             {
                 "login_id": "person@example.com",
-                "userauth_token": "synthetic-test-master-token",
+                "userauth_token": SYNTHETIC_MASTER,
                 "device_id": "physical-id",
                 "auth_server_url": "https://eu-auth2.samsungosp.com",
             }
@@ -72,7 +84,7 @@ def test_service_initializes_from_samsung_find_state_without_exposing_master(
     )
     master_path.chmod(0o600)
     credentials = load_master_credentials(master_path)
-    assert "synthetic-test-master-token" not in repr(credentials)
+    assert SYNTHETIC_MASTER not in repr(credentials)
     assert "person@example.com" not in repr(credentials)
     assert "uid-1" not in repr(HealthToken("access", "refresh", "uid-1", 1, 2, "bearer"))
 
@@ -93,7 +105,7 @@ def test_service_initializes_from_samsung_find_state_without_exposing_master(
     assert state.cloud_expires_at == 2_000_000_000
     assert len(state.cdid) == 64
     assert StateStore.load(store) == state
-    assert "synthetic-test-health-token" not in repr(state)
+    assert SYNTHETIC_HEALTH not in repr(state)
 
 
 def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path: pathlib.Path):
@@ -102,7 +114,7 @@ def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path: 
         json.dumps(
             {
                 "login_id": "person@example.com",
-                "userauth_token": "synthetic-test-master-token",
+                "userauth_token": SYNTHETIC_MASTER,
                 "device_id": "physical-id",
                 "auth_server_url": "https://eu-auth2.samsungosp.com",
             }
@@ -131,7 +143,7 @@ def test_service_checkpoints_successful_stages_before_a_later_failure(tmp_path: 
 
     checkpoint = store.load()
     assert checkpoint.cdid
-    assert checkpoint.health_access_token == "synthetic-test-health-token"  # noqa: S105 - checkpoint redaction fixture
+    assert checkpoint.health_access_token == SYNTHETIC_HEALTH
     assert checkpoint.registration_id == "registration-1"
     assert not checkpoint.cloud_token
 
@@ -150,7 +162,7 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
                 "installation": {"physical_address": "physical-id"},
                 "identity": {
                     "auth_server_url": "https://account.samsung.com",
-                    "userauth_token": "synthetic-test-master-token",
+                    "userauth_token": SYNTHETIC_MASTER,
                 },
             }
         ),
@@ -167,12 +179,16 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
 
     class_any_scsp = AnyScsp
 
+    generation_tokens = [secrets.token_hex(16) for _ in range(2)]
+
     class CountingAuth:
         count: int = 0
 
         def issue(self, **_kwargs: object) -> HealthToken:
             self.count += 1
-            return HealthToken(f"token-v{self.count}", "ref", "uid-1", 100, 200, "bearer")
+            return HealthToken(
+                generation_tokens[self.count - 1], "ref", "uid-1", 100, 200, "bearer"
+            )
 
     store = StateStore(tmp_path / "health-state.json")
     auth = CountingAuth()
@@ -185,12 +201,12 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
     )
     state1 = service.initialize()
     assert state1.master_generation == "generation-1"
-    assert state1.health_access_token == "token-v1"  # noqa: S105 - synthetic generation-specific token
+    assert state1.health_access_token == generation_tokens[0]
     assert auth.count == 1
 
     # Second initialize with same generation -> no re-issue
     state2 = service.initialize()
-    assert state2.health_access_token == "token-v1"  # noqa: S105 - synthetic generation-specific token
+    assert state2.health_access_token == generation_tokens[0]
     assert auth.count == 1
 
     # Rotate master state generation
@@ -206,7 +222,7 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
                 "installation": {"physical_address": "physical-id"},
                 "identity": {
                     "auth_server_url": "https://account.samsung.com",
-                    "userauth_token": "synthetic-test-master-token",
+                    "userauth_token": SYNTHETIC_MASTER,
                 },
             }
         ),
@@ -215,7 +231,7 @@ def test_service_rotates_credentials_on_generation_mismatch(tmp_path: pathlib.Pa
 
     state3 = service.initialize()
     assert state3.master_generation == "generation-2"
-    assert state3.health_access_token == "token-v2"  # noqa: S105 - synthetic generation-specific token
+    assert state3.health_access_token == generation_tokens[1]
     assert auth.count == 2
 
 
@@ -233,7 +249,7 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
                 "installation": {"physical_address": "physical-id"},
                 "identity": {
                     "auth_server_url": "https://account.samsung.com",
-                    "userauth_token": "synthetic-test-master-token",
+                    "userauth_token": SYNTHETIC_MASTER,
                 },
             }
         ),
@@ -245,11 +261,11 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
     store = StateStore(tmp_path / "health-state.json")
     store.save(
         HealthState(
-            health_access_token="stale-health-access",  # noqa: S106 - stale synthetic state fixture
-            health_refresh_token="stale-health-refresh",  # noqa: S106 - stale synthetic state fixture
+            health_access_token=STALE_ACCESS,
+            health_refresh_token=STALE_REFRESH,
             health_access_expires_at=2_000_000_000,
             health_refresh_expires_at=2_000_000_000,
-            cloud_token="stale-cloud-token",  # noqa: S106 - stale synthetic state fixture
+            cloud_token=STALE_CLOUD,
             cloud_expires_at=2_000_000_000,
             user_id="stale-user-id",
             cdid=stale_cdid,
@@ -263,18 +279,18 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
 
         def issue(self, **_kwargs: object) -> HealthToken:
             self.count += 1
-            return HealthToken("fresh-access", "fresh-refresh", "fresh-user", 100, 200, "bearer")
+            return HealthToken(FRESH_ACCESS, FRESH_REFRESH, "fresh-user", 100, 200, "bearer")
 
     class ReissuingScsp:
         def register(self, **kwargs: object) -> str:
             assert kwargs["cdid"] != stale_cdid
-            assert kwargs["health_access_token"] == "fresh-access"  # noqa: S105 - synthetic reissue token
+            assert kwargs["health_access_token"] == FRESH_ACCESS
             assert kwargs["user_id"] == "fresh-user"
             return "fresh-registration"
 
         def issue_token(self, **kwargs: object) -> CloudToken:
             assert kwargs["cdid"] != stale_cdid
-            return CloudToken("Bearer fresh-cloud", 2_000_000_000)
+            return CloudToken(f"Bearer {FRESH_CLOUD}", 2_000_000_000)
 
     auth = ReissuingAuth()
     state = SamsungHealthService(
@@ -287,9 +303,9 @@ def test_service_reinitializes_derived_identity_when_generation_is_missing(tmp_p
 
     assert auth.count == 1
     assert state.master_generation == "generation-current"
-    assert state.health_access_token == "fresh-access"  # noqa: S105 - synthetic reissue token
-    assert state.health_refresh_token == "fresh-refresh"  # noqa: S105 - synthetic reissue token
+    assert state.health_access_token == FRESH_ACCESS
+    assert state.health_refresh_token == FRESH_REFRESH
     assert state.user_id == "fresh-user"
     assert state.cdid != stale_cdid
     assert state.registration_id == "fresh-registration"
-    assert state.cloud_token == "Bearer fresh-cloud"  # noqa: S105 - synthetic reissue token
+    assert state.cloud_token == f"Bearer {FRESH_CLOUD}"

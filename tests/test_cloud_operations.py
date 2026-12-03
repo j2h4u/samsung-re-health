@@ -1,4 +1,5 @@
 import pathlib
+import secrets
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -22,6 +23,7 @@ def test_worker_sync_uses_all_types_budget_and_existing_locks(
         ManifestInfo("com.samsung.health.sleep", 1, 1),
     ]
     events = []
+    credential = secrets.token_urlsafe()
 
     class Cache:
         def __init__(self, path: pathlib.Path):
@@ -39,38 +41,33 @@ def test_worker_sync_uses_all_types_budget_and_existing_locks(
             pass
 
         def initialize(self):
-            # S106: fixed synthetic token is returned by this local service stub.
-            return SimpleNamespace(cloud_token="token")  # noqa: S106
+            return SimpleNamespace(cloud_token=credential)
 
     class Data:
-        # ARG002: production supplies these keyword arguments; this stub only checks budget.
         def __init__(
             self,
-            http: httpx.Client,  # noqa: ARG002
+            http: httpx.Client,
             *,
-            profile: DeviceProfile,  # noqa: ARG002
+            profile: DeviceProfile,
             download_budget_bytes: int,
         ):
+            assert isinstance(http, httpx.Client)
+            assert isinstance(profile, DeviceProfile)
             assert download_budget_bytes == 512 * 1024**2
             self.downloaded_bytes = 7
 
-    # PLR0913: mirrors sync_manifests' keyword protocol for this stub.
-    def sync(  # noqa: PLR0913
+    def sync(
         cache: HealthCache,
         data: CloudDataClient,
         token: str,
         selected: list[ManifestInfo],
-        *,
-        force: bool,  # noqa: ARG001
-        max_age_ms: int,
-        run_id: str | None,  # noqa: ARG001
+        **kwargs: object,
     ):
-        # ARG001: required keyword-compatible sync_manifests callback parameters.
-        _ = (cache, data)
-        # S105: expected value from the synthetic service stub.
-        assert token == "token"  # noqa: S105
+        assert isinstance(cache, Cache)
+        assert isinstance(data, Data)
+        assert token == credential
+        assert kwargs == {"options": cloud_operations.SyncOptions(False, 0, None)}
         assert selected == manifests
-        assert max_age_ms == 0
         events.append("sync")
         return {"failed_manifests": 0}
 

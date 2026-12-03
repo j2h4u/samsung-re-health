@@ -434,7 +434,7 @@ def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path
             "query",
             {
                 # S608: field and table come from the locally registered metric fixture.
-                "sql": f"SELECT COUNT({field}), AVG({field}) FROM {table}",  # noqa: S608
+                "sql": f"SELECT COUNT({field}), AVG({field}) FROM {table}",
                 "tables": [table],
                 **window,
             },
@@ -496,9 +496,12 @@ def test_sleep_combined_fields_keep_source_units_and_session_start(tmp_path: pat
             (_object(b)["count"], _object(b)["mean"]) for b in _array(_object(result)["buckets"])
         ] == [(1, value)]
     rows = call(
-        # S608: names are the explicit local schema fields under test.
         "query",
-        {"sql": f"SELECT {', '.join(values)} FROM {table}", "tables": [table], **window},  # noqa: S608
+        {
+            "sql": "SELECT sleep_cycle, movement_awakening, physical_recovery, mental_recovery FROM com_samsung_shealth_sleep_combined_scalars",
+            "tables": [table],
+            **window,
+        },
     )
     assert _object(rows)["rows"] == [list(values.values())]
 
@@ -628,8 +631,8 @@ def test_confirmed_scalar_metrics_agree_between_mcp_tools(
     sql = call(
         "query",
         {
-            # S608: selected identifiers come from the local inventory response.
-            "sql": f"SELECT {', '.join(values)} FROM {table}",  # noqa: S608
+            # Identifiers come from the parametrized local schema fixture.
+            "sql": f"SELECT {', '.join(values)} FROM {table}",
             "tables": [table],
             **window,
         },
@@ -682,8 +685,7 @@ def test_vitals_counts_graph_positions_by_label(tmp_path: pathlib.Path):
         server,
         "query",
         {
-            # S608: table is a trusted fixture identifier returned by inventory.
-            "sql": f"SELECT shr_level_pos, shr_level_pos_category FROM {table} ORDER BY day",  # noqa: S608
+            "sql": "SELECT shr_level_pos, shr_level_pos_category FROM com_samsung_shealth_vitals_daily_scalars ORDER BY day",
             "tables": [table],
             **window,
         },
@@ -755,8 +757,7 @@ def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path: pathlib.Pat
     sql = call(
         "query",
         {
-            # S608: table is a trusted fixture identifier returned by inventory.
-            "sql": f"SELECT time_ms, recovery_time / 60.0 AS hours FROM {table}",  # noqa: S608
+            "sql": "SELECT time_ms, recovery_time / 60.0 AS hours FROM com_samsung_shealth_training_load_daily_scalars",
             "tables": [table],
             **window,
         },
@@ -1054,8 +1055,7 @@ def test_respiratory_outlier_flag_is_categorical(tmp_path: pathlib.Path):
         server,
         "query",
         {
-            # S608: table is a trusted fixture identifier returned by inventory.
-            "sql": f"SELECT is_outlier, is_outlier_category FROM {table} ORDER BY time_ms",  # noqa: S608
+            "sql": "SELECT is_outlier, is_outlier_category FROM com_samsung_health_respiratory_rate_scalars ORDER BY time_ms",
             "tables": [table],
             **window,
         },
@@ -1154,8 +1154,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path: pathlib.
     result = call(
         "query",
         {
-            # S608: table is a trusted fixture identifier returned by inventory.
-            "sql": f"SELECT time_ms, training_load, recovery_time, accumulated_training_load FROM {table} ORDER BY time_ms",  # noqa: S608
+            "sql": "SELECT time_ms, training_load, recovery_time, accumulated_training_load FROM com_samsung_shealth_training_load_binning_data_points_time_in_millis ORDER BY time_ms",
             "tables": [table],
             **window,
         },
@@ -1164,8 +1163,7 @@ def test_training_load_points_and_parent_values_are_queryable(tmp_path: pathlib.
     result = call(
         "query",
         {
-            # S608: scalar_table is the fixture's explicit registered schema name.
-            "sql": f"SELECT time_ms, training_load, recovery_time, accumulated_training_load FROM {scalar_table}",  # noqa: S608
+            "sql": "SELECT time_ms, training_load, recovery_time, accumulated_training_load FROM com_samsung_shealth_training_load_scalars",
             "tables": [scalar_table],
             "since": "2023-12-31",
             "until": "2023-12-31",

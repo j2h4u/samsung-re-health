@@ -13,7 +13,7 @@ from .analysis_request import analyze_request, daily_analysis
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog_application import catalog_types, inventory
-from .cloud_operations import cloud_service, sdk_sync
+from .cloud_operations import SyncSelection, cloud_service, sdk_sync
 from .config import HealthConfig
 from .local_operations import sync_status
 from .local_records import select_data
@@ -111,7 +111,7 @@ class SamsungHealthLocalClient:
         return daily_analysis(self._analytics, "summary", target_day)
 
     @_publication_read
-    def analyze(  # noqa: PLR0913 - Public SDK signature.
+    def analyze(
         self,
         health_type: str,
         *,
@@ -143,7 +143,7 @@ class SamsungHealthLocalClient:
         )
 
     @_publication_read
-    def read_data(  # noqa: PLR0913 - Public SDK signature.
+    def read_data(
         self,
         manifest_id: str,
         *,
@@ -214,8 +214,6 @@ class SamsungHealthClient(SamsungHealthLocalClient):
                 self._cache,
                 self._http_client,
                 self.config,
-                manifest_id,
-                all_types,
-                force,
+                SyncSelection(manifest_id, all_types, force),
             ),
         )

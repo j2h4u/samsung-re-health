@@ -38,11 +38,11 @@ class RateLimitError(SamsungHealthError):
 
 
 # Exception names are public and appear in persisted sync error messages.
-class DownloadBudgetExceeded(SamsungHealthError):  # noqa: N818
+class DownloadBudgetExceeded(SamsungHealthError):
     """Raised when a synchronization reaches its allowed HTTP response bytes."""
 
 
-class DuplicateSnapshotCursor(SamsungHealthError):  # noqa: N818 - public and persisted name
+class DuplicateSnapshotCursor(SamsungHealthError):
     """A snapshot continuation was already accepted."""
 
 
@@ -54,5 +54,5 @@ class DocumentRequestError(SamsungHealthError):
         super().__init__(f"document GET failed with HTTP {status_code}")
 
 
-class SavedSnapshotCursorRejected(SamsungHealthError):  # noqa: N818 - public and persisted name
+class SavedSnapshotCursorRejected(SamsungHealthError):
     """The upstream service rejected a saved snapshot continuation."""

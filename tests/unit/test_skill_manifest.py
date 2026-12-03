@@ -96,7 +96,7 @@ def test_documented_help_surfaces_work_in_empty_home(tmp_path: Path) -> None:
         [sys.executable, "-m", "samsung_health_cloud.mcp_server", "--help"],
     )
     for probe in probes:
-        completed = subprocess.run(  # noqa: S603 - fixed local CLI help probes, no untrusted argv
+        completed = subprocess.run(
             probe, env=env, text=True, capture_output=True, timeout=15, check=False
         )
         assert completed.returncode == 0, completed.stderr

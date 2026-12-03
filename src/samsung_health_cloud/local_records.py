@@ -36,7 +36,7 @@ def _validate_fields(selected: list[str]) -> None:
 
 
 # The CLI uses this keyword interface for bounded reads.
-def cached_records(  # noqa: PLR0913
+def cached_records(
     cache: HealthCache,
     manifest_id: str,
     *,
@@ -51,7 +51,7 @@ def cached_records(  # noqa: PLR0913
 
 
 # The local SDK forwards these established selection options.
-def select_data(  # noqa: PLR0913
+def select_data(
     cache: HealthCache,
     config: HealthConfig,
     manifest_id: str,
@@ -88,7 +88,7 @@ def select_data(  # noqa: PLR0913
 
 
 # MCP record requests expose these independent selection options.
-def read_records(  # noqa: PLR0913
+def read_records(
     cache: HealthCache,
     config: HealthConfig,
     manifest_id: str,

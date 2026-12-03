@@ -203,7 +203,7 @@ def _projected_records(
 
 @contextmanager
 # Existing snapshot callers supply independent window, deadline and accounting options.
-def dataset_rows(  # noqa: PLR0913
+def dataset_rows(
     cache: HealthCache,
     datasets: tuple[SqlDataset, ...],
     *,

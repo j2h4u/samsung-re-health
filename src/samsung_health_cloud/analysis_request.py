@@ -80,7 +80,7 @@ def daily_analysis(analytics: HealthAnalytics, command: str, day: date) -> dict[
 
 
 # The adapter preserves the CLI and SDK request options at their shared boundary.
-def analyze_request(  # noqa: PLR0913
+def analyze_request(
     cache: HealthCache,
     engine: HealthAnalysisEngine,
     catalog_store: Catalog,
@@ -122,7 +122,7 @@ def _validate_grouped_options(
 
 
 # Grouped requests retain the same selectors as the ungrouped adapter.
-def analyze_grouped(  # noqa: PLR0913
+def analyze_grouped(
     cache: HealthCache,
     catalog_store: Catalog,
     config: GroupedConfig,
@@ -260,7 +260,7 @@ def _measurement_unit(manifest: str, field: str, schemas: Registry) -> str | Non
 
 
 # Keep parsed bounds and their original strings together in the response adapter.
-def analyze_measurement_field(  # noqa: PLR0913, PLR0917
+def analyze_measurement_field(
     cache: HealthCache,
     config: GroupedConfig,
     manifest: str,
@@ -339,15 +339,15 @@ def analyze_measurement_field(  # noqa: PLR0913, PLR0917
 
 
 # Both CLI and analysis use the same calendar and explicit-range comparison options.
-def exercise_previous_bounds(  # noqa: PLR0913
-    since_ms: int,
-    until_ms: int,
+def exercise_previous_bounds(
+    bounds: tuple[int, int],
     *,
     period: str | None = None,
     today: date | None = None,
     timezone: ZoneInfo | None = None,
     bounded: bool = True,
 ) -> tuple[int, int]:
+    since_ms, until_ms = bounds
     if period:
         return period_bounds(period, cast(date, today), offset=-1, tz=timezone)
     if not bounded:
@@ -364,8 +364,7 @@ def analyze_exercise(
 ) -> dict[str, object]:
     previous = (
         exercise_previous_bounds(
-            since_ms,
-            until_ms,
+            (since_ms, until_ms),
             period=None if selection.explicit_range else selection.period or "week",
             today=selection.today,
             timezone=selection.timezone,
@@ -472,7 +471,7 @@ def _sleep_analysis(
 
 
 # The shared adapter receives the complete set of CLI and SDK selectors.
-def analyze_health(  # noqa: PLR0913
+def analyze_health(
     engine: HealthAnalysisEngine,
     catalog_store: Catalog,
     config: AnalysisConfig,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import cast
 from urllib.parse import ParseResult, urlparse
@@ -75,18 +76,24 @@ def _event_params(checkpoint: int, limit: int) -> dict[str, str]:
     return {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
 
 
-# Samsung document and event requests share these protocol parameters.
-def _data_request(  # noqa: PLR0913
+@dataclass(frozen=True, slots=True)
+class _DataQuery:
+    limit: int = 1
+    page_token: str | None = None
+    e2ee_state: str = "disabled"
+    start_time: int | None = None
+    end_time: int | None = None
+    checkpoint: int | None = None
+
+
+def _data_request(
     *,
     manifest_id: str,
     schema_revision: int,
-    limit: int,
-    page_token: str | None,
-    e2ee_state: str,
-    start_time: int | None,
-    end_time: int | None,
-    checkpoint: int | None,
+    query: _DataQuery,
 ) -> tuple[str, dict[str, str]]:
+    limit, page_token, e2ee_state = query.limit, query.page_token, query.e2ee_state
+    start_time, end_time, checkpoint = query.start_time, query.end_time, query.checkpoint
     if not _MANIFEST_PATTERN.fullmatch(manifest_id):
         raise ValueError("invalid Samsung Health manifest id")
     if not 1 <= limit <= _MAX_PAGE_SIZE:
@@ -156,29 +163,18 @@ class CloudDataClient:
                 request=response.request,
             )
 
-    # Both document and event endpoints share these request parameters.
-    def _list_data(  # noqa: PLR0913
+    def _list_data(
         self,
         *,
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1,
-        page_token: str | None = None,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
-        checkpoint: int | None = None,
+        query: _DataQuery,
     ) -> dict[str, object]:
         endpoint, params = _data_request(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
-            limit=limit,
-            page_token=page_token,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
-            checkpoint=checkpoint,
+            query=query,
         )
         target_url = f"{self.base_url}/data/v3/{manifest_id}/{endpoint}"
         _validate_endpoint_url(target_url)
@@ -193,7 +189,7 @@ class CloudDataClient:
                     "Accept": "application/json",
                     "User-Agent": f"{self.profile.model_name}; {self.profile.client_tag}; com.sec.android.app.shealth={APP_VERSION}",
                     "authorization": cloud_authorization,
-                    "x-sc-e2ee-state": _E2EE_HEADERS[e2ee_state],
+                    "x-sc-e2ee-state": _E2EE_HEADERS[query.e2ee_state],
                 },
             ),
         )
@@ -219,7 +215,7 @@ class CloudDataClient:
         return cast(dict[str, object], payload)
 
     # Public data client exposes Samsung document query parameters.
-    def list_documents(  # noqa: PLR0913
+    def list_documents(
         self,
         *,
         manifest_id: str,
@@ -235,11 +231,7 @@ class CloudDataClient:
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            limit=limit,
-            page_token=page_token,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
+            query=_DataQuery(limit, page_token, e2ee_state, start_time, end_time),
         )
 
     def list_events(
@@ -255,12 +247,11 @@ class CloudDataClient:
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            checkpoint=checkpoint,
-            limit=limit,
+            query=_DataQuery(limit=limit, checkpoint=checkpoint),
         )
 
     # Public pagination exposes Samsung document query parameters.
-    def iter_pages(  # noqa: PLR0913
+    def iter_pages(
         self,
         *,
         manifest_id: str,
@@ -300,7 +291,7 @@ class CloudDataClient:
             page_token = next_token
 
     # Public document iterator exposes Samsung query parameters.
-    def iter_documents(  # noqa: PLR0913
+    def iter_documents(
         self,
         *,
         manifest_id: str,

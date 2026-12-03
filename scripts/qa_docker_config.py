@@ -15,7 +15,9 @@ def main() -> None:
     if docker is None:
         raise RuntimeError("Docker is required for the container checks")
     subprocess.run(
-        [docker, "compose", "--env-file", "/dev/null", "config", "--quiet"], env=env, check=True
+        [docker, "compose", "--env-file", "/dev/null", "config", "--no-env-resolution", "--quiet"],
+        env=env,
+        check=True,
     )
     subprocess.run([docker, "build", "--check", "."], env=env, check=True)
 

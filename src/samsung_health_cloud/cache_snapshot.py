@@ -39,7 +39,7 @@ _CONDITIONS = {
           AND json_valid(session.envelope_json)
           AND json_extract(session.envelope_json, '$.data.end_date') >= ?
           AND json_extract(session.envelope_json, '$.data.start_date') <= ?
-    )""",  # noqa: S608
+    )""",
     "myotest": """start_time BETWEEN ? AND ?
         AND CASE WHEN json_valid(envelope_json) THEN
           CASE WHEN json_type(envelope_json, '$.data') = 'object' THEN

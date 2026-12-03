@@ -259,7 +259,7 @@ class CacheSynchronizer:
                             **safe_manifest,
                         )
                         break
-                except Exception as exc:  # noqa: BLE001 - per-manifest isolation; never include request/token details
+                except Exception as exc:  # Isolate manifests without exposing request details.
                     message = f"{type(exc).__name__}: sync failed"
                     self._record_failure(manifest, result, now, message)
             except (KeyboardInterrupt, SystemExit):

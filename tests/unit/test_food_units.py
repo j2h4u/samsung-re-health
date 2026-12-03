@@ -1,5 +1,6 @@
 import json
 import pathlib
+from collections.abc import Callable
 from contextlib import closing
 
 from samsung_health_cloud import HealthConfig
@@ -19,8 +20,7 @@ def _object_dict(value: object) -> dict[str, object]:
     return result
 
 
-# PLR0914: one end-to-end food scenario covers both serving and meal unit mappings.
-def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):  # noqa: PLR0914
+def _seed_food_cache(tmp_path: pathlib.Path) -> pathlib.Path:
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     info = "com.samsung.health.food_info"
@@ -130,6 +130,28 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path): 
             },
         ],
     )
+    return path
+
+
+def _check_intake_inventory(call: Callable[[str, dict[str, object]], dict[str, object]]) -> None:
+    intake = "com.samsung.health.food_intake"
+    table = "com_samsung_health_food_intake_scalars"
+    intake_inventory = call("inventory", {"manifest_id": intake})
+    sql_tables = intake_inventory["sql_tables"]
+    assert isinstance(sql_tables, list)
+    table_info = next(_object_dict(t) for t in sql_tables if _object_dict(t)["name"] == table)
+    intake_columns = table_info["columns"]
+    assert isinstance(intake_columns, list)
+    unit_column = next(_object_dict(c) for c in intake_columns if _object_dict(c)["name"] == "unit")
+    meaning = unit_column["meaning"]
+    assert isinstance(meaning, str)
+    assert "120005 millilitre" in meaning
+
+
+def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
+    path = _seed_food_cache(tmp_path)
+    info = "com.samsung.health.food_info"
+    intake = "com.samsung.health.food_intake"
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
 
     def call(tool: str, args: dict[str, object]):
@@ -144,8 +166,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path): 
     rows = call(
         "query",
         {
-            # S608: only the locally declared fixture table is interpolated into this query.
-            "sql": f"SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM {info_table} ORDER BY calorie",  # noqa: S608
+            "sql": "SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM com_samsung_health_food_info_scalars ORDER BY calorie",
             "tables": [info_table],
             **window,
         },
@@ -153,21 +174,11 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path): 
     assert isinstance(rows, list)
     assert rows == [[0, 0, 100, "g"], [3, None, 20, None]]
     table = "com_samsung_health_food_intake_scalars"
-    intake_inventory = call("inventory", {"manifest_id": intake})
-    sql_tables = intake_inventory["sql_tables"]
-    assert isinstance(sql_tables, list)
-    table_info = next(_object_dict(t) for t in sql_tables if _object_dict(t)["name"] == table)
-    intake_columns = table_info["columns"]
-    assert isinstance(intake_columns, list)
-    unit_column = next(_object_dict(c) for c in intake_columns if _object_dict(c)["name"] == "unit")
-    meaning = unit_column["meaning"]
-    assert isinstance(meaning, str)
-    assert "120005 millilitre" in meaning
+    _check_intake_inventory(call)
     rows = call(
         "query",
         {
-            # S608: only the locally declared fixture table is interpolated into this query.
-            "sql": f"SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM {table} ORDER BY calorie",  # noqa: S608
+            "sql": "SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM com_samsung_health_food_intake_scalars ORDER BY calorie",
             "tables": [table],
             **window,
         },
@@ -188,8 +199,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path): 
     filtered = call(
         "query",
         {
-            # S608: only the locally declared fixture table is interpolated into this query.
-            "sql": f"SELECT meal_type, amount, unit FROM {table} WHERE meal_type_category = 'Breakfast'",  # noqa: S608
+            "sql": "SELECT meal_type, amount, unit FROM com_samsung_health_food_intake_scalars WHERE meal_type_category = 'Breakfast'",
             "tables": [table],
             **window,
         },

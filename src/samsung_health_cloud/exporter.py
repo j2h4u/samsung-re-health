@@ -41,7 +41,7 @@ def _valid_continuation(complete: bool, token: object) -> bool:
 
 class ExportPageClient(Protocol):
     # Protocol matches the public cloud pagination interface.
-    def iter_pages(  # noqa: PLR0913
+    def iter_pages(
         self,
         *,
         manifest_id: str,
@@ -123,9 +123,17 @@ class ExportResult:
     page_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class _ExportOptions:
+    page_size: int
+    e2ee_state: str
+    since_ms: int | None
+    until_ms: int | None
+
+
 class JsonlExporter:
     # Public exporter accepts cloud, output, and filtering options.
-    def export_manifest(  # noqa: PLR0913
+    def export_manifest(
         self,
         *,
         data_client: ExportPageClient,
@@ -146,24 +154,17 @@ class JsonlExporter:
                 manifest=manifest,
                 cloud_authorization=cloud_authorization,
                 output_path=output_path,
-                page_size=page_size,
-                e2ee_state=e2ee_state,
-                since_ms=since_ms,
-                until_ms=until_ms,
+                options=_ExportOptions(page_size, e2ee_state, since_ms, until_ms),
             )
 
-    # Locked export forwards the public export options unchanged.
-    def _export_locked(  # noqa: PLR0913
+    def _export_locked(
         self,
         *,
         data_client: ExportPageClient,
         manifest: ManifestInfo,
         cloud_authorization: str,
         output_path: Path,
-        page_size: int,
-        e2ee_state: str,
-        since_ms: int | None,
-        until_ms: int | None,
+        options: _ExportOptions,
     ) -> ExportResult:
         page_dir = output_path.with_name(f"{output_path.name}.pages")
         if page_dir.is_symlink():
@@ -176,10 +177,7 @@ class JsonlExporter:
             self._validate_state(
                 raw_state,
                 manifest=manifest,
-                page_size=page_size,
-                e2ee_state=e2ee_state,
-                since_ms=since_ms,
-                until_ms=until_ms,
+                options=options,
             )
             state = cast(ExportState, raw_state)
         else:
@@ -187,16 +185,16 @@ class JsonlExporter:
                 "manifest_id": manifest.manifest_id,
                 "schema_revision": manifest.schema_revision,
                 "manifest_version": manifest.manifest_version,
-                "page_size": page_size,
+                "page_size": options.page_size,
                 "next_page_token": None,
                 "page_index": 0,
                 "record_count": 0,
                 "page_hashes": [],
                 "final_sha256": None,
                 "complete": False,
-                "since_ms": since_ms,
-                "until_ms": until_ms,
-                "e2ee_state": e2ee_state,
+                "since_ms": options.since_ms,
+                "until_ms": options.until_ms,
+                "e2ee_state": options.e2ee_state,
             }
             self._save_json(state_path, state)
 
@@ -227,14 +225,14 @@ class JsonlExporter:
             manifest_id=manifest.manifest_id,
             schema_revision=manifest.schema_revision,
             cloud_authorization=cloud_authorization,
-            limit=page_size,
+            limit=options.page_size,
             start_page_token=start_page_token if isinstance(start_page_token, str) else None,
-            e2ee_state=e2ee_state,
-            start_time=since_ms,
-            end_time=until_ms,
+            e2ee_state=options.e2ee_state,
+            start_time=options.since_ms,
+            end_time=options.until_ms,
         ):
             content, new_pending = _prepare_page(
-                payload, since_ms, until_ms, page_hashes, page_index
+                payload, options.since_ms, options.until_ms, page_hashes, page_index
             )
             state["pending"] = new_pending
             self._save_json(state_path, state)
@@ -288,24 +286,20 @@ class JsonlExporter:
         return ExportResult(output_path, state["record_count"], state["page_index"])
 
     @staticmethod
-    # Checkpoint validation compares every persisted export option.
-    def _validate_state(  # noqa: PLR0913
+    def _validate_state(
         state: dict[str, object],
         *,
         manifest: ManifestInfo,
-        page_size: int,
-        e2ee_state: str,
-        since_ms: int | None,
-        until_ms: int | None,
+        options: _ExportOptions,
     ) -> None:
         identity = (
             state.get("manifest_id") == manifest.manifest_id,
             state.get("schema_revision") == manifest.schema_revision,
             state.get("manifest_version") == manifest.manifest_version,
-            state.get("page_size") == page_size,
-            state.get("since_ms") == since_ms,
-            state.get("until_ms") == until_ms,
-            state.get("e2ee_state") == e2ee_state,
+            state.get("page_size") == options.page_size,
+            state.get("since_ms") == options.since_ms,
+            state.get("until_ms") == options.until_ms,
+            state.get("e2ee_state") == options.e2ee_state,
         )
         if not all(identity):
             raise SamsungHealthCloudError("export checkpoint does not match the requested export")

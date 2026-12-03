@@ -8,15 +8,19 @@ The QA gate follows the [Python service template at c2b35e7](https://github.com/
 | `just gate-crap` | Radon complexity at most 10 and CRAP score at most 30 per production function, using coverage from one unit test run |
 | `just gate-integration` | Integration fixtures with isolated local state |
 | `just gate-deps-vuln` | Vulnerability lookup for the locked dependencies |
-| `just gate-runtime-smoke` | Docker validation and an isolated container smoke |
+| `just gate-runtime-smoke` | Docker validation and a Compose E2E run with synthetic SQLite data |
 | `just gate-full` | All five gates |
 
-Use `just test` or `just test-optimized` to run the existing suite. A focused gate can run independently while you work on a finding. CI uses the same gates and exercises supported Python versions and platforms.
+Use `just test` or `just test-optimized` to run the existing suite. A focused gate can run independently while you work on a finding. The CI quality job runs the same five gates on Linux with Python 3.13. Separate test jobs cover Linux with Python 3.11–3.13 and macOS and Windows with Python 3.12.
+
+The suppression budget is zero for inline Ruff, Pyright and Pylint directives and for `type: ignore`. Ruff policy exceptions in `pyproject.toml` name the owning file and rule. Keep them tied to their documented purpose, such as a fixed subprocess invocation, a vendor protocol or a public API.
+
+The Compose E2E starts the normal Supervisor command and waits for the service health check. It reads a synthetic heart-rate record through Streamable HTTP MCP and exercises the installed CLI through its RPC socket. The runner validates the generated Compose configuration before it creates resources. It uses project-specific volumes, an internal network and an empty authorization fixture, and removes its own resources after the run.
 
 ## Reports
 
 - `just report-clones` writes detector findings. Use `--include-tests` to review repeated fixture and assertion code. The enforced production review lives in `.clone-reports/review.json`. Review both implementations and their callers before extracting shared code. Record an intentional duplication in `.clone-acceptances.json` after checking the exact fragments and documenting why they remain independent.
-- `just report-crap` and `just report-coverage` show where code complexity and untested branches overlap. Coverage informs the CRAP gate without a standalone minimum.
+- `just gate-crap` reports functions that exceed the Radon or CRAP limits. Use `just report-coverage` to inspect untested branches. Coverage informs the CRAP gate without a standalone minimum.
 - `just report-fitness` writes PySCN and smellcheck reports under `reports/`. Use them to investigate dependencies, cohesion and complexity. Review the affected code before acting on a finding.
 - `just check-mutation` is a separate test-strength audit. Run it in an isolated checkout so its generated `mutants/` tree stays separate from other checks.
 

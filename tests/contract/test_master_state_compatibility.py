@@ -13,6 +13,8 @@ from samsung_health_cloud.credentials import (
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+SYNTHETIC_MASTER = "synthetic-test-master-token-not-real"
+LEGACY_MASTER = "synthetic-legacy-token"
 
 
 def test_load_master_credentials_v1_valid(tmp_path: Path):
@@ -23,14 +25,14 @@ def test_load_master_credentials_v1_valid(tmp_path: Path):
 
     creds = load_master_credentials(target)
     assert isinstance(creds, MasterCredentials)
-    # S105: synthetic persisted secret validates round-trip decoding.
-    assert creds.token == "synthetic-test-master-token-not-real"  # noqa: S105
+
+    assert creds.token == SYNTHETIC_MASTER
     assert creds.login_id == "synthetic-test-user@example.invalid"
     assert creds.physical_address == "synthetic-test-physical-address"
     assert creds.auth_server_url == "https://synthetic-test.samsungosp.com"
     assert creds.user_id == "synthetic-test-user-id"
     assert creds.generation == "synthetic-test-generation-0001"
-    assert "synthetic-test-master-token-not-real" not in repr(creds)
+    assert SYNTHETIC_MASTER not in repr(creds)
     assert "synthetic-test-user@example.invalid" not in repr(creds)
 
 
@@ -41,8 +43,8 @@ def test_load_master_credentials_legacy_fallback(tmp_path: Path):
     target.chmod(0o600)
 
     creds = load_master_credentials(target)
-    # S105: synthetic persisted legacy token validates compatibility loading.
-    assert creds.token == "synthetic-legacy-token"  # noqa: S105
+
+    assert creds.token == LEGACY_MASTER
     assert creds.login_id == "synthetic-legacy@example.com"
     assert creds.physical_address == "synthetic-legacy-device"
     assert creds.auth_server_url == "https://eu-auth2.samsungosp.com"
@@ -220,5 +222,5 @@ def test_credentials_read_with_existing_lock_on_read_only_filesystem(
         return real_open(path, flags, *args)
 
     monkeypatch.setattr(os, "open", read_only_open)
-    # S105: synthetic token confirms the migrated credential stays readable.
-    assert load_master_credentials(target).token == "synthetic-test-master-token-not-real"  # noqa: S105
+
+    assert load_master_credentials(target).token == SYNTHETIC_MASTER

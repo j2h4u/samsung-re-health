@@ -364,14 +364,14 @@ def _myotest_matches(schemas: Registry, needle: str) -> list[_SearchRow]:
 
 
 # Catalog callers supply pagination and the optional local-manifest filter independently.
-def search(  # noqa: PLR0913, PLR0917
+def search(
     schemas: Registry,
     status: str,
     query: str,
-    limit: int,
-    offset: int,
+    pagination: tuple[int, int],
     local: set[str] | None = None,
 ) -> SearchResult:
+    limit, offset = pagination
     needle = normalize(query)
     if not needle:
         raise UsageError("query cannot be blank")
@@ -735,7 +735,7 @@ def _add_unit_status(result: _FieldResult, context: _DiscoveryField) -> None:
 
 
 # The catalog supplies distinct availability and permission facts for this field.
-def field_detail(  # noqa: PLR0913, PLR0917
+def field_detail(
     schemas: Registry,
     manifest_id: str,
     field: str,

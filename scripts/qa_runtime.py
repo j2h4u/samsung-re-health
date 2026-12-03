@@ -1,93 +1,267 @@
-"""Build an isolated image and exercise its installed MCP server."""
+"""Exercise the production Compose service with synthetic, isolated resources."""
 
 import json
 import os
 import subprocess
+import tempfile
 import uuid
+from pathlib import Path
+from typing import cast
 
-from scripts.smoke_wheel_mcp import _recv_json, _responses, _send_json, _stop_process
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND = ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/samsung-health.conf"]
+TARGETS = {
+    "data": "/data/.local",
+    "account": "/data/.config/samsung-account",
+    "journal": "/run/samsung-health-journal",
+    "sync": "/run/samsung-health-sync",
+    "auth": "/run/samsung-manifest.env",
+    "sources": "/sources",
+    "state": "/state",
+}
+
+
+def mapping(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ValueError("expected an object in Compose configuration")
+    return cast("dict[str, object]", value)
+
+
+def validate(config: dict[str, object], project: str, fixture: Path) -> None:
+    """Refuse to start or remove resources unless the rendered config is isolated."""
+    services = mapping(config.get("services"))
+    if config.get("name") != project or set(services) != {"samsung-health"}:
+        raise ValueError("unexpected Compose services")
+    service = mapping(services["samsung-health"])
+    if service.get("container_name") != project or service.get("image") != f"{project}:local":
+        raise ValueError("unexpected container or image")
+    forbidden = (
+        "ports",
+        "network_mode",
+        "env_file",
+        "privileged",
+        "devices",
+        "pid",
+        "ipc",
+        "uts",
+        "profiles",
+        "volumes_from",
+        "cap_add",
+        "security_opt",
+        "extra_hosts",
+    )
+    if service.get("build") != {"context": str(ROOT), "dockerfile": "Dockerfile"}:
+        raise ValueError("unexpected build configuration")
+    if service.get("command") != COMMAND or any(service.get(key) for key in forbidden):
+        raise ValueError("unexpected command or unsafe service configuration")
+    if set(mapping(service.get("networks"))) != {"isolated"}:
+        raise ValueError("unexpected service networks")
+    networks = mapping(config.get("networks"))
+    network = mapping(networks.get("isolated"))
+    if set(networks) != {"isolated"} or network.get("internal") is not True:
+        raise ValueError("network must be internal")
+    if network.get("driver") not in (None, "bridge") or network.get("driver_opts"):
+        raise ValueError("unexpected network driver")
+    if network.get("external") or network.get("name") != project:
+        raise ValueError("unexpected network name")
+    validate_mounts(config, service, project, fixture)
+    if config.get("secrets") or config.get("configs"):
+        raise ValueError("unexpected external resources")
+
+
+def validate_mounts(
+    config: dict[str, object], service: dict[str, object], project: str, fixture: Path
+) -> None:
+    volumes = mapping(config.get("volumes"))
+    names = set(TARGETS) - {"auth"}
+    if set(volumes) != names or any(
+        mapping(volumes[name]).get("name") != f"{project}-{name}"
+        or mapping(volumes[name]).get("external")
+        or mapping(volumes[name]).get("driver_opts")
+        for name in names
+    ):
+        raise ValueError("unexpected volumes")
+    mounts_value = service.get("volumes")
+    if not isinstance(mounts_value, list):
+        raise ValueError("unexpected mounts")
+    mounts = [mapping(mount) for mount in cast("list[object]", mounts_value)]
+    expected = {(name, target, "volume") for name, target in TARGETS.items() if name != "auth"}
+    expected.add((str(fixture / "auth"), TARGETS["auth"], "bind"))
+    actual = {(mount.get("source"), mount.get("target"), mount.get("type")) for mount in mounts}
+    if actual != expected or len(mounts) != len(expected):
+        raise ValueError("unexpected mounts")
+    if not next(m for m in mounts if m.get("target") == TARGETS["auth"]).get("read_only"):
+        raise ValueError("fixture authorization file must be read only")
+
+
+def render_compose(compose: list[str], env: dict[str, str]) -> dict[str, object]:
+    rendered = subprocess.run(
+        [*compose, "config", "--no-env-resolution", "--format", "json"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return mapping(cast("object", json.loads(rendered.stdout)))
 
 
 def main() -> None:
-    identifier = uuid.uuid4().hex
-    image = f"samsung-re-health-qa:{identifier}"
-    container = f"samsung-re-health-qa-{identifier}"
+    project = f"samsung-health-qa-{uuid.uuid4().hex}"
     env = {
         key: os.environ[key]
         for key in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")
         if key in os.environ
     }
-    try:
-        subprocess.run(["docker", "build", "--tag", image, "."], env=env, check=True)
-        proc = subprocess.Popen(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--name",
-                container,
-                "-i",
-                "--network",
-                "none",
-                "--entrypoint",
-                "samsung-re-health-mcp",
-                image,
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
+    with tempfile.TemporaryDirectory(prefix="samsung-health-qa-") as directory:
+        fixture = Path(directory)
+        fixture.chmod(0o755)
+        auth = fixture / "auth"
+        auth.write_text("")
+        auth.chmod(0o644)
+        base = ["docker", "compose", "--env-file", "/dev/null"]
+        source_config = render_compose([*base, "-f", str(ROOT / "compose.yaml")], env)
+        service = mapping(mapping(source_config["services"])["samsung-health"])
+        service.update(
+            {
+                "container_name": project,
+                "image": f"{project}:local",
+                "networks": {"isolated": {}},
+                "volumes": [
+                    {"type": "volume", "source": name, "target": target}
+                    for name, target in TARGETS.items()
+                    if name != "auth"
+                ]
+                + [
+                    {
+                        "type": "bind",
+                        "source": str(auth),
+                        "target": TARGETS["auth"],
+                        "read_only": True,
+                    }
+                ],
+            }
         )
-        responses, reader = _responses(proc)
+        config = {
+            "name": project,
+            "services": {"samsung-health": service},
+            "networks": {"isolated": {"name": project, "internal": True}},
+            "volumes": {name: {"name": f"{project}-{name}"} for name in TARGETS if name != "auth"},
+        }
+        file = fixture / "compose.json"
+        file.write_text(json.dumps(config))
+        compose = [*base, "-p", project, "-f", str(file)]
+        validate(render_compose(compose, env), project, fixture)
         try:
-            _send_json(
-                proc,
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "qa", "version": "1"},
-                    },
-                },
+            subprocess.run([*compose, "build"], cwd=ROOT, env=env, check=True)
+            directories = [target for name, target in TARGETS.items() if name != "auth"]
+            subprocess.run(
+                [
+                    *compose,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-T",
+                    "--user",
+                    "root",
+                    "--entrypoint",
+                    "/bin/sh",
+                    "samsung-health",
+                    "-c",
+                    'chown 1000:1000 "$@" && chmod 700 "$@"',
+                    "init",
+                    *directories,
+                ],
+                cwd=ROOT,
+                env=env,
+                check=True,
             )
-            if _recv_json(responses)["result"]["serverInfo"]["name"] != "samsung-re-health":
-                raise RuntimeError("Container MCP initialization returned an unexpected server")
-            _send_json(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
-            _send_json(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            if {tool["name"] for tool in _recv_json(responses)["result"]["tools"]} != {
-                "status",
-                "types",
-                "inventory",
-                "analyze",
-                "summary",
-                "sync_status",
-            }:
-                raise RuntimeError("Container MCP tool inventory differs from the expected tools")
-            _send_json(
-                proc,
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "status", "arguments": {}},
-                },
+            subprocess.run(
+                [*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "90"],
+                cwd=ROOT,
+                env=env,
+                check=True,
             )
-            status = _recv_json(responses)["result"]
-            if status["isError"]:
-                raise RuntimeError("Container MCP status call failed")
-            if json.loads(status["content"][0]["text"])["health_access_token_present"] is not False:
-                raise RuntimeError("Container MCP status unexpectedly reports an access token")
+            subprocess.run(
+                [
+                    *compose,
+                    "exec",
+                    "-T",
+                    "--user",
+                    "1000:1000",
+                    "samsung-health",
+                    "python",
+                    "-c",
+                    EXERCISE,
+                ],
+                cwd=ROOT,
+                env=env,
+                check=True,
+            )
+            subprocess.run(
+                [
+                    *compose,
+                    "exec",
+                    "-T",
+                    "--user",
+                    "1000:1000",
+                    "samsung-health",
+                    "samsung-re-health",
+                    "status",
+                ],
+                cwd=ROOT,
+                env=env,
+                check=True,
+            )
         finally:
-            _stop_process(proc, reader, terminate=False, timeout=10)
-    finally:
-        subprocess.run(
-            ["docker", "rm", "--force", container], env=env, check=False, capture_output=True
-        )
-        subprocess.run(["docker", "image", "rm", image], env=env, check=False)
+            validate(render_compose(compose, env), project, fixture)
+            subprocess.run(
+                [*compose, "down", "--volumes", "--remove-orphans"],
+                cwd=ROOT,
+                env=env,
+                check=True,
+            )
+            image = subprocess.run(
+                ["docker", "image", "ls", "--quiet", f"{project}:local"],
+                cwd=ROOT,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            if image.stdout.strip():
+                subprocess.run(
+                    ["docker", "image", "rm", f"{project}:local"], cwd=ROOT, env=env, check=True
+                )
+
+
+EXERCISE = r"""
+import json
+from contextlib import closing
+from pathlib import Path
+from typing import cast
+import httpx
+from samsung_health_cloud.cache import HealthCache
+
+cache = HealthCache(Path('/data/.local/share/samsung-health-cloud/health.sqlite3'))
+manifest = 'com.samsung.health.heart_rate'
+with closing(cache._connect()) as db, db:
+    db.execute('INSERT OR REPLACE INTO manifests VALUES (?, 1, 1, "")', (manifest,))
+cache.upsert_documents(manifest, [{'data': {'datauuid': 'synthetic-qa', 'start_time': 1700000000000, 'heart_rate': 73}}])
+with httpx.Client(base_url='http://127.0.0.1', headers={'Host': 'samsung-health', 'Accept': 'application/json, text/event-stream'}, trust_env=False, timeout=10) as client:
+    def request(method, params):
+        response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+        response.raise_for_status()
+        return response.json()['result']
+    assert request('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'qa', 'version': '1'}})['serverInfo']['name'] == 'samsung-re-health'
+    tools = {tool['name'] for tool in request('tools/list', {})['tools']}
+    assert {'status', 'read_records', 'sync_status'} <= tools
+    result = request('tools/call', {'name': 'read_records', 'arguments': {'manifest_id': 'heart_rate', 'limit': 1}})
+    assert not result['isError'], result
+    records = result['structuredContent']['records']
+    assert len(records) == 1 and records[0]['heart_rate'] == 73, result
+print('Synthetic persisted heart rate read through HTTP MCP backend')
+"""
 
 
 if __name__ == "__main__":

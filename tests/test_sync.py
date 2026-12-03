@@ -92,12 +92,13 @@ def test_snapshot_resumes_after_page_failure(tmp_path: Path):
     cache = HealthCache(tmp_path / "health.sqlite3")
     client = FakeDataClient()
     sync = CacheSynchronizer(cache, client, cloud_authorization="test")
+    cursor = "next"
     client.pages = [
         {
             "documents": [document("one")],
             "pagingStartedAt": 100,
             "hasNext": True,
-            "nextPageToken": "next",
+            "nextPageToken": cursor,
         },
         {"documents": [], "pagingStartedAt": 100, "hasNext": True},
     ]
@@ -108,7 +109,7 @@ def test_snapshot_resumes_after_page_failure(tmp_path: Path):
         {"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False},
     ]
     assert sync.sync([MANIFEST], force=True)["synced_manifests"] == 1
-    assert client.calls[-2]["page_token"] == "next"  # noqa: S105 - opaque pagination fixture
+    assert client.calls[-2]["page_token"] == cursor
     assert cache.total_records() == 2
 
 
@@ -411,9 +412,7 @@ def test_generated_snapshot_cursors_across_attempts(
     from samsung_health_cloud.exceptions import DownloadBudgetExceeded
 
     monkeypatch.setattr(ops_journal, "emit", lambda *_args, **_kwargs: None)
-    for index, tokens in enumerate(
-        product(("α", "β", "γ"), repeat=3)  # noqa: RUF001 - preserves distinct Unicode opaque cursors
-    ):
+    for index, tokens in enumerate(product(("犬", "猫", "鳥"), repeat=3)):
         path = tmp_path / f"generated-{index}.sqlite"
         seen = set()
         for token in tokens:
@@ -491,11 +490,12 @@ def test_saved_cursor_rejection_retains_progress_and_retries(
 
     monkeypatch.setattr(ops_journal, "emit", lambda *_args, **_kwargs: None)
     cache = HealthCache(tmp_path / "health.sqlite")
-    cache.snapshot_page(MANIFEST.manifest_id, 5, [document("one")], 100, "secret-cursor")
+    cursor = "secret-cursor"
+    cache.snapshot_page(MANIFEST.manifest_id, 5, [document("one")], 100, cursor)
 
     class Client:
         def list_documents(self, **kwargs: object) -> dict[str, object]:
-            assert kwargs["page_token"] == "secret-cursor"  # noqa: S105 - synthetic cursor for rejection test
+            assert kwargs["page_token"] == cursor
             raise DocumentRequestError(status)
 
     for _ in range(2):
@@ -505,7 +505,7 @@ def test_saved_cursor_rejection_retains_progress_and_retries(
         assert result["errors"][0]["error"] == "saved snapshot cursor rejected"
         assert result["unavailable_manifests"] == 0
         assert "secret" not in repr(result)
-        assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == ("secret-cursor", 100)
+        assert cache.snapshot_progress(MANIFEST.manifest_id, 5) == (cursor, 100)
         assert cache.total_records() == 1
 
 

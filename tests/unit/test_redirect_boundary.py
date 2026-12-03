@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+
 import httpx
 import pytest
 
@@ -39,7 +41,7 @@ def test_auth_authorize_redirect_fails_closed_without_replaying_to_hostile_host(
         ):
             auth.issue(
                 auth_server_url="https://eu-auth2.samsungosp.com",
-                master_token="synthetic-master-token",  # noqa: S106 - synthetic credential in redirect test
+                master_token=secrets.token_hex(16),
                 login_id="victim@example.com",
                 verifier="fixed-verifier",
                 physical_address="fixed-address",
@@ -85,7 +87,7 @@ def test_auth_token_redirect_fails_closed_without_replaying_to_hostile_host() ->
         ):
             auth.issue(
                 auth_server_url="https://eu-auth2.samsungosp.com",
-                master_token="synthetic-master-token",  # noqa: S106 - synthetic credential in redirect test
+                master_token=secrets.token_hex(16),
                 login_id="victim@example.com",
                 verifier="fixed-verifier",
                 physical_address="fixed-address",
@@ -118,7 +120,7 @@ def test_scsp_register_redirect_fails_closed() -> None:
             match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             scsp.register(
-                health_access_token="test-token",  # noqa: S106 - synthetic credential in redirect test
+                health_access_token=secrets.token_hex(16),
                 user_id="test-uid",
                 cdid="test-cdid",
             )
@@ -157,7 +159,7 @@ def test_scsp_token_redirect_fails_closed() -> None:
             match=r"redirect not allowed|network request failed|failed with HTTP",
         ):
             scsp.issue_token(
-                health_access_token="test-token",  # noqa: S106 - synthetic credential in redirect test
+                health_access_token=secrets.token_hex(16),
                 user_id="test-uid",
                 cdid="test-cdid",
             )

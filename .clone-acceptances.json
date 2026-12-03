@@ -68,6 +68,12 @@
   "accepted": [
     {
       "detector": "jscpd",
+      "identity": "09d6c3adb3e3bba43a95193fce0b1b68fc6d68e6a26234ea9d21c8cbeed2148a",
+      "count": 1,
+      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. The similar signatures serve different routing rules."
+    },
+    {
+      "detector": "jscpd",
       "identity": "0b0911dd19f0a6f38f864577981bcbad5bdcfe59ab4b89c8ebb90d1e19c43db8",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance. These name separate metrics/fields on their respective records."
@@ -158,12 +164,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "2bfe8bbe652320304e63413042b017b9730a80cce9304cbf64ea1cac5ced5a3f",
-      "count": 1,
-      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. Their similar request signatures serve different routing rules."
-    },
-    {
-      "detector": "jscpd",
       "identity": "34320f55eaf8bba5af54c66a61ef54928d67c8e372bfbd368338c38a6bddc16e",
       "count": 1,
       "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.max_power, exercise.mean_power, exercise.max_rpm. These name separate metrics/fields on their respective records."
@@ -179,6 +179,12 @@
       "identity": "3d74d25ce04536d1a9979d3b9ccbbf7455570e3c65a6d26ac267e2510c32d958",
       "count": 1,
       "reason": "Different semantic-map keys: step_daily_trend.day_time vs step_daily_trend.speed. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "4038bdce0d88907e4aea5f84569f9516e98ecbcd53d3e19ffdf3aae69d337354",
+      "count": 1,
+      "reason": "The CLI passes the same online session values to three different operations. Analysis refreshes the required streams, data refreshes one manifest before returning records, and sync applies a manifest selection and returns a sync summary."
     },
     {
       "detector": "jscpd",
@@ -434,12 +440,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "8a92b7484ef97c84a5c5998134177cb9d5cd3640aa327e8b2a90deddb9dddc10",
-      "count": 1,
-      "reason": "The data reader forwards document pagination arguments to its HTTP implementation. The exporter acquires an output lock and forwards export options to its writer. Each has a distinct effect and shares the page-selection vocabulary."
-    },
-    {
-      "detector": "jscpd",
       "identity": "8b37117b88faed2b17f21607e773c68e82b8a39db155ddd875ba7aa1d2d7d407",
       "count": 1,
       "reason": "Both ranges return adjacent health-refresh/cloud credential presence and expiry metadata from the same auth state and timestamp. This is one account-status response construction responsibility, and the overlap at lines 179-185 reflects detector windowing of one continuous dictionary literal."
@@ -479,6 +479,12 @@
       "identity": "9be4ae6f1f3e65b96ee00440b321100627c25374c491fec0f654e31e6e4105ca",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.mental_recovery, sleep.sleep_cycle, sleep.factor_01 vs exercise.mean_power, exercise.max_rpm, exercise.mean_rpm. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "9c6a1a6bc50e120254743f72304b58d3a5d4be69ab35fe3ea76e7571e0cd9bac",
+      "count": 1,
+      "reason": "The windows overlap the same exception declarations. Each named type represents a different failure and supports existing catches and error reporting."
     },
     {
       "detector": "jscpd",
@@ -572,12 +578,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "bc60d06d2793dcc45154a591837a0b90e1de164156805ec84afd9d9a40a1e163",
-      "count": 1,
-      "reason": "Analysis, data, and sync receive the CLI session arguments in the same order. The first picks cached analysis, the second reads records from one refreshed manifest, and sync applies a multi-manifest selection and different result contract."
-    },
-    {
-      "detector": "jscpd",
       "identity": "c08663bebb64bf556154ec848e01afc9fd2ff14ae693bd933381b61ebd8a31a4",
       "count": 1,
       "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs total_fat (g), carbohydrate (g). Field names and units remain distinct."
@@ -590,21 +590,9 @@
     },
     {
       "detector": "jscpd",
-      "identity": "c7da6fef62a386c0a11caa3eb9647967eb6d003f6c70734d32143aafdd2ca77f",
-      "count": 1,
-      "reason": "The public list_documents method forwards options to _list_data, which owns the service request and response parsing. The two signatures mirror the established options at separate API and transport boundaries."
-    },
-    {
-      "detector": "jscpd",
       "identity": "c7ebc0eda24a617c9ace133999b762e5abc26215de80ede897c6b6fd35fa5215",
       "count": 1,
       "reason": "The public client analyze method and MCP `_tool_analyze` expose the same health_type/period/latest/date/all-history/compare request fields. One is the client API and one adapts the MCP call into it, so this is intentional contract mirroring, not duplicate analysis computation."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "c815d13ce7bf27df726059dcb26ce6b451f6c58e3aea26c70f27a809984681c2",
-      "count": 1,
-      "reason": "The windows overlap the same exception declarations. Each named type represents a different failure and supports existing catches and error reporting."
     },
     {
       "detector": "jscpd",

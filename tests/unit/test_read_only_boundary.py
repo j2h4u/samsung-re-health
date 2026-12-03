@@ -1,3 +1,5 @@
+import secrets
+
 import httpx
 import pytest
 
@@ -57,7 +59,7 @@ def test_auth_client_rejects_untrusted_auth_server():
         auth_client = HealthAuth(client)
         auth_client.issue(
             auth_server_url="https://attacker.com",
-            master_token="test-token",  # noqa: S106 - synthetic credential in untrusted-host test
+            master_token=secrets.token_hex(16),
             login_id="user@example.com",
             physical_address="test-addr",
         )

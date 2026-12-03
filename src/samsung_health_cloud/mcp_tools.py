@@ -78,7 +78,7 @@ class SamsungHealthMcpServer:
         with SamsungHealthLocalClient(config=self.config) as client:
             return client.types(query=query)
 
-    def _tool_inventory(  # noqa: PLR0913 - MCP tool arguments mirror its public schema.
+    def _tool_inventory(
         self,
         *,
         manifest_id: str | None = None,
@@ -104,7 +104,7 @@ class SamsungHealthMcpServer:
 
         return run_query_worker(self.config, sql=sql, tables=tables, since=since, until=until)
 
-    def _tool_analyze(  # noqa: PLR0913 - MCP tool arguments mirror its public schema.
+    def _tool_analyze(
         self,
         *,
         health_type: str,
@@ -174,7 +174,7 @@ class SamsungHealthMcpServer:
                 "Refresh request failed; check that the local refresh service is running and accessible."
             ) from exc
 
-    def _tool_read_records(  # noqa: PLR0913 - MCP tool arguments mirror its public schema.
+    def _tool_read_records(
         self,
         *,
         manifest_id: str,

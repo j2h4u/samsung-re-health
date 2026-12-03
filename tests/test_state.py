@@ -1,6 +1,7 @@
 import fcntl
 import os
 import pathlib
+import secrets
 import stat
 
 import pytest
@@ -13,10 +14,11 @@ def test_state_store_writes_atomically_with_private_permissions_and_redacted_rep
     tmp_path: pathlib.Path,
 ):
     path = tmp_path / "state.json"
+    health, refresh, cloud = (secrets.token_hex(16) for _ in range(3))
     state = HealthState(
-        health_access_token="synthetic-test-health-token",  # noqa: S106 - synthetic state redaction fixture
-        health_refresh_token="synthetic-test-refresh-token",  # noqa: S106 - synthetic state redaction fixture
-        cloud_token="synthetic-test-cloud-token",  # noqa: S106 - synthetic state redaction fixture
+        health_access_token=health,
+        health_refresh_token=refresh,
+        cloud_token=cloud,
         user_id="user-id",
         cdid="client-device-id",
         registration_id="registration-id",
@@ -30,9 +32,9 @@ def test_state_store_writes_atomically_with_private_permissions_and_redacted_rep
     assert stat.S_IMODE(store.lock_path.stat().st_mode) == 0o600
     assert restored == state
     rendered = repr(restored)
-    assert "synthetic-test-health-token" not in rendered
-    assert "synthetic-test-refresh-token" not in rendered
-    assert "synthetic-test-cloud-token" not in rendered
+    assert health not in rendered
+    assert refresh not in rendered
+    assert cloud not in rendered
     assert "user-id" not in rendered
     assert "client-device-id" not in rendered
     assert "registration-id" not in rendered

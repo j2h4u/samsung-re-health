@@ -64,7 +64,7 @@ class MetadataWorker:
         process = JobProcess(_execute, self.args, 300)
         try:
             process.start()
-        except Exception:  # noqa: BLE001 - keep supervising after child startup fails
+        except Exception:
             process.close()
             self.store.finish(run.id, "error", now)
         else:

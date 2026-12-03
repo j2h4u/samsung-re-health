@@ -93,8 +93,7 @@ def _validate_exercise_comparison(args: CliArgs, since_ms: int, until_ms: int) -
     tz = ZoneInfo(tz) if isinstance(tz, str) else tz
     try:
         exercise_previous_bounds(
-            since_ms,
-            until_ms,
+            (since_ms, until_ms),
             period=period,
             today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
             timezone=tz,

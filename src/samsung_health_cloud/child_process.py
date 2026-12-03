@@ -25,7 +25,7 @@ def _child(
         os._exit(1)
     try:
         sender.send(target(*args))
-    except Exception:  # noqa: BLE001 - do not expose private data in the status
+    except Exception:  # Do not expose private data in the status.
         sender.send("error")
     finally:
         sender.close()

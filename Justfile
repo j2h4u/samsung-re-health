@@ -74,9 +74,6 @@ gate-package-smoke:
 report-coverage:
     {{qa}} pytest -p no:tach --cov=src/samsung_health_cloud --cov=deploy --cov-report=term-missing
 
-report-crap:
-    {{qa}} pytest -p no:tach -m "not integration and not slow" --cov=src/samsung_health_cloud --cov=deploy --cov-report=term-missing --crap --crap-threshold=30 --crap-top-n=30
-
 gate-crap:
     {{qa}} python -m scripts.qa_crap
 

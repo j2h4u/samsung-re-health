@@ -32,8 +32,7 @@ def _parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> CliArgs
     return parser.parse_args(argv, namespace=CliArgs())
 
 
-# PLR0914/PLR0915: one parser contract test covers every supported read-only command.
-def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):  # noqa: PLR0914, PLR0915
+def test_cli_parser_and_exports(tmp_path: pathlib.Path):
     parser = build_parser()
     sleep_output = tmp_path / "sleep.jsonl"
     export_root = tmp_path / "health"
@@ -76,6 +75,21 @@ def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):  # noq
             "1",
         ],
     )
+    assert status.command == "status"
+    assert doctor.command == "doctor"
+    assert listing.manifests_command == "list"
+    assert show.manifest_id == "com.samsung.health.sleep"
+    assert read_all.all is True
+    assert cast(ParsedSpecializedArgs, read_all).format == "jsonl"
+    assert read_all.since == "2026-01-01"
+    assert export.output == sleep_output
+    assert export.until == "2026-12-31"
+    assert export_all.output_dir == export_root
+    assert documents.schema_revision == 5
+
+
+def test_cli_reports_and_data():
+    parser = build_parser()
     summary = _parse_cli_args(parser, ["summary", "2026-08-28"])
     steps = _parse_cli_args(parser, ["steps", "2026-08-28"])
     sleep = _parse_cli_args(parser, ["sleep", "2026-08-28"])
@@ -97,25 +111,6 @@ def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):  # noq
             "100",
         ],
     )
-    inventory = _parse_cli_args(parser, ["inventory", "exercise"])
-    schema = _parse_cli_args(parser, ["schema", "sleep"])
-    analyze_sleep = _parse_cli_args(parser, ["analyze", "sleep", "--latest", "--no-sync"])
-    analyze_week = _parse_cli_args(
-        parser, ["analyze", "activity", "--period", "week", "--compare", "previous"]
-    )
-    analyze_exercise = _parse_cli_args(parser, ["analyze", "exercise", "--all-history"])
-
-    assert status.command == "status"
-    assert doctor.command == "doctor"
-    assert listing.manifests_command == "list"
-    assert show.manifest_id == "com.samsung.health.sleep"
-    assert read_all.all is True
-    assert cast(ParsedSpecializedArgs, read_all).format == "jsonl"
-    assert read_all.since == "2026-01-01"
-    assert export.output == sleep_output
-    assert export.until == "2026-12-31"
-    assert export_all.output_dir == export_root
-    assert documents.schema_revision == 5
     assert cast(ParsedSpecializedArgs, summary).day == "2026-08-28"
     assert steps.command == "steps"
     assert sleep.command == "sleep"
@@ -125,12 +120,23 @@ def test_cli_exposes_complete_read_only_commands(tmp_path: pathlib.Path):  # noq
     assert cache_status.command == "cache-status"
     assert types.filter == "sleep"
     assert data.query == "exercise" and data.limit == 50 and data.offset == 100
+
+
+def test_cli_inventory_and_analysis():
+    parser = build_parser()
+    inventory = _parse_cli_args(parser, ["inventory", "exercise"])
+    schema = _parse_cli_args(parser, ["schema", "sleep"])
+    analyze_sleep = _parse_cli_args(parser, ["analyze", "sleep", "--latest", "--no-sync"])
+    analyze_week = _parse_cli_args(
+        parser, ["analyze", "activity", "--period", "week", "--compare", "previous"]
+    )
+    analyze_exercise = _parse_cli_args(parser, ["analyze", "exercise", "--all-history"])
+    help_text = parser.format_help()
     assert inventory.query == "exercise"
     assert schema.query == "sleep"
     assert analyze_sleep.latest and cast(ParsedSpecializedArgs, analyze_sleep).no_sync
     assert analyze_week.period == "week" and analyze_week.compare == "previous"
     assert analyze_exercise.all_history
-    help_text = parser.format_help()
     assert "upsert" not in help_text
     assert "delete" not in help_text
     assert "deregister" not in help_text
@@ -268,8 +274,7 @@ def test_cli_online_commands_with_mock_transport(
     seed_published_catalog(cache_path)
     monkeypatch.setenv("SAMSUNG_HEALTH_CACHE", str(cache_path))
 
-    # PLR0911: distinct mocked endpoint responses preserve each CLI branch case.
-    def mock_handler(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911
+    def mock_handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if "authorize" in url:
             return httpx.Response(200, json={"code": "auth-code", "auth_data": {"userId": "uid"}})
@@ -301,10 +306,10 @@ def test_cli_online_commands_with_mock_transport(
                 200, json={"updated": [], "deleted": [], "checkPoint": 100, "hasNext": False}
             )
         if "documents" in url or "data" in url:
-            return httpx.Response(
-                200, json={"documents": [], "pagingStartedAt": 100, "hasNext": False}
-            )
-        return httpx.Response(200, json={})
+            payload = {"documents": [], "pagingStartedAt": 100, "hasNext": False}
+        else:
+            payload = {}
+        return httpx.Response(200, json=payload)
 
     client_class = httpx.Client
 

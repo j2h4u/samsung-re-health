@@ -1,5 +1,6 @@
 import json
 import pathlib
+import secrets
 import zipfile
 from typing import cast
 
@@ -10,8 +11,7 @@ from samsung_health_cloud import catalog_refresh
 
 A = "com.samsung.health.exercise"
 B = "com.samsung.health.extra"
-# S105: synthetic authorization value is confined to the MockTransport fixture.
-SECRET = "synthetic-authorization"  # noqa: S105
+SECRET = secrets.token_urlsafe()
 CatalogRow = dict[str, object]
 
 

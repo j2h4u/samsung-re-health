@@ -41,8 +41,8 @@ def _encrypt_callback(value: str, key: str) -> str:
     key_bytes = key.encode()[:16].ljust(16, b"\0")
     padder = padding.PKCS7(128).padder()
     padded = padder.update(value.encode()) + padder.finalize()
-    # S305: the account callback protocol fixture specifically requires AES-ECB.
-    encryptor = Cipher(algorithms.AES(key_bytes), modes.ECB()).encryptor()  # noqa: S305
+
+    encryptor = Cipher(algorithms.AES(key_bytes), modes.ECB()).encryptor()
     return (encryptor.update(padded) + encryptor.finalize()).hex()
 
 

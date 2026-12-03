@@ -31,6 +31,10 @@ from .cli_reports import (
     validate_analysis_args,
 )
 from .cloud_operations import (
+    DocumentOptions,
+    ExportOptions,
+    SessionOptions,
+    SyncRun,
     export_all,
     online_session,
     read_documents,
@@ -358,10 +362,12 @@ def _online_command(args: CliArgs, store: StateStore) -> tuple[object, int]:
         store,
         args.master_state,
         _device_profile_from_args(args),
-        args.cache,
-        getattr(args, "max_download_mib", None),
-        data=args.command != "init",
-        catalog=args.command not in ("init", "documents"),
+        SessionOptions(
+            args.cache,
+            getattr(args, "max_download_mib", None),
+            data=args.command != "init",
+            catalog=args.command not in ("init", "documents"),
+        ),
     ) as (state, data_client, cache, manifests):
         if args.command == "init":
             return _status(store), 0
@@ -426,9 +432,7 @@ def _online_sync(
         data_client,
         state.cloud_token,
         manifests,
-        all_types=args.all_types,
-        force=args.force,
-        run_id=args.sync_run_id,
+        run=SyncRun(args.all_types, args.force, args.sync_run_id),
     )
     return result, (0 if result["failed_manifests"] == 0 else 6)
 
@@ -463,10 +467,7 @@ def _online_read(
         data_client,
         manifest,
         state.cloud_token,
-        page_size=args.page_size,
-        e2ee_state=args.e2ee_state,
-        since_ms=since_ms,
-        until_ms=until_ms,
+        options=DocumentOptions(args.page_size, args.e2ee_state, since_ms, until_ms),
         limit=None if args.all else args.limit,
     ), 0
 
@@ -504,12 +505,11 @@ def _online_export(
         exporter=exporter,
         manifests=manifests,
         cloud_authorization=state.cloud_token,
-        output_dir=args.output_dir,
-        page_size=args.page_size,
-        e2ee_state=args.e2ee_state,
-        stop_on_error=args.stop_on_error,
-        since_ms=since_ms,
-        until_ms=until_ms,
+        options=ExportOptions(
+            args.output_dir,
+            DocumentOptions(args.page_size, args.e2ee_state, since_ms, until_ms),
+            args.stop_on_error,
+        ),
     )
     return summary, _partial_result_exit(cast(int, cast(dict[str, object], summary)["error_count"]))
 

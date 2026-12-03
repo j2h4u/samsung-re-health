@@ -157,7 +157,7 @@ def discover(
             local = {item.manifest_id for item in cache.load()}
         except SamsungHealthCloudError:
             local = set[str]()
-        return search(schemas, status, query, request.limit, request.offset, local)
+        return search(schemas, status, query, (request.limit, request.offset), local)
     if group:
         return _discover_group(schemas, status, group)
     if field:

@@ -279,7 +279,7 @@ def smoke_mcp_server(executable: list[str], env: dict[str, str], *, opt_ins: boo
     if opt_ins:
         cmd.extend(["--allow-records", "--allow-sync"])
 
-    proc = subprocess.Popen(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+    proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -307,12 +307,12 @@ def _install_wheel(target_wheel: Path, venv_dir: Path, venv_python: Path) -> Non
 
     uv_bin = shutil.which("uv")
     if uv_bin:
-        subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+        subprocess.run(
             [uv_bin, "venv", "--python", sys.executable, str(venv_dir)],
             check=True,
             capture_output=True,
         )
-        subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+        subprocess.run(
             [
                 uv_bin,
                 "pip",
@@ -325,8 +325,8 @@ def _install_wheel(target_wheel: Path, venv_dir: Path, venv_python: Path) -> Non
             capture_output=True,
         )
     else:
-        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
-        subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+        subprocess.run(
             [str(venv_python), "-m", "pip", "install", f"{target_wheel}[mcp]"],
             check=True,
             capture_output=True,
@@ -344,7 +344,7 @@ def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
         _require(ep.exists(), f"Expected entry point binary missing: {ep}")
 
     print("2. Verifying canonical CLI executable behavior...")
-    ver_res = subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+    ver_res = subprocess.run(
         [str(canonical_cli), "--version"],
         capture_output=True,
         text=True,
@@ -354,7 +354,7 @@ def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
     _require("samsung-re-health 0.7.2" in ver_res.stdout, "")
     _require("deprecated" not in ver_res.stderr, "")
 
-    cmd_res = subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+    cmd_res = subprocess.run(
         [str(canonical_cli), "types"],
         capture_output=True,
         text=True,
@@ -379,7 +379,7 @@ def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
 
     print("3. Verifying legacy CLI compatibility aliases with deprecation notices...")
     for legacy_cli in (legacy_cli_1, legacy_cli_2):
-        legacy_result = subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+        legacy_result = subprocess.run(
             [str(legacy_cli), "types"],
             capture_output=True,
             text=True,
@@ -440,7 +440,7 @@ with closing(cache._connect()) as db, db:
         ("com.samsung.health.sleep", 1, 1234567890, 0, None, 1234567890, 0),
     )
 """
-        subprocess.run(  # noqa: S603 - Smoke runner uses its temporary venv and fixed argv.
+        subprocess.run(
             [str(venv_python), "-c", seed_catalog],
             env=smoke_env,
             check=True,

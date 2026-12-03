@@ -105,7 +105,8 @@ def _main() -> None:
             in {"SQL projection deadline exceeded", "SQL projection input budget exceeded"}
             else "SQL query worker failed"
         }
-    except Exception:  # noqa: BLE001 - Never expose unexpected worker errors to callers.
+    except Exception:
+        # Never expose unexpected worker errors to callers.
         response = {"error": "SQL query worker exceeded its resource limits or failed"}
     encoded = json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
     if len(encoded) > _MAX_RESPONSE:

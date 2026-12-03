@@ -1662,11 +1662,11 @@ def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path
     assert any(item["field"] == field for item in measurement_forms(EXERCISE, True))
     assert any(
         item.get("field") == field
-        for item in search({}, "available", field, 20, 0, {EXERCISE})["matches"]
+        for item in search({}, "available", field, (20, 0), {EXERCISE})["matches"]
     )
     assert any(
         item.get("field") == field
-        for item in search({}, "available", "anaerobic threshold", 20, 0, {EXERCISE})["matches"]
+        for item in search({}, "available", "anaerobic threshold", (20, 0), {EXERCISE})["matches"]
     )
     detail = field_detail({}, EXERCISE, field, False, True, True, True, False)
     assert detail["unit"] == "bpm"
