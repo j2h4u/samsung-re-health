@@ -54,33 +54,17 @@ services:
     healthcheck:
       test:
         - CMD
-        - python
-        - -c
-        - |
-          import socket
-          import subprocess
-
-          import httpx
-          from samsung_health_cloud.sync_control import request
-
-          subprocess.run(
-              ['supervisorctl', '-c', '/etc/supervisor/samsung-health.conf', 'status'],
-              check=True, stdout=subprocess.DEVNULL, timeout=3,
-          )
-          request('/run/samsung-health-sync/request.sock', 'GET', '/sync/status')
-          with socket.socket(socket.AF_UNIX) as cli:
-              cli.settimeout(3)
-              cli.connect('/run/shmcp/admin/cli.sock')
-
-          transport = httpx.HTTPTransport(uds='/run/shmcp/mcp/mcp.sock')
-          with httpx.Client(transport=transport, timeout=3) as backend:
-              result = backend.post('http://localhost/tool', json={'name': '__health__', 'arguments': {}})
-              if result.status_code != 200 or result.json()['error']['code'] != 'tool_not_found':
-                  raise SystemExit('MCP backend is not ready')
-          with httpx.Client(timeout=3, trust_env=False) as frontend:
-              result = frontend.get('http://127.0.0.1/mcp', headers={'Host': 'samsung-health'})
-              if result.status_code != 406:
-                  raise SystemExit('MCP frontend is not ready')
+        - curl
+        - --silent
+        - --show-error
+        - --fail-with-body
+        - --max-time
+        - '8'
+        - --noproxy
+        - '*'
+        - --unix-socket
+        - /run/shmcp/mcp/mcp.sock
+        - http://localhost/healthz
       interval: 30s
       timeout: 10s
       retries: 3

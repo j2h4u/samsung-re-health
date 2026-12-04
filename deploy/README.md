@@ -28,11 +28,29 @@ The sync worker runs every 30 minutes at `:20` and `:50` in Asia/Almaty and acce
 
 Inspect the active run, last result, last successful run and next slot with
 `docker compose exec -T samsung-health samsung-re-health sync-status`.
+Both the CLI and MCP `sync_status` return `connection`, with the sync verdict,
+last completed and successful attempts, the next scheduled attempt and a suggested action on failure.
+An expired token counts as a sign-in failure only if the service cannot renew access.
 Request a full run with `docker compose exec -T samsung-health samsung-re-health sync --all-types`.
 
 The metadata worker runs daily at 03:05 in Asia/Almaty. It asks Samsung for the versions of known schemas and uses the same response to compare the active mirror catalog and find descriptions to update. The worker reports catalog differences before loading full descriptions, so a failed description update leaves the report available. It discovers names from the mirror catalog and optional APKs or name lists in `/srv/samsung-health/.manifest-catalog/sources`, revisits previously discovered entries, and follows new parent names advertised by Samsung. It fetches full descriptions for new or changed schemas and publishes parsed descriptions to `/srv/samsung-health/.local/share/samsung-health-cloud/metric-registry/registry.json`. Catalog observation is diagnostic. Active versions change through the separate catalog publication operation.
 
-The MCP server, sync worker, metadata worker, and private CLI run under UID/GID 1000 in the same container. The network-facing MCP process runs under a separate unprivileged user and sends tool calls over a Unix socket to the backend; it cannot read the account or health data. The CLI is available through `docker compose exec -T samsung-health samsung-re-health`; its private socket is inaccessible to the forwarder. Compose health checks the supervised processes, both sockets, TCP listener, and sync status. The directories created above must be owned by UID/GID 1000 and have mode 0700. Inspect status with `docker compose ps` and results with `docker compose logs samsung-health`.
+The MCP server, sync worker, metadata worker, and private CLI run under UID/GID 1000 in the same container. The network-facing MCP process runs under a separate unprivileged user and sends tool calls over a Unix socket to the backend; it cannot read the account or health data. The CLI is available through `docker compose exec -T samsung-health samsung-re-health`; its private socket is inaccessible to the forwarder. The directories created above must be owned by UID/GID 1000 and have mode 0700. Inspect status with `docker compose ps` and results with `docker compose logs samsung-health`.
+
+Docker uses `curl` to check the private `/healthz` route on the MCP backend's
+Unix socket. The route checks the frontend, CLI and sync worker. It returns
+HTTP 200 when healthy and HTTP 503 with a short reason when unhealthy. Check it
+from the host with:
+
+```sh
+docker compose exec -T samsung-health curl --unix-socket /run/shmcp/mcp/mcp.sock http://localhost/healthz
+```
+
+Docker also marks the container `unhealthy` after at least two confirmed
+connection failures at least 15 minutes apart, with no successful connection
+between them. Its health check reads the saved sync verdict locally. A sync
+that reaches the cloud clears a confirmed connection failure. Cached data
+remains available through MCP during an outage.
 
 At cutover, disable the legacy sync, catalog, and metric registry user timers and the refresh socket before starting the workers:
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ from .local_operations import refresh_status
 from .mcp_context import call_run_id, call_stats
 from .mcp_contracts import ToolContracts, ToolInfo
 from .state import StateStore
+from .sync_control import connection_status
 from .sync_control import request as sync_request
 
 MAX_IDENTIFIER_LENGTH = 100
@@ -176,8 +178,15 @@ class SamsungHealthMcpServer:
                 raise
             ops_journal.emit("mcp", "refresh_queued", run_id=run_id, outcome="accepted")
         with SamsungHealthLocalClient(config=self.config) as client:
+            worker_status = None
+            if self.sync_trigger_socket:
+                with contextlib.suppress(OSError, ValueError):
+                    worker_status = sync_request(self.sync_trigger_socket, "GET", "/sync/status")
             return {
                 **refresh_status(client.cache),
+                "connection": connection_status(
+                    worker_status, configured=bool(self.sync_trigger_socket)
+                ),
                 "refresh_accepted": refresh,
                 **({"refresh_run_id": refresh_run["run_id"]} if refresh else {}),
             }

@@ -11,11 +11,12 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .exceptions import SamsungHealthCloudError
+from .exceptions import AuthenticationError, NetworkError, SamsungHealthCloudError
 from .models import reject_unknown_options
 
 HEALTH_CLIENT_ID = "1y90e30264"
 _HTTPS_PORT = 443
+_HTTP_SERVER_ERROR_END = 600
 
 
 def safe_http_call(operation: str, call: Callable[[], httpx.Response]) -> httpx.Response:
@@ -26,9 +27,9 @@ def safe_http_call(operation: str, call: Callable[[], httpx.Response]) -> httpx.
     except httpx.HTTPError:
         failed = True
     if failed:
-        raise SamsungHealthCloudError(f"{operation} network request failed")
+        raise NetworkError(f"{operation} network request failed")
     if response is None:
-        raise SamsungHealthCloudError(f"{operation} network request failed")
+        raise NetworkError(f"{operation} network request failed")
     if getattr(response, "history", None) or response.is_redirect:
         raise SamsungHealthCloudError(f"{operation} redirect not allowed")
     return response
@@ -38,6 +39,10 @@ def json_response(response: httpx.Response, operation: str) -> dict[str, object]
     if getattr(response, "history", None) or response.is_redirect:
         raise SamsungHealthCloudError(f"{operation} redirect not allowed")
     if response.status_code != HTTPStatus.OK:
+        if operation == "authorize" and response.status_code == HTTPStatus.UNAUTHORIZED:
+            raise AuthenticationError(f"{operation} failed with HTTP {response.status_code}")
+        if HTTPStatus.INTERNAL_SERVER_ERROR <= response.status_code < _HTTP_SERVER_ERROR_END:
+            raise NetworkError(f"{operation} failed with HTTP {response.status_code}")
         raise SamsungHealthCloudError(f"{operation} failed with HTTP {response.status_code}")
     return json_object(response, operation)
 

@@ -122,6 +122,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "1606797480a9730b52fcc7b69b3b796fcc59c539a8d6e97c3f6111f038daecbf",
+      "count": 1,
+      "reason": "The windows overlap the same exception declarations. Each type represents a different failure and supports existing catches and error reporting."
+    },
+    {
+      "detector": "jscpd",
       "identity": "168fc1bd8caf38f5d9039a07a18da3e83a3bfd1b1158158f93f094f401db4412",
       "count": 1,
       "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs exercise.duration, exercise.distance, exercise.calorie. These name separate metrics/fields on their respective records."
@@ -374,12 +380,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "772e6c23029ee90d10abe0c27377b73d7492dfecfa0f53183733a1e9027f54a2",
-      "count": 1,
-      "reason": "The windows overlap the same exception declarations. Each type represents a different failure and supports existing catches and error reporting."
-    },
-    {
-      "detector": "jscpd",
       "identity": "7764080448b8e37af401ddfdab359abeee9207171511d4703740063635b01c0a",
       "count": 1,
       "reason": "Different semantic-map keys: sleep.movement_awakening, sleep.physical_recovery, sleep.mental_recovery vs sleep.factor_01, sleep.factor_02, sleep.factor_03. These name separate metrics/fields on their respective records."
@@ -443,6 +443,12 @@
       "identity": "8b37117b88faed2b17f21607e773c68e82b8a39db155ddd875ba7aa1d2d7d407",
       "count": 1,
       "reason": "Both ranges return adjacent health-refresh/cloud credential presence and expiry metadata from the same auth state and timestamp. This is one account-status response construction responsibility, and the overlap at lines 179-185 reflects detector windowing of one continuous dictionary literal."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "8dcd52d1be6fdf02a343ff2aea13afb73036a21e0601e7ea8c34649c50ffd3f1",
+      "count": 1,
+      "reason": "The status/types and analysis/summary/sync status registration blocks define different MCP schemas and handlers. Repeated contract structure is required per tool."
     },
     {
       "detector": "jscpd",
@@ -662,12 +668,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "d9fb8d6a86a95ad7ce6b2ae33a37907a29d248cddba2a90a8ff0c1faf713f957",
-      "count": 1,
-      "reason": "The `status/types` registration block and `analyze/summary` registrations define different external tool schemas and handlers. Repeated contract structure is required per tool."
-    },
-    {
-      "detector": "jscpd",
       "identity": "da60d2a2e0c932789e0dd33a23e2633f92398d010acd66b00ea3c893e0ab1e15",
       "count": 1,
       "reason": "Stress calibration table maps histogram bins and base heart rate. Running-dynamics ratings map series/score fields. The matched lines are schema literals for unrelated source payloads."
@@ -842,6 +842,12 @@
     },
     {
       "detector": "pyscn",
+      "identity": "4c3a3ee21674088ffd28ce0322d9bc22895d19856ffe0e66dfd18ca021e1bae5",
+      "count": 1,
+      "reason": "The analysis selection and persisted schedule run dataclasses describe different data. Their similar field declaration syntax does not duplicate behavior."
+    },
+    {
+      "detector": "pyscn",
       "identity": "653ef13254e30ff6cfe0b6182e802f68ed4a6e1e57e19925482770b4b9f84713",
       "count": 1,
       "reason": "Inventory accepts an optional manifest and returns catalog information. Record reads require a valid manifest and return bounded cached records. The client lifetime and option access are common adapter mechanics."
@@ -905,6 +911,12 @@
       "identity": "ec6fc05ee46ef71960db5d6fe50b782ef6d7c78d1df222b2390144d80dfda318",
       "count": 1,
       "reason": "Both validate sync event lists, but updated events require a non-empty id and matching embedded document with dict data, while deleted events require id plus two integer timestamps. They validate different wire event shapes and outputs."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "feb6a86b7557e4b6d7a437d625bc99909ec4b344f45686ff6556c1573a6ea679",
+      "count": 1,
+      "reason": "A single scheduler run and a snapshot of the overall schedule are separate data records. Their field declarations share syntax and contain no duplicate operations."
     }
   ]
 }
