@@ -2,13 +2,56 @@ import pathlib
 import subprocess
 import sys
 from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from samsung_health_cloud import sql_worker
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.config import HealthConfig
 from samsung_health_cloud.exceptions import UsageError
 from samsung_health_cloud.sql_worker import run_query_worker
+
+
+@pytest.mark.parametrize(
+    ("platform", "error", "sqlite_available"),
+    [
+        ("linux", None, True),
+        ("darwin", ValueError("address space already larger"), True),
+        ("linux", ValueError("address space limit rejected"), False),
+    ],
+)
+def test_worker_memory_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    error: ValueError | None,
+    sqlite_available: bool,
+) -> None:
+    setrlimit = Mock(side_effect=error)
+    resource = SimpleNamespace(
+        RLIMIT_AS=9,
+        RLIM_INFINITY=-1,
+        getrlimit=lambda _kind: (-1, 256 * 1024 * 1024),
+        setrlimit=setrlimit,
+    )
+    execute = Mock()
+    monkeypatch.setitem(sys.modules, "resource", resource)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(
+        sql_worker,
+        "sqlite3",
+        SimpleNamespace(connect=lambda _path: SimpleNamespace(execute=execute)),
+    )
+
+    if sqlite_available:
+        sql_worker._limit_memory()
+        execute.assert_called_once_with("PRAGMA hard_heap_limit=100663296")
+    else:
+        with pytest.raises(ValueError, match="address space limit rejected"):
+            sql_worker._limit_memory()
+        execute.assert_not_called()
+    setrlimit.assert_called_once_with(9, (256 * 1024 * 1024, 256 * 1024 * 1024))
 
 
 def test_memory_limit_and_subsequent_query(tmp_path: pathlib.Path):
