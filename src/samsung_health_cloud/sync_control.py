@@ -15,6 +15,8 @@ class _UnixConnection(http.client.HTTPConnection):
         self.path = str(path)
 
     def connect(self):
+        if not hasattr(socket, "AF_UNIX"):
+            raise OSError("Sync worker requires Unix stream socket support")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.path)

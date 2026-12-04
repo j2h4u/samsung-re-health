@@ -43,13 +43,13 @@ def atomic_binary_writer(path: Path) -> Iterator[BinaryIO]:
     fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = Path(temporary_name)
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as stream:
+            if os.name != "nt":
+                os.fchmod(stream.fileno(), 0o600)
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
-        path.chmod(0o600)
     finally:
         temporary.unlink(missing_ok=True)
 

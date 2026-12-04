@@ -11,10 +11,16 @@ def test_lexical_paths_preserve_unknown_user_and_reject_symlink(
 ) -> None:
     tmp_path = tmp_path.resolve()
     monkeypatch.chdir(tmp_path)
-    assert (
-        verify_no_symlink_components("~nonexistent-user-for-test/a/../b")
-        == tmp_path / "~nonexistent-user-for-test/b"
-    )
+
+    def missing_home(_path: Path) -> Path:
+        raise RuntimeError("user home unavailable")
+
+    with monkeypatch.context() as paths:
+        paths.setattr(Path, "expanduser", missing_home)
+        assert (
+            verify_no_symlink_components("~nonexistent-user-for-test/a/../b")
+            == tmp_path / "~nonexistent-user-for-test/b"
+        )
     (tmp_path / "real").mkdir()
     try:
         (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)

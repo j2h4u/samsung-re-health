@@ -9,6 +9,7 @@ from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list_registered_tools
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix socket protocol")
 @pytest.mark.parametrize(
     "reply, accepted",
     [

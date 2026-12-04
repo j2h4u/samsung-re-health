@@ -25,6 +25,8 @@ class _Connection(http.client.HTTPConnection):
         self.path = path
 
     def connect(self):
+        if not hasattr(socket, "AF_UNIX"):
+            raise OSError("CLI RPC requires Unix stream socket support")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(self.path)
 

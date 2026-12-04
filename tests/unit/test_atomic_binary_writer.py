@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,8 @@ def test_atomic_writer_publishes_private_file(tmp_path: Path) -> None:
         assert not path.exists()
 
     assert path.read_bytes() == b"new"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_export_rejects_symlink_while_catalog_replaces_it(tmp_path: Path) -> None:
