@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 DEVICE_PROFILE = "com.samsung.health.device_profile"
-_DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_DEVICE_ID = re.compile(r"[A-Za-z0-9_+/=-]{1,64}")
 _APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,47}")
 _MAX_APP_LENGTH = 255

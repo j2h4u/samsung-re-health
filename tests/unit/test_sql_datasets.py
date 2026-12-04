@@ -1756,7 +1756,7 @@ def test_source_attribution_across_streams_and_linked_sleep(tmp_path: pathlib.Pa
         '{"version":1,"schemas":{"com.samsung.health.weight":{"fields":[{"path":["body_fat"],"type":"float"}]}}}'
     )
     day = 1704067200000
-    phone, watch = "phone-identifier", "watch-identifier"
+    phone, watch = "phone+id/", "watch-identifier"
     cache.upsert_documents(
         DEVICE_PROFILE,
         [
