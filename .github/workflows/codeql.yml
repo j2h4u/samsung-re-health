@@ -28,38 +28,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Detect code scanning availability
-        id: code-scanning
+      - name: Check code scanning on private repositories
+        if: github.event.repository.private
+        id: private-code-scanning
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          if gh api "repos/${{ github.repository }}/code-scanning/alerts" >/dev/null 2>&1; then
-            echo "upload=always" >> "$GITHUB_OUTPUT"
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.repository.private }}" = "true" ]; then
-            echo "Code scanning is unavailable for this private repository; skipping CodeQL analysis."
-            echo "upload=never" >> "$GITHUB_OUTPUT"
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/code-scanning/alerts" >/dev/null 2>&1; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT" || exit 1
           else
-            echo "::error::Code scanning availability check failed for a public repository"
-            exit 1
+            echo "Code scanning is unavailable for this private repository; skipping CodeQL analysis."
           fi
 
-      - name: Skip unsupported CodeQL upload
-        if: steps.code-scanning.outputs.enabled != 'true'
-        run: echo "Code scanning is unavailable for this private repository; skipping CodeQL analysis."
-
+      # The public repository's alerts endpoint returns 404 until the first analysis.
       - name: Initialize CodeQL
-        if: steps.code-scanning.outputs.enabled == 'true'
+        if: "!github.event.repository.private || steps.private-code-scanning.outputs.enabled == 'true'"
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: python
           queries: security-extended
 
       - name: Perform CodeQL Analysis
-        if: steps.code-scanning.outputs.enabled == 'true'
+        if: "!github.event.repository.private || steps.private-code-scanning.outputs.enabled == 'true'"
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: "/language:python"
-          upload: ${{ steps.code-scanning.outputs.upload }}
+          upload: always

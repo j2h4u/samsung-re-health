@@ -103,11 +103,13 @@ class _Handler(BaseHTTPRequestHandler):
                 shutil.copyfileobj(stream, self.wfile)
 
 
-class _Server(socketserver.ThreadingUnixStreamServer):
-    daemon_threads = True
-
-
 def main() -> None:
+    if not hasattr(socketserver, "ThreadingUnixStreamServer"):
+        raise SystemExit("CLI RPC server requires Unix stream socket support")
+
+    class Server(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+
     path = Path(os.environ.get("SAMSUNG_HEALTH_CLI_SOCKET", DEFAULT_SOCKET))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     Path(path.parent).chmod(0o700)
@@ -115,7 +117,7 @@ def main() -> None:
     try:
         previous_umask = os.umask(0o177)
         try:
-            server = _Server(str(path), _Handler)
+            server = Server(str(path), _Handler)
         finally:
             os.umask(previous_umask)
         with server:

@@ -145,6 +145,14 @@ def test_rpc_copies_output_and_reports_exit_code(monkeypatch: pytest.MonkeyPatch
     assert handler.wfile.getvalue() == b"outerr"
 
 
+def test_rpc_server_exits_on_platform_without_unix_stream_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(cli_rpc.socketserver, "ThreadingUnixStreamServer", raising=False)
+    with pytest.raises(SystemExit, match="requires Unix stream socket support"):
+        cli_rpc.main()
+
+
 @pytest.mark.parametrize(
     ("errors", "expected"),
     [([], (0, 0, 0)), ([None, "unavailable: HTTP 404"], (0, 1, 0)), (["timeout"], (6, 0, 1))],
@@ -217,4 +225,4 @@ def test_cli_doctor_reports_local_prerequisites(
     result = account_operations.cli_doctor(master, state, cache)
     assert result["ok"] is available
     assert result["catalog_count"] == int(available)
-    assert result["health_state_mode"] == ("0o600" if available else None)
+    assert result["health_state_mode"] == (oct(state.stat().st_mode & 0o777) if available else None)
