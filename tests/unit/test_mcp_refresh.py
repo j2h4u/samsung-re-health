@@ -18,19 +18,11 @@ from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool, list
         (b"HTTP/1.0 202 OK\r\nContent-Length: 2\r\n\r\n{}", False),
     ],
 )
-def test_refresh_socket_protocol(tmp_path: pathlib.Path, reply: bytes, accepted: bool):
-    path = tmp_path / "request.sock"
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(path))
-    listener.listen()
-
-    def serve():
-        with listener, listener.accept()[0] as connection:
-            connection.recv(4096)
-            connection.sendall(reply)
-
-    thread = Thread(target=serve)
-    thread.start()
+def test_refresh_socket_protocol(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, reply: bytes, accepted: bool
+):
+    monkeypatch.chdir(tmp_path)
+    path = pathlib.Path("request.sock")
     cache = tmp_path / "cache.sqlite3"
     seed_published_catalog(cache)
     server = create_mcp_server(config=HealthConfig(cache_path=cache), sync_trigger_socket=path)
@@ -42,8 +34,20 @@ def test_refresh_socket_protocol(tmp_path: pathlib.Path, reply: bytes, accepted:
         "idempotentHint": False,
         "openWorldHint": True,
     }
-    result = invoke_tool(server, "sync_status", {"refresh": True})
-    thread.join()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        listener.settimeout(5)
+
+        def serve() -> None:
+            with listener.accept()[0] as connection:
+                connection.recv(4096)
+                connection.sendall(reply)
+
+        thread = Thread(target=serve)
+        thread.start()
+        result = invoke_tool(server, "sync_status", {"refresh": True})
+        thread.join()
     assert result["ok"] is accepted
     if accepted:
         data = result["data"]

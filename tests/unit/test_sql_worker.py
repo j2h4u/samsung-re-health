@@ -30,8 +30,9 @@ finally:
     db.close()
 """
     process = subprocess.run(  # noqa: S603 - Run the local SQLite heap-limit probe in a child.
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=12, check=True
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=12, check=False
     )
+    assert process.returncode == 0, process.stderr
     assert process.stdout == "limited\n"
 
     path = tmp_path / "health.sqlite3"

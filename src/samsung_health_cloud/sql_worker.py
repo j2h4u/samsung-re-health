@@ -77,7 +77,12 @@ def _limit_memory() -> sqlite3.Connection:
             limit = min(limit, soft)
         if hard != resource.RLIM_INFINITY:
             limit = min(limit, hard)
-        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+        except ValueError:
+            # Darwin can refuse a limit below the worker's existing virtual mappings.
+            if sys.platform != "darwin":
+                raise
     limiter = sqlite3.connect(":memory:")
     limiter.execute("PRAGMA hard_heap_limit=100663296")
     return limiter
