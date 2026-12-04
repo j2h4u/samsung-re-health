@@ -28,7 +28,7 @@ dependencies = [
 [project.optional-dependencies]
 mcp = [
     "anyio>=4.5",
-    "mcp==1.30.0",
+    "mcp==2.3.0",
     "starlette>=0.27; python_version < '3.14'",
     "starlette>=0.48.0; python_version >= '3.14'",
     "uvicorn>=0.31.1; sys_platform != 'emscripten'",
@@ -36,7 +36,7 @@ mcp = [
 dev = [
     "build",
     "jsonschema>=4.20",
-    "mcp==1.30.0",
+    "mcp==2.3.0",
     "pytest>=8.0",
     "ruff>=0.8.0",
     "tach==0.35.3",
