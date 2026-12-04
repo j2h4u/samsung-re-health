@@ -2,28 +2,16 @@ from __future__ import annotations
 
 import http.client
 import json
-import socket
 from pathlib import Path
 from typing import cast
+
+from .unix_http import UnixHTTPConnection
 
 _MAX_RESPONSE_BYTES = 65536
 
 
-class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path: str | Path):
-        super().__init__("localhost", timeout=2)
-        self.path = str(path)
-
-    def connect(self):
-        if not hasattr(socket, "AF_UNIX"):
-            raise OSError("Sync worker requires Unix stream socket support")
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(self.path)
-
-
 def request(path: str | Path, method: str, endpoint: str) -> dict[str, object]:
-    connection = _UnixConnection(path)
+    connection = UnixHTTPConnection(path, timeout=2)
     try:
         connection.request(method, endpoint)
         response = connection.getresponse()

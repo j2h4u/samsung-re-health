@@ -23,7 +23,6 @@ paths = [
     "login",
     "manifest_metadata",
     "samsung_health_cloud.child_process",
-    "samsung_health_cloud.cli_rpc",
     "samsung_health_cloud.constants",
     "samsung_health_cloud.crypto",
     "samsung_health_cloud.exceptions",
@@ -36,11 +35,19 @@ paths = [
     "samsung_health_cloud.schedule_store",
     "samsung_health_cloud.serialization",
     "samsung_health_cloud.stored_payloads",
-    "samsung_health_cloud.sync_control",
+    "samsung_health_cloud.unix_http",
     "smoke_wheel_mcp",
     "verify_privacy",
 ]
 depends_on = []
+
+[[modules]]
+path = "samsung_health_cloud.cli_rpc"
+depends_on = ["samsung_health_cloud.unix_http"]
+
+[[modules]]
+path = "samsung_health_cloud.sync_control"
+depends_on = ["samsung_health_cloud.unix_http"]
 
 [[modules]]
 path = "samsung_health_cloud.projection_limits"

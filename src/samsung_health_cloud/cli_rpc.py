@@ -15,24 +15,14 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import cast
 
+from .unix_http import UnixHTTPConnection
+
 DEFAULT_SOCKET = "/run/shmcp/admin/cli.sock"
 MAX_REQUEST = 65536
 
 
-class _Connection(http.client.HTTPConnection):
-    def __init__(self, path: str):
-        super().__init__("localhost")
-        self.path = path
-
-    def connect(self):
-        if not hasattr(socket, "AF_UNIX"):
-            raise OSError("CLI RPC requires Unix stream socket support")
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(self.path)
-
-
 def request(path: str, argv: list[str]) -> int:
-    connection = _Connection(path)
+    connection = UnixHTTPConnection(path, timeout=socket.getdefaulttimeout())
     try:
         body = json.dumps(argv).encode()
         if len(body) > MAX_REQUEST:
