@@ -207,8 +207,10 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
         ]
         == "total_score"
     )
-    assert _object(call("inventory", {"group": "Healthcare"}))["types"] == [WEIGHT]
-    assert _object(call("inventory", {"group": "Ungrouped"}))["types"] == ["unknown.type"]
+    assert _object(call("inventory", {"group": "Body measurements"}))["types"] == [WEIGHT]
+    assert _object(call("inventory", {"group": "Needs classification"}))["types"] == [
+        "unknown.type"
+    ]
     matches = _object(call("inventory", {"query": " BODY-fat "}))["matches"]
     assert _object(call("inventory", {"query": "Body—Fat"}))["matches"] == matches
     assert (
@@ -267,7 +269,80 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
         )["read_records"]
     )["available"]
     registry.unlink()
-    assert _object(_object(call("inventory", {}))["discovery"])["registry"] == "unavailable"
+    discovery = _object(_object(call("inventory", {}))["discovery"])
+    assert discovery["registry"] == "unavailable"
+    assert discovery["classification_complete"] is False
+
+
+def test_inventory_taxonomy_covers_published_schemas(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    from samsung_health_cloud import metric_discovery
+
+    path = tmp_path / "cache.sqlite3"
+    registry_only = "com.samsung.health.registry_only_fixture"
+    registry = path.parent / "metric-registry/registry.json"
+    registry.parent.mkdir()
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": {
+                    WEIGHT: {"schema_revision": 4, "manifest_version": 2, "fields": []},
+                    SCORE: {"schema_revision": 1, "fields": []},
+                    registry_only: {"fields": []},
+                },
+            }
+        )
+    )
+    server = create_mcp_server(HealthConfig(cache_path=path))
+
+    def call(args: dict[str, object]):
+        result = invoke_tool(server, "inventory", args)
+        assert result["ok"], result
+        return result["data"]
+
+    opened = _object(call({"manifest_id": WEIGHT}))
+    assert {
+        key: opened[key]
+        for key in ("manifest_id", "records", "group", "schema_revision", "manifest_version")
+    } == {
+        "manifest_id": WEIGHT,
+        "records": 0,
+        "group": "Body measurements",
+        "schema_revision": 4,
+        "manifest_version": 2,
+    }
+    assert _array(opened["measurement_forms"]) == []
+    registry_opened = _object(call({"manifest_id": registry_only}))
+    assert registry_opened["records"] == 0
+    assert registry_opened["group"] == "Needs classification"
+    assert _array(registry_opened["measurement_forms"]) == []
+
+    overview = _object(call({}))
+    discovery = _object(overview["discovery"])
+    groups = [_object(item)["name"] for item in _array(discovery["groups"])]
+    members = [
+        name
+        for group in groups
+        for name in _array(_object(call({"group": cast(str, group)}))["types"])
+    ]
+    assert len(members) == len(set(members)) == 3
+    assert set(members) == {WEIGHT, SCORE, registry_only}
+    assert discovery["classification_complete"] is False
+
+    monkeypatch.setitem(metric_discovery.GROUP_BY_MANIFEST, registry_only, "Health measurements")
+    assert _object(call({"manifest_id": registry_only}))["group"] == "Health measurements"
+    assert _object(_object(call({}))["discovery"])["classification_complete"] is True
+
+    monkeypatch.delitem(metric_discovery.GROUP_BY_MANIFEST, WEIGHT)
+    assert _object(call({"group": "Body measurements"}))["types"] == []
+    assert WEIGHT in _array(_object(call({"group": "Needs classification"}))["types"])
+    assert _object(_object(call({}))["discovery"])["classification_complete"] is False
+    registry.write_text(json.dumps({"version": 1, "schemas": {}}))
+    assert _object(_object(call({}))["discovery"])["classification_complete"] is False
+    registry.unlink()
+    assert _object(_object(call({}))["discovery"])["classification_complete"] is False
 
 
 def test_energy_score_components_are_discoverable_and_match_grouped_sql(tmp_path: pathlib.Path):
