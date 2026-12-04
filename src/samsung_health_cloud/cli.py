@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -57,6 +58,7 @@ from .models import DeviceProfile
 from .schedule_policy import SYNC_POLICY
 from .serialization import envelope, error_envelope, format_output
 from .state import HealthState, StateStore
+from .sync_control import connection_status
 from .sync_control import request as sync_request
 from .universal import resolve_manifest
 
@@ -518,16 +520,19 @@ def _online_export(
 
 def _dispatch_or_worker(args: CliArgs) -> tuple[object, int]:
     worker_socket = os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET")
-    if args.command == "sync-status" or (args.command == "sync" and worker_socket):
-        if not worker_socket:
-            raise UsageError("Sync worker socket is not configured")
+    if args.command == "sync-status":
+        status = None
+        if worker_socket:
+            with contextlib.suppress(OSError, ValueError):
+                status = sync_request(worker_socket, "GET", "/sync/status")
+        return {
+            **(status or {}),
+            "connection": connection_status(status, configured=bool(worker_socket)),
+        }, 0
+    if args.command == "sync" and worker_socket:
         _validate_worker_sync(args)
         try:
-            data = sync_request(
-                worker_socket,
-                "POST" if args.command == "sync" else "GET",
-                "/sync" if args.command == "sync" else "/sync/status",
-            )
+            data = sync_request(worker_socket, "POST", "/sync")
         except (OSError, ValueError) as exc:
             raise StateError("Sync worker is unavailable") from exc
         exit_code = 0
@@ -537,7 +542,7 @@ def _dispatch_or_worker(args: CliArgs) -> tuple[object, int]:
 
 
 def _validate_worker_sync(args: CliArgs) -> None:
-    if args.command == "sync" and (
+    if (
         args.force
         or not args.all_types
         or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)

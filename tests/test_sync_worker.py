@@ -200,6 +200,24 @@ def test_managed_cli_admits_and_rejects_unsupported_flags(
     assert len(calls) == 1
     assert cli.main(["sync-status"]) == 0
     assert calls[-1] == ("/private/socket", "GET", "/sync/status")
+    assert '"status": "pending"' in capsys.readouterr().out
+
+
+def test_cli_status_reports_worker_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    from samsung_health_cloud import cli
+
+    monkeypatch.setenv("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET", "/private/socket")
+
+    def unavailable(*_args: object) -> None:
+        raise OSError("private detail")
+
+    monkeypatch.setattr(cli, "sync_request", unavailable)
+    assert cli.main(["sync-status"]) == 0
+    output = capsys.readouterr().out
+    assert '"status": "worker_unavailable"' in output
+    assert "private detail" not in output
 
 
 def test_restart_recovers_same_run(tmp_path: Path):
@@ -246,7 +264,21 @@ def test_sync_outcomes(monkeypatch: pytest.MonkeyPatch):
         ),
         (
             {"failed_manifests": 1, "synced_manifests": 0, "skipped_fresh": 1, "errors": []},
+            "error",
+        ),
+        (
+            {
+                "failed_manifests": 1,
+                "synced_manifests": 0,
+                "skipped_fresh": 0,
+                "unavailable_manifests": 1,
+                "errors": [],
+            },
             "partial",
+        ),
+        (
+            {"failed_manifests": 0, "synced_manifests": 0, "skipped_fresh": 1, "errors": []},
+            "error",
         ),
         (
             {
@@ -263,6 +295,52 @@ def test_sync_outcomes(monkeypatch: pytest.MonkeyPatch):
             sync_worker, "synchronize", lambda *_args, result=result, **_kwargs: result
         )
         assert sync_worker._run_child("run")["outcome"] == expected
+
+
+@pytest.mark.parametrize(
+    "exc,reason",
+    [
+        (sync_worker.AuthenticationError("private"), "login_required"),
+        (sync_worker.NetworkError("private"), "cloud_unreachable"),
+    ],
+)
+def test_child_records_only_fixed_failure_evidence(
+    monkeypatch: pytest.MonkeyPatch, exc: Exception, reason: str
+):
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise exc
+
+    monkeypatch.setattr(sync_worker, "synchronize", fail)
+    result = sync_worker._run_child("run")
+    assert result == {"outcome": "error", "counts": {}, "failure_reason": reason}
+
+
+def test_stream_evidence_is_only_attached_to_complete_failures(monkeypatch: pytest.MonkeyPatch):
+    result = {
+        "failed_manifests": 1,
+        "synced_manifests": 0,
+        "skipped_fresh": 0,
+        "errors": [],
+        "failure_reason": "cloud_unreachable",
+    }
+    monkeypatch.setattr(sync_worker, "synchronize", lambda *_args, **_kwargs: result)
+    assert sync_worker._run_child("run")["failure_reason"] == "cloud_unreachable"
+    result["synced_manifests"] = 1
+    assert sync_worker._run_child("run")["failure_reason"] is None
+
+
+def test_fresh_skips_do_not_hide_connection_failure(monkeypatch: pytest.MonkeyPatch):
+    result = {
+        "failed_manifests": 3,
+        "synced_manifests": 0,
+        "skipped_fresh": 1,
+        "errors": [],
+        "failure_reason": "cloud_unreachable",
+    }
+    monkeypatch.setattr(sync_worker, "synchronize", lambda *_args, **_kwargs: result)
+    child = sync_worker._run_child("run")
+    assert child["outcome"] == "error"
+    assert child["failure_reason"] == "cloud_unreachable"
 
 
 def _success_sync(*_args: object, **_kwargs: object) -> dict[str, object]:

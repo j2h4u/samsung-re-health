@@ -255,7 +255,7 @@ class ToolContracts:
         # 6. sync_status
         self._register_tool(
             name="sync_status",
-            description="Inspect cache status and per-stream timestamps of the latest successful sync. Set refresh=true to request a background refresh; acceptance does not mean it has completed.",
+            description="Inspect sync freshness, Samsung Cloud connection, and steps to take after a failure. Set refresh=true to request a background refresh; acceptance does not mean it has completed.",
             input_schema={
                 "type": "object",
                 "properties": {"refresh": {"type": "boolean", "default": False}},

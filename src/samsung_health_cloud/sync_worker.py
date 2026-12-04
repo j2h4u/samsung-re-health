@@ -14,8 +14,9 @@ from typing import TypedDict, cast
 from . import ops_journal
 from .cache import HealthCache
 from .child_process import JobProcess
-from .cloud_operations import synchronize
+from .cloud_operations import SyncResult, synchronize
 from .config import HealthConfig
+from .exceptions import AuthenticationError, NetworkError
 from .file_lock import SidecarLock, verify_directory_security
 from .schedule_policy import SYNC_POLICY, CalendarSchedule
 from .schedule_store import Run, ScheduleStore
@@ -24,18 +25,41 @@ from .schedule_store import Run, ScheduleStore
 class WorkerResult(TypedDict):
     outcome: str
     counts: dict[str, int]
+    failure_reason: str | None
 
 
 def _run_child(run_id: str) -> WorkerResult:
-    result = synchronize(
-        HealthConfig(), all_types=True, max_download_mib=SYNC_POLICY.max_download_mib, run_id=run_id
-    )
+    try:
+        result = synchronize(
+            HealthConfig(),
+            all_types=True,
+            max_download_mib=SYNC_POLICY.max_download_mib,
+            run_id=run_id,
+        )
+    except (AuthenticationError, NetworkError) as exc:
+        reason = "login_required" if isinstance(exc, AuthenticationError) else "cloud_unreachable"
+        return {"outcome": "error", "counts": {}, "failure_reason": reason}
+    return _classify_result(result)
+
+
+def _sync_outcome(result: SyncResult) -> str:
     if any(error["error"] == "download budget exhausted" for error in result["errors"]):
-        outcome = "budget_exhausted"
-    elif result["failed_manifests"]:
-        outcome = "partial" if result["synced_manifests"] or result["skipped_fresh"] else "error"
-    else:
-        outcome = "success"
+        return "budget_exhausted"
+    if result["failed_manifests"]:
+        return (
+            "partial"
+            if result["synced_manifests"] or result.get("unavailable_manifests", 0)
+            else "error"
+        )
+    if result["skipped_fresh"] and not (
+        result["synced_manifests"] or result.get("unavailable_manifests", 0)
+    ):
+        return "error"
+    return "success"
+
+
+def _classify_result(result: SyncResult) -> WorkerResult:
+    outcome = _sync_outcome(result)
     values: dict[str, int | None] = {
         "streams_ok": result.get("synced_manifests"),
         "streams_failed": result.get("failed_manifests"),
@@ -48,16 +72,21 @@ def _run_child(run_id: str) -> WorkerResult:
         for name, value in values.items()
         if type(value) is int and 0 <= value <= 2**63 - 1
     }
-    return {"outcome": outcome, "counts": counts}
+    reason = result.get("failure_reason", "sync_failed") if outcome == "error" else None
+    return {"outcome": outcome, "counts": counts, "failure_reason": reason}
 
 
 def _finish(store: ScheduleStore, run_id: str, started: float, result: object) -> None:
     if isinstance(result, dict):
         result = cast(WorkerResult, result)
         outcome, counts = result["outcome"], result["counts"]
+        reason = result.get("failure_reason")
     else:
         outcome, counts = cast(str, result), {}
-    store.finish(run_id, outcome, datetime.now(UTC))
+        reason = "sync_failed"
+    if outcome == "error" and reason is None:
+        reason = "sync_failed"
+    store.finish(run_id, outcome, datetime.now(UTC), reason)
     journal_outcome = {"success": "ok", "partial": "partial", "budget_exhausted": "partial"}.get(
         outcome, "error"
     )

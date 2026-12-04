@@ -28,6 +28,7 @@ class Run:
     finished_at: datetime | None
     outcome: str | None
     phase: str | None
+    failure_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,10 @@ class ScheduleStatus:
     latest: Run | None
     last_success: datetime | None
     handled_slot: datetime | None
+    connection_failure_since: datetime | None
+    connection_failure_count: int
+    connection_failure_reason: str | None
+    connection_failure_last_at: datetime | None
 
 
 def _run(row: sqlite3.Row | None) -> Run | None:
@@ -49,6 +54,7 @@ def _run(row: sqlite3.Row | None) -> Run | None:
         _datetime(cast(str | None, row["finished_at"])),
         cast(str | None, row["outcome"]),
         cast(str | None, row["phase"]),
+        cast(str | None, row["failure_reason"]),
     )
 
 
@@ -71,6 +77,21 @@ class ScheduleStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(job)
                     WHERE state IN ('pending', 'running');
             """)
+            db.execute("BEGIN IMMEDIATE")
+            run_columns = cast(list[sqlite3.Row], db.execute("PRAGMA table_info(runs)").fetchall())
+            if "failure_reason" not in {row["name"] for row in run_columns}:
+                db.execute("ALTER TABLE runs ADD COLUMN failure_reason TEXT")
+            schedule_columns = cast(
+                list[sqlite3.Row], db.execute("PRAGMA table_info(schedules)").fetchall()
+            )
+            if "connection_failure_since" not in {row["name"] for row in schedule_columns}:
+                db.execute("ALTER TABLE schedules ADD COLUMN connection_failure_since TEXT")
+                db.execute(
+                    "ALTER TABLE schedules ADD COLUMN connection_failure_count INTEGER NOT NULL DEFAULT 0"
+                )
+            if "connection_failure_reason" not in {row["name"] for row in schedule_columns}:
+                db.execute("ALTER TABLE schedules ADD COLUMN connection_failure_reason TEXT")
+                db.execute("ALTER TABLE schedules ADD COLUMN connection_failure_last_at TEXT")
             db.execute("INSERT OR IGNORE INTO schedules(job) VALUES (?)", (job,))
 
     @contextmanager
@@ -142,20 +163,37 @@ class ScheduleStore:
             if result.rowcount != 1:
                 raise ValueError("run is not running")
 
-    def finish(self, run_id: str, outcome: str, now: datetime) -> Run:
+    def finish(
+        self, run_id: str, outcome: str, now: datetime, failure_reason: str | None = None
+    ) -> Run:
         if outcome not in {"success", "partial", "error", "timeout", "budget_exhausted"}:
             raise ValueError("invalid outcome")
+        if failure_reason not in {None, "login_required", "cloud_unreachable", "sync_failed"}:
+            raise ValueError("invalid failure reason")
         finished = _stamp(now)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             result = db.execute(
-                "UPDATE runs SET state='finished', outcome=?, finished_at=? WHERE job=? AND id=? AND state='running'",
-                (outcome, finished, self.job, run_id),
+                "UPDATE runs SET state='finished', outcome=?, finished_at=?, failure_reason=? WHERE job=? AND id=? AND state='running'",
+                (outcome, finished, failure_reason, self.job, run_id),
             )
             if result.rowcount != 1:
                 raise ValueError("run is not running")
             if outcome == "success":
                 db.execute("UPDATE schedules SET last_success=? WHERE job=?", (finished, self.job))
+            if outcome == "error" and failure_reason in {"login_required", "cloud_unreachable"}:
+                db.execute(
+                    "UPDATE schedules SET connection_failure_since=COALESCE(connection_failure_since, ?), "
+                    "connection_failure_count=connection_failure_count+1, "
+                    "connection_failure_reason=?, connection_failure_last_at=? WHERE job=?",
+                    (finished, failure_reason, finished, self.job),
+                )
+            elif outcome in {"success", "partial", "budget_exhausted"}:
+                db.execute(
+                    "UPDATE schedules SET connection_failure_since=NULL, connection_failure_count=0, "
+                    "connection_failure_reason=NULL, connection_failure_last_at=NULL WHERE job=?",
+                    (self.job,),
+                )
             db.execute(
                 "DELETE FROM runs WHERE job=? AND state='finished' AND id<>?", (self.job, run_id)
             )
@@ -200,4 +238,8 @@ class ScheduleStore:
                 _run(latest),
                 _datetime(cast(str | None, state["last_success"])),
                 _datetime(cast(str | None, state["handled_slot"])),
+                _datetime(cast(str | None, state["connection_failure_since"])),
+                cast(int, state["connection_failure_count"]),
+                cast(str | None, state["connection_failure_reason"]),
+                _datetime(cast(str | None, state["connection_failure_last_at"])),
             )

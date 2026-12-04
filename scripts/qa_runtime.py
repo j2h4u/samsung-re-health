@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import cast
@@ -106,6 +107,41 @@ def render_compose(compose: list[str], env: dict[str, str]) -> dict[str, object]
     return mapping(cast("object", json.loads(rendered.stdout)))
 
 
+def wait_for_health(project: str, expected: str, env: dict[str, str]) -> None:
+    deadline = time.monotonic() + 20
+    observed = ""
+    while time.monotonic() < deadline:
+        observed = subprocess.check_output(
+            ["docker", "inspect", "--format", "{{.State.Health.Status}}", project],
+            env=env,
+            text=True,
+            timeout=5,
+        ).strip()
+        if observed == expected:
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"Expected Docker health {expected}, observed {observed}")
+
+
+def exercise_cloud_health(compose: list[str], project: str, env: dict[str, str]) -> None:
+    command = [*compose, "exec", "-T", "--user", "1000:1000", "samsung-health", "python", "-c"]
+    cases = (
+        ("error", "20", "healthy"),
+        ("error", "0", "unhealthy"),
+        ("timeout", "0", "unhealthy"),
+        ("partial", "0", "healthy"),
+    )
+    for outcome, minutes_ago, expected in cases:
+        subprocess.run(
+            [*command, SET_SYNC_RESULT, outcome, minutes_ago], cwd=ROOT, env=env, check=True
+        )
+        if minutes_ago == "20":
+            time.sleep(4)  # Let Docker run its 1-second check three times after the first failure.
+        wait_for_health(project, expected, env)
+        subprocess.run([*command, EXERCISE, expected], cwd=ROOT, env=env, check=True)
+    print("Docker tolerated one cloud failure, detected a sustained outage, and recovered")
+
+
 def main() -> None:
     project = f"samsung-health-qa-{uuid.uuid4().hex}"
     env = {
@@ -122,6 +158,7 @@ def main() -> None:
         base = ["docker", "compose", "--env-file", "/dev/null"]
         source_config = render_compose([*base, "-f", str(ROOT / "compose.yaml")], env)
         service = mapping(mapping(source_config["services"])["samsung-health"])
+        mapping(service["healthcheck"])["interval"] = "1s"
         service.update(
             {
                 "container_name": project,
@@ -165,11 +202,10 @@ def main() -> None:
                     "--user",
                     "root",
                     "--entrypoint",
-                    "/bin/sh",
+                    "python",
                     "samsung-health",
                     "-c",
-                    'chown 1000:1000 "$@" && chmod 700 "$@"',
-                    "init",
+                    INIT_FIXTURE,
                     *directories,
                 ],
                 cwd=ROOT,
@@ -182,22 +218,7 @@ def main() -> None:
                 env=env,
                 check=True,
             )
-            subprocess.run(
-                [
-                    *compose,
-                    "exec",
-                    "-T",
-                    "--user",
-                    "1000:1000",
-                    "samsung-health",
-                    "python",
-                    "-c",
-                    EXERCISE,
-                ],
-                cwd=ROOT,
-                env=env,
-                check=True,
-            )
+            exercise_cloud_health(compose, project, env)
             subprocess.run(
                 [
                     *compose,
@@ -235,11 +256,51 @@ def main() -> None:
                 )
 
 
+INIT_FIXTURE = r"""
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from samsung_health_cloud.schedule_store import ScheduleStore
+
+for name in sys.argv[1:]:
+    os.chown(name, 1000, 1000)
+    os.chmod(name, 0o700)
+os.setgid(1000)
+os.setuid(1000)
+store = ScheduleStore(Path('/run/samsung-health-sync/schedule.sqlite3'))
+now = datetime.now(UTC)
+# Keep the worker idle during the synthetic sync attempts.
+run = store.admit(now, slot=now + timedelta(hours=1))
+assert run is not None
+store.claim(now)
+store.finish(run.id, 'success', now)
+"""
+
+
+SET_SYNC_RESULT = r"""
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+from samsung_health_cloud.schedule_store import ScheduleStore
+
+store = ScheduleStore(Path('/run/samsung-health-sync/schedule.sqlite3'))
+outcome = sys.argv[1]
+now = datetime.now(UTC) - timedelta(minutes=int(sys.argv[2]))
+run_id = uuid4().hex
+with store._connect() as db:
+    stamp = now.isoformat(timespec='microseconds')
+    db.execute("INSERT INTO runs(job,id,state,requested_at,started_at) VALUES ('sync',?,'running',?,?)",
+               (run_id, stamp, stamp))
+store.finish(run_id, outcome, now, 'cloud_unreachable' if outcome == 'error' else None)
+"""
+
+
 EXERCISE = r"""
-import json
+import sys
 from contextlib import closing
 from pathlib import Path
-from typing import cast
 import httpx
 from samsung_health_cloud.cache import HealthCache
 
@@ -248,7 +309,14 @@ manifest = 'com.samsung.health.heart_rate'
 with closing(cache._connect()) as db, db:
     db.execute('INSERT OR REPLACE INTO manifests VALUES (?, 1, 1, "")', (manifest,))
 cache.upsert_documents(manifest, [{'data': {'datauuid': 'synthetic-qa', 'start_time': 1700000000000, 'heart_rate': 73}}])
+expected = sys.argv[1]
+transport = httpx.HTTPTransport(uds='/run/shmcp/mcp/mcp.sock')
+with httpx.Client(transport=transport, trust_env=False, timeout=8) as local:
+    health = local.get('http://localhost/healthz')
+    assert health.status_code == (503 if expected == 'unhealthy' else 200), health.text
+    assert health.json()['status'] == expected, health.text
 with httpx.Client(base_url='http://127.0.0.1', headers={'Host': 'samsung-health', 'Accept': 'application/json, text/event-stream'}, trust_env=False, timeout=10) as client:
+    assert client.get('/healthz').status_code == 404
     def request(method, params):
         response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
         response.raise_for_status()
@@ -256,6 +324,9 @@ with httpx.Client(base_url='http://127.0.0.1', headers={'Host': 'samsung-health'
     assert request('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'qa', 'version': '1'}})['serverInfo']['name'] == 'samsung-re-health'
     tools = {tool['name'] for tool in request('tools/list', {})['tools']}
     assert {'status', 'read_records', 'sync_status'} <= tools
+    result = request('tools/call', {'name': 'sync_status', 'arguments': {}})
+    connection = result['structuredContent']['connection']
+    assert not result['isError'] and connection['persistent_failure'] == (expected == 'unhealthy'), connection
     result = request('tools/call', {'name': 'read_records', 'arguments': {'manifest_id': 'heart_rate', 'limit': 1}})
     assert not result['isError'], result
     records = result['structuredContent']['records']

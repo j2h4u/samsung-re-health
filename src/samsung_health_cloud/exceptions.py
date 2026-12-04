@@ -13,6 +13,10 @@ class AuthenticationError(SamsungHealthError):
     """Raised when authentication fails, credentials are missing, or tokens are expired."""
 
 
+class MissingFileError(SamsungHealthError, FileNotFoundError):
+    """A required local file is absent."""
+
+
 class NetworkError(SamsungHealthError):
     """Raised when remote communication with Samsung Cloud endpoints fails."""
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlparse
 
-from .auth import SamsungHealthCloudError
+from .auth import AuthenticationError, SamsungHealthCloudError
 from .file_lock import secure_read_file
 
 __all__ = [
@@ -176,7 +176,10 @@ def validate_master_state_v1(payload: dict[str, object]) -> MasterCredentials:
 def load_master_credentials(path: Path) -> MasterCredentials:
     """Read and validate Samsung master credentials from disk with fail-closed security checks."""
     lock_path = path.with_name(f"{path.name}.lock")
-    content = secure_read_file(path, sidecar_lock_path=lock_path, require_private=True)
+    try:
+        content = secure_read_file(path, sidecar_lock_path=lock_path, require_private=True)
+    except FileNotFoundError as exc:
+        raise AuthenticationError("Samsung master account is missing") from exc
     try:
         payload = cast("object", json.loads(content))
     except ValueError as exc:

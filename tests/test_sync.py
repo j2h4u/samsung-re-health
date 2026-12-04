@@ -6,6 +6,7 @@ import pytest
 
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.catalog import ManifestInfo
+from samsung_health_cloud.exceptions import DocumentRequestError, NetworkError
 from samsung_health_cloud.sync import CacheSynchronizer, SyncResult
 from samsung_health_cloud.sync_pages import PageClient
 
@@ -27,6 +28,62 @@ class FakeDataClient:
 
     def list_events(self, **kwargs: object) -> dict[str, object]:
         return self.list_documents(**kwargs)
+
+
+def test_cloud_server_failure_is_classified_without_error_details(tmp_path: Path):
+    class FailingClient(FakeDataClient):
+        def list_documents(self, **_kwargs: object) -> dict[str, object]:
+            raise DocumentRequestError(503)
+
+    result = CacheSynchronizer(
+        HealthCache(tmp_path / "health.sqlite3"), FailingClient(), cloud_authorization="private"
+    ).sync([MANIFEST], force=True)
+    assert result.get("failure_reason") == "cloud_unreachable"
+    assert result["failed_manifests"] == 1
+    assert "private" not in str(result)
+
+
+@pytest.mark.parametrize("successful_first", [False, True])
+def test_sync_stops_after_consecutive_connection_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successful_first: bool
+):
+    cache = HealthCache(tmp_path / "health.sqlite3")
+    sync = CacheSynchronizer(cache, FakeDataClient(), cloud_authorization="test")
+    manifests = [ManifestInfo(f"com.samsung.health.test_{i}", 1, 1) for i in range(8)]
+    calls: list[str] = []
+
+    def attempt(manifest: ManifestInfo, result: SyncResult) -> None:
+        calls.append(manifest.manifest_id)
+        if successful_first and len(calls) == 1:
+            result["synced_manifests"] += 1
+            return
+        raise NetworkError("private")
+
+    monkeypatch.setattr(sync, "_sync_stream", attempt)
+    result = sync.sync(manifests, force=True)
+    assert len(calls) == 3 + int(successful_first)
+    assert result["failed_manifests"] == 3
+    assert result["synced_manifests"] == int(successful_first)
+    assert result.get("failure_reason") == "cloud_unreachable"
+    assert "private" not in str(result)
+
+
+def test_not_found_response_resets_connection_failure_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sync = CacheSynchronizer(
+        HealthCache(tmp_path / "health.sqlite3"), FakeDataClient(), cloud_authorization="test"
+    )
+    manifests = [ManifestInfo(f"com.samsung.health.test_{i}", 1, 1) for i in range(6)]
+    statuses = iter([503, 503, 404, 503, 503, 404])
+
+    def attempt(_manifest: ManifestInfo, _result: SyncResult) -> None:
+        raise DocumentRequestError(next(statuses))
+
+    monkeypatch.setattr(sync, "_sync_stream", attempt)
+    result = sync.sync(manifests, force=True)
+    assert result["failed_manifests"] == 4
+    assert result["unavailable_manifests"] == 2
 
 
 def test_snapshot_events_resume_and_keep_legacy_records(tmp_path: Path):

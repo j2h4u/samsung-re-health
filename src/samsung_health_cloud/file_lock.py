@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, TypedDict
 
-from .exceptions import SamsungHealthCloudError
+from .exceptions import MissingFileError, SamsungHealthCloudError
 
 try:
     import fcntl as _fcntl
@@ -303,10 +303,10 @@ def secure_read_file(
 
     verify_directory_security(path.parent, create_if_missing=False)
 
-    if not path.exists():
-        raise SamsungHealthCloudError(f"file does not exist: {path}")
     if path.is_symlink():
         raise SamsungHealthCloudError(f"symlinks are forbidden: {path}")
+    if not path.exists():
+        raise MissingFileError(f"file does not exist: {path}")
 
     flags = os.O_RDONLY
     if hasattr(os, "O_NOFOLLOW"):
@@ -316,6 +316,8 @@ def secure_read_file(
 
     try:
         fd = os.open(path, flags)
+    except FileNotFoundError as exc:
+        raise MissingFileError(f"file does not exist: {path}") from exc
     except OSError as exc:
         raise SamsungHealthCloudError(f"unable to securely open file: {path}") from exc
 

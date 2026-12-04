@@ -96,3 +96,63 @@ def test_empty_claim_does_not_wait_for_writer(tmp_path: pathlib.Path):
         writer.execute("BEGIN IMMEDIATE")
         future = executor.submit(store.claim, datetime.now(UTC))
         assert future.result(timeout=1) is None
+
+
+def test_existing_database_migrates_and_persists_failure_reason(tmp_path: pathlib.Path):
+    path = tmp_path / "old.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE schedules(job TEXT PRIMARY KEY, handled_slot TEXT, last_success TEXT);
+            CREATE TABLE runs(job TEXT NOT NULL, id TEXT PRIMARY KEY, state TEXT NOT NULL,
+                requested_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, outcome TEXT, phase TEXT);
+            INSERT INTO schedules VALUES ('sync', NULL, NULL);
+            INSERT INTO runs VALUES ('sync', 'old', 'finished', '2026-01-01T00:00:00+00:00',
+                NULL, '2026-01-01T00:00:00+00:00', 'error', NULL);
+        """)
+    store = ScheduleStore(path)
+    old_latest = store.status().latest
+    assert old_latest is not None
+    assert old_latest.failure_reason is None
+    assert store.status().connection_failure_since is None
+    assert store.status().connection_failure_count == 0
+    now = datetime.now(UTC)
+    run = store.admit(now)
+    assert run is not None
+    store.claim(now)
+    store.finish(run.id, "error", now, "login_required")
+    latest = ScheduleStore(path).status().latest
+    assert latest is not None and latest.failure_reason == "login_required"
+
+
+def test_connection_failure_streak_survives_restart_and_resets(tmp_path: pathlib.Path):
+    path = tmp_path / "streak.sqlite3"
+    now = datetime.now(UTC)
+    for index, (outcome, reason, count, since_index, last_index, expected_reason) in enumerate(
+        [
+            ("error", "cloud_unreachable", 1, 0, 0, "cloud_unreachable"),
+            ("error", "cloud_unreachable", 2, 0, 1, "cloud_unreachable"),
+            ("error", "login_required", 3, 0, 2, "login_required"),
+            ("timeout", "sync_failed", 3, 0, 2, "login_required"),
+            ("error", "sync_failed", 3, 0, 2, "login_required"),
+            ("partial", None, 0, None, None, None),
+            ("error", "cloud_unreachable", 1, 6, 6, "cloud_unreachable"),
+            ("budget_exhausted", None, 0, None, None, None),
+            ("error", "login_required", 1, 8, 8, "login_required"),
+            ("success", None, 0, None, None, None),
+        ]
+    ):
+        store = ScheduleStore(path)
+        finished = now + timedelta(minutes=index)
+        run = store.admit(finished)
+        assert run is not None
+        store.claim(finished)
+        store.finish(run.id, outcome, finished, reason)
+        status = ScheduleStore(path).status()
+        assert status.connection_failure_count == count
+        assert status.connection_failure_since == (
+            now + timedelta(minutes=since_index) if since_index is not None else None
+        )
+        assert status.connection_failure_last_at == (
+            now + timedelta(minutes=last_index) if last_index is not None else None
+        )
+        assert status.connection_failure_reason == expected_reason

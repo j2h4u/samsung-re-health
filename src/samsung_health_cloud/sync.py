@@ -3,18 +3,28 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Iterable
+from http import HTTPStatus
 from typing import NotRequired, TypedDict, cast
 
 from . import ops_journal
 from .auth import SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
-from .exceptions import DownloadBudgetExceeded, DuplicateSnapshotCursor, SavedSnapshotCursorRejected
+from .exceptions import (
+    DocumentRequestError,
+    DownloadBudgetExceeded,
+    DuplicateSnapshotCursor,
+    NetworkError,
+    SavedSnapshotCursorRejected,
+)
 from .file_lock import SidecarLock
 from .sync_pages import EventPage as EventPage
 from .sync_pages import InvalidSyncPage as InvalidSyncPage
 from .sync_pages import PageClient, event_pages, snapshot_pages
 from .sync_pages import SnapshotPage as SnapshotPage
+
+_HTTP_SERVER_ERROR_END = 600
+_CONSECUTIVE_CONNECTION_FAILURE_LIMIT = 3
 
 
 class SyncError(TypedDict):
@@ -34,6 +44,7 @@ class SyncResult(TypedDict):
     pruned_records: int
     errors: list[SyncError]
     downloaded_bytes: NotRequired[int]
+    failure_reason: NotRequired[str]
 
 
 class _ManifestField(TypedDict, total=False):
@@ -60,6 +71,23 @@ def _sync_error_message(exc: SamsungHealthCloudError) -> str:
     if isinstance(exc, InvalidSyncPage):
         return "invalid cloud sync page"
     return "SamsungHealthCloudError: sync failed"
+
+
+def _record_failure_reason(result: SyncResult, reason: str) -> None:
+    if result.get("failure_reason", reason) != reason:
+        reason = "sync_failed"
+    result["failure_reason"] = reason
+
+
+def _emit_budget_exhausted(exc: SamsungHealthCloudError, run_id: str, manifest_id: str) -> None:
+    if isinstance(exc, DownloadBudgetExceeded):
+        ops_journal.emit(
+            "sync",
+            "budget_exhausted",
+            run_id=run_id,
+            outcome="error",
+            **_manifest_field(manifest_id),
+        )
 
 
 class CacheSynchronizer:
@@ -182,6 +210,43 @@ class CacheSynchronizer:
         result["failed_manifests"] += 1
         result["errors"].append({"manifest_id": manifest.manifest_id, "error": message})
 
+    def _record_unavailable(self, manifest: ManifestInfo, result: SyncResult, now: int) -> None:
+        self.cache.mark_synced(
+            manifest.manifest_id,
+            schema_revision=manifest.schema_revision,
+            synced_at=now,
+            record_count=self.cache.total_records(manifest.manifest_id),
+            error="unavailable: HTTP 404",
+        )
+        result["unavailable_manifests"] += 1
+
+    def _record_cloud_failure(
+        self,
+        exc: SamsungHealthCloudError,
+        manifest: ManifestInfo,
+        result: SyncResult,
+        now: int,
+        connection_failures: int,
+    ) -> tuple[int, bool]:
+        reason = (
+            "cloud_unreachable"
+            if isinstance(exc, NetworkError)
+            or (
+                isinstance(exc, DocumentRequestError)
+                and HTTPStatus.INTERNAL_SERVER_ERROR <= exc.status_code < _HTTP_SERVER_ERROR_END
+            )
+            else "sync_failed"
+        )
+        connection_failures = connection_failures + 1 if reason == "cloud_unreachable" else 0
+        _record_failure_reason(result, reason)
+        self._record_failure(manifest, result, now, _sync_error_message(exc))
+        if isinstance(exc, DownloadBudgetExceeded):
+            return connection_failures, True
+        if connection_failures >= _CONSECUTIVE_CONNECTION_FAILURE_LIMIT:
+            result["failure_reason"] = "cloud_unreachable"
+            return connection_failures, True
+        return connection_failures, False
+
     def _is_fresh(
         self, manifest: ManifestInfo, status: dict[str, object], now: int, max_age_ms: int
     ) -> bool:
@@ -214,6 +279,7 @@ class CacheSynchronizer:
             "errors": [],
         }
         now = self.now_ms()
+        connection_failures = 0
         for manifest in manifests:
             safe_manifest = _manifest_field(manifest.manifest_id)
             stream_started = time.monotonic()
@@ -234,32 +300,22 @@ class CacheSynchronizer:
                     self.cache.begin_sync(manifest.manifest_id, manifest.schema_revision)
                     self._sync_stream(manifest, result)
                     stream_outcome = "ok"
+                    connection_failures = 0
                 except SamsungHealthCloudError as exc:
                     if _unavailable(exc):
-                        message = "unavailable: HTTP 404"
-                        self.cache.mark_synced(
-                            manifest.manifest_id,
-                            schema_revision=manifest.schema_revision,
-                            synced_at=now,
-                            record_count=self.cache.total_records(manifest.manifest_id),
-                            error=message,
-                        )
-                        result["unavailable_manifests"] += 1
+                        connection_failures = 0
+                        self._record_unavailable(manifest, result, now)
                         stream_outcome = "skipped"
                         continue
-                    budget_exhausted = isinstance(exc, DownloadBudgetExceeded)
-                    message = _sync_error_message(exc)
-                    self._record_failure(manifest, result, now, message)
-                    if budget_exhausted:
-                        ops_journal.emit(
-                            "sync",
-                            "budget_exhausted",
-                            run_id=run_id,
-                            outcome="error",
-                            **safe_manifest,
-                        )
+                    connection_failures, stop = self._record_cloud_failure(
+                        exc, manifest, result, now, connection_failures
+                    )
+                    _emit_budget_exhausted(exc, run_id, manifest.manifest_id)
+                    if stop:
                         break
                 except Exception as exc:  # noqa: BLE001 - Isolate failures and omit request details.
+                    connection_failures = 0
+                    result["failure_reason"] = "sync_failed"
                     message = f"{type(exc).__name__}: sync failed"
                     self._record_failure(manifest, result, now, message)
             except (KeyboardInterrupt, SystemExit):
