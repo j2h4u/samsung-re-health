@@ -13,7 +13,7 @@ def test_data_client_only_issues_get_requests():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_methods.append(request.method)
-        assert request.url.host.endswith("samsungcloud.com")
+        assert request.url.host == "api.samsungcloud.com"
         assert request.method == "GET"
         return httpx.Response(200, json={"documents": [], "nextPageToken": None})
 
