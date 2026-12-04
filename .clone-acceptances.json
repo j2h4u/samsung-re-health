@@ -164,6 +164,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "2c9f9ac575028b4922ee112877196ec1bb906ac2b4bc713689ef157c4a35dda0",
+      "count": 1,
+      "reason": "The field privacy vocabulary and lists of Samsung manifest IDs have separate data and responsibilities. The clone detector matched string list syntax."
+    },
+    {
+      "detector": "jscpd",
       "identity": "34320f55eaf8bba5af54c66a61ef54928d67c8e372bfbd368338c38a6bddc16e",
       "count": 1,
       "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.max_power, exercise.mean_power, exercise.max_rpm. These name separate metrics/fields on their respective records."
@@ -491,6 +497,12 @@
       "identity": "a022bb9646124555c7a3452df32539ea4a4ad0688c7fac84eabed40565b94fde",
       "count": 1,
       "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.start_time, exercise.end_time, exercise.duration. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "a1c05204fda96630a3e1044b306158872adea6b2bbe0282a3d9dd3fad5b48642",
+      "count": 1,
+      "reason": "The two ranges declare different manifest IDs in distinct groups of the same taxonomy. They contain no duplicated behavior."
     },
     {
       "detector": "jscpd",

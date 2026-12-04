@@ -10,10 +10,10 @@ from .catalog import ManifestInfo
 from .exceptions import SamsungHealthCloudError, UsageError
 from .metric_definitions import Registry, load_registry
 from .metric_discovery import (
-    GROUPS,
     _field_presence,
     field_detail,
     group_for,
+    group_names,
     measurement_forms,
     normalize,
     overview,
@@ -93,28 +93,44 @@ def discovery_inventory(
     with cache.publication_lock():
         if any(value is not None for value in (group, query, field)):
             return discover(cache, cache_path, allow_records, request)
+        if manifest_id:
+            return _inventory_detail(cache, cache_path, allow_records, manifest_id)
+        result = cast("dict[str, object]", inventory(cache, manifest_id))
+        result["discovery"] = discover(cache, cache_path, allow_records)
+        return result
+
+
+def _inventory_detail(
+    cache: HealthCache, cache_path: Path, allow_records: bool, manifest_id: str
+) -> dict[str, object]:
+    schemas, _ = load_registry(cache_path)
+    if manifest_id in schemas:
+        result = cache.manifest_inventory(manifest_id)
+    else:
         try:
             result = cast("dict[str, object]", inventory(cache, manifest_id))
         except SamsungHealthCloudError:
-            if not (allow_records and manifest_id and cache.total_records(manifest_id)):
+            if not (allow_records and cache.total_records(manifest_id)):
                 raise
             result = cache.manifest_inventory(manifest_id)
-        if manifest_id:
-            result["measurement_forms"] = measurement_forms(
-                cast("str", result["manifest_id"]), allow_records, load_registry(cache_path)[0]
-            )
-            if allow_records:
-                from .sql_datasets import sql_datasets
+    name = cast("str", result["manifest_id"])
+    if name in schemas:
+        schema = schemas[name]
+        result.update(
+            group=group_for(name),
+            schema_revision=schema.get("schema_revision"),
+            manifest_version=schema.get("manifest_version"),
+            declared_fields=[".".join(field.get("path", [])) for field in schema.get("fields", [])],
+        )
+    result["measurement_forms"] = measurement_forms(name, allow_records, schemas)
+    if allow_records:
+        from .sql_datasets import sql_datasets
 
-                result["sql_tables"] = [
-                    dataset.describe()
-                    for dataset in sql_datasets(
-                        cache, cache_path, manifest_id=cast("str", result["manifest_id"])
-                    ).values()
-                ]
-        else:
-            result["discovery"] = discover(cache, cache_path, allow_records)
-        return result
+        result["sql_tables"] = [
+            dataset.describe()
+            for dataset in sql_datasets(cache, cache_path, manifest_id=name).values()
+        ]
+    return result
 
 
 def _validate_discovery_mode(
@@ -170,9 +186,7 @@ def discover(
 
 
 def _discover_group(schemas: Registry, status: str, group: str) -> dict[str, object]:
-    selected = next(
-        (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
-    )
+    selected = next((name for name in group_names() if normalize(name) == normalize(group)), None)
     if selected is None:
         raise UsageError("unknown metric group")
     return {

@@ -46,49 +46,137 @@ from .samsung_field_dictionary import (
 from .scale_catalog import scales
 from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VALUES, SEMANTICS
 
-GROUPS = {
-    "Activity": [
-        CARDIO_DAILY,
-        CARDIO,
-        "com.samsung.health.exercise",
-        "com.samsung.health.floors_climbed",
-        "com.samsung.health.step_count",
-        "com.samsung.shealth.step_daily_trend",
-        "com.samsung.shealth.activity.day_summary",
-        "com.samsung.shealth.active_calories.goal",
-    ],
-    "Food intake": [
-        "com.samsung.health.nutrition",
-        "com.samsung.health.water_intake",
-        "com.samsung.health.caffeine_intake",
-    ],
-    "Rest": [
+PENDING_GROUP = "Needs classification"
+_GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
+    "Sleep": (
         "com.samsung.health.sleep",
         "com.samsung.health.sleep_stage",
-        "com.samsung.shealth.sleep_goal",
-        SLEEP_COACHING_SESSION,
         SLEEP_COACHING_MISSION,
+        SLEEP_COACHING_SESSION,
+        "com.samsung.shealth.sleep",
+        "com.samsung.shealth.sleep_combined",
+        "com.samsung.shealth.sleep_goal",
+        "com.samsung.shealth.sleep_raw_data",
+        "com.samsung.shealth.sleep_snoring",
+    ),
+    "Activity and training": (
+        "com.samsung.health.exercise",
+        "com.samsung.health.floors_climbed",
+        "com.samsung.health.movement",
+        "com.samsung.health.step_count",
+        "com.samsung.shealth.active_calories.goal",
+        "com.samsung.shealth.activity.daily_goal",
+        "com.samsung.shealth.activity.day_summary",
+        "com.samsung.shealth.activity.goal",
+        "com.samsung.shealth.activity_level",
+        "com.samsung.shealth.calories_burned",
+        "com.samsung.shealth.calories_burned.details",
+        "com.samsung.shealth.dynamic_active_time.goal",
+        "com.samsung.shealth.exercise",
+        "com.samsung.shealth.exercise.custom_exercise",
+        "com.samsung.shealth.exercise.extension",
+        "com.samsung.shealth.exercise.hr_zone",
+        "com.samsung.shealth.exercise.hr_zone.settings",
+        "com.samsung.shealth.exercise.max_heart_rate",
+        "com.samsung.shealth.exercise.periodization_training_program",
+        "com.samsung.shealth.exercise.periodization_training_schedule",
+        "com.samsung.shealth.exercise.photo",
+        "com.samsung.shealth.exercise.route",
+        "com.samsung.shealth.exercise.weather",
+        "com.samsung.shealth.step_daily_trend",
+        "com.samsung.shealth.tracker.floors_day_summary",
+        "com.samsung.shealth.tracker.pedometer_day_summary",
+        "com.samsung.shealth.tracker.pedometer_recommendation",
+        "com.samsung.shealth.tracker.pedometer_step_count",
+        CARDIO,
+        CARDIO_DAILY,
+        "com.samsung.shealth.training_load.goal",
+    ),
+    "Recovery": (
+        "com.samsung.health.hrv",
+        "com.samsung.shealth.alerted_stress",
+        "com.samsung.shealth.breathing",
+        "com.samsung.shealth.exercise.recovery_heart_rate",
+        "com.samsung.shealth.insight.message_notification",
+        "com.samsung.shealth.insight_message",
+        "com.samsung.shealth.mood",
+        "com.samsung.shealth.stress",
+        "com.samsung.shealth.stress.histogram",
+        "com.samsung.shealth.vitality.nap_data",
+        ENERGY_SCORE,
         VITALS,
-    ],
-    "Healthcare": [
-        "com.samsung.health.weight",
+    ),
+    "Body measurements": (
         "com.samsung.health.height",
-        "com.samsung.health.heart_rate",
+        "com.samsung.health.weight",
+        "com.samsung.shealth.body_composition_goal",
+    ),
+    "Nutrition": (
+        "com.samsung.health.caffeine_intake",
+        "com.samsung.health.food_info",
+        "com.samsung.health.food_intake",
+        "com.samsung.health.nutrition",
+        "com.samsung.health.water_intake",
+        "com.samsung.shealth.food_favorite",
+        "com.samsung.shealth.food_frequent",
+        "com.samsung.shealth.food_goal",
+    ),
+    "Health measurements": (
+        "com.samsung.health.advanced_glycation_endproduct",
+        "com.samsung.health.advanced_glycation_endproduct.raw",
+        "com.samsung.health.antioxidant",
         "com.samsung.health.blood_glucose",
         "com.samsung.health.blood_pressure",
         "com.samsung.health.body_temperature",
+        "com.samsung.health.ecg",
+        "com.samsung.health.electrocardiogram",
+        "com.samsung.health.heart_rate",
         "com.samsung.health.oxygen_saturation",
+        "com.samsung.health.oxygen_saturation.raw",
+        "com.samsung.health.respiratory_rate",
         "com.samsung.health.skin_temperature",
-    ],
-    "Score": [
-        "com.samsung.shealth.vitality_score",
+        "com.samsung.shealth.alerted_heart_rate",
+        "com.samsung.shealth.blood_pressure",
+        "com.samsung.shealth.cycle.daily_temperature.raw",
+        "com.samsung.shealth.cycle.prediction",
+        "com.samsung.shealth.mean_arterial_pressure",
+        "com.samsung.shealth.tracker.heart_rate",
+        "com.samsung.shealth.tracker.oxygen_saturation",
+        HEART_HEALTH_SCORE,
+    ),
+    "Fitness": (
+        "com.samsung.shealth.best_records",
         FITNESS_INDEX,
         FITNESS_MISSION,
-        HEART_HEALTH_SCORE,
-    ],
-    "User profile": ["com.samsung.health.user_profile"],
+        "com.samsung.shealth.rewards",
+        "com.samsung.shealth.badge",
+    ),
+    "Profile and settings": (
+        "com.samsung.health.device_profile",
+        "com.samsung.health.user_profile",
+        "com.samsung.shealth.goal",
+        "com.samsung.shealth.goal_history",
+        "com.samsung.shealth.goal_type",
+        "com.samsung.shealth.permission",
+        "com.samsung.shealth.preferences",
+        "com.samsung.shealth.report",
+        "com.samsung.shealth.service_preferences",
+        "com.samsung.shealth.shm_device",
+        "com.samsung.shealth.social.public_challenge",
+        "com.samsung.shealth.social.public_challenge.extra",
+        "com.samsung.shealth.social.public_challenge.history",
+    ),
+    "Technical": (
+        "com.samsung.shealth.hsp.references",
+        "com.samsung.shealth.social.service_status",
+    ),
 }
-GROUP_SOURCE = "https://developer.samsung.com/health/data/migration-guide/overview.html"
+GROUP_BY_MANIFEST = {
+    manifest: group for group, members in _GROUP_MEMBERS.items() for manifest in members
+}
+if len(GROUP_BY_MANIFEST) != sum(map(len, _GROUP_MEMBERS.values())):
+    raise ValueError("each Samsung schema must have a single primary group")
+GROUP_SOURCE = "samsung-re-health"
 BODY_FAT_SOURCE = "https://developer.samsung.com/health/data/api-reference/-shd/com.samsung.android.sdk.health.data.request/-data-type/-body-composition-type/index.html"
 ENERGY_SOURCE = "https://developer.samsung.com/health/data/api-reference/-shd/com.samsung.android.sdk.health.data.request/-data-type/-energy-score-type/index.html"
 
@@ -178,44 +266,57 @@ def normalize(value: str) -> str:
     return re.sub(r"[\W_]+", " ", value.casefold()).strip()
 
 
+def group_names() -> tuple[str, ...]:
+    return (*_GROUP_MEMBERS, PENDING_GROUP)
+
+
 def group_for(name: str) -> str:
-    return next((group for group, ids in GROUPS.items() if name in ids), "Ungrouped")
+    return GROUP_BY_MANIFEST.get(name, PENDING_GROUP)
+
+
+def _group_examples(group: str, schemas: Registry, local: set[str]) -> list[dict[str, object]]:
+    candidates = {
+        "Activity and training": ("com.samsung.health.exercise", "distance"),
+        "Nutrition": ("com.samsung.health.nutrition", "calorie"),
+        "Sleep": ("com.samsung.health.sleep_stage", "stage"),
+        "Body measurements": ("com.samsung.health.weight", "body_fat"),
+        "Recovery": (ENERGY_SCORE, "total_score"),
+    }
+    candidate = candidates.get(group)
+    if (
+        candidate
+        and candidate[0] in schemas
+        and any(
+            item.get("path") == [candidate[1]] for item in schemas[candidate[0]].get("fields", [])
+        )
+    ):
+        name, field = candidate
+        return [{"manifest_id": name, "field": field, "stream_has_local_records": name in local}]
+    return []
 
 
 def overview(schemas: Registry, status: str, local: set[str]) -> dict[str, object]:
+    grouped: dict[str, list[str]] = {group: [] for group in group_names()}
+    for name in schemas:
+        grouped[group_for(name)].append(name)
     groups: list[dict[str, object]] = []
-    for group in [*GROUPS, "Ungrouped"]:
-        names = sorted(name for name in schemas if group_for(name) == group)
-        candidates = {
-            "Activity": ("com.samsung.health.exercise", "distance"),
-            "Food intake": ("com.samsung.health.nutrition", "calorie"),
-            "Rest": ("com.samsung.health.sleep_stage", "stage"),
-            "Healthcare": ("com.samsung.health.weight", "body_fat"),
-            "Score": (ENERGY_SCORE, "total_score"),
-        }
-        examples: list[dict[str, object]] = []
-        candidate = candidates.get(group)
-        if (
-            candidate
-            and candidate[0] in schemas
-            and any(
-                item.get("path") == [candidate[1]]
-                for item in schemas[candidate[0]].get("fields", [])
-            )
-        ):
-            name, field = candidate
-            examples.append(
-                {"manifest_id": name, "field": field, "stream_has_local_records": name in local}
-            )
+    for group, names in grouped.items():
         groups.append(
             {
                 "name": group,
                 "types": len(names),
                 "local_types": sum(n in local for n in names),
-                "examples": examples,
+                "examples": _group_examples(group, schemas, local),
             }
         )
-    return {"registry": status, "group_source": GROUP_SOURCE, "groups": groups}
+    return {
+        "registry": status,
+        "group_source": GROUP_SOURCE,
+        "groups": groups,
+        "classification_complete": status == "available"
+        and bool(schemas)
+        and not grouped[PENDING_GROUP],
+    }
 
 
 def _search_terms(name: str, path: str, texts: list[str]) -> None:
