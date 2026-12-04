@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, cast
 
 from . import ops_journal
 from .exceptions import SamsungHealthError
@@ -13,7 +14,35 @@ from .mcp_context import call_run_id, call_stats
 from .mcp_tools import create_mcp_server, invoke_tool, list_registered_tools
 
 if TYPE_CHECKING:
+    from mcp.types import CallToolRequest, ServerResult
+    from starlette.applications import Starlette
+    from starlette.types import Receive, Scope, Send
+
     from .mcp_tools import SamsungHealthMcpServer
+
+
+def _call_remote_tool(
+    backend_socket: str,
+    _server: SamsungHealthMcpServer,
+    name: str,
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    import httpx
+
+    try:
+        with httpx.Client(
+            transport=httpx.HTTPTransport(uds=backend_socket),
+            timeout=httpx.Timeout(600, connect=3),
+        ) as client:
+            response = client.post(
+                "http://localhost/tool", json={"name": name, "arguments": arguments}
+            )
+            response.raise_for_status()
+            return cast(dict[str, object], response.json())
+    except (httpx.HTTPError, ValueError):
+        from .serialization import error_envelope
+
+        return error_envelope("internal_error", "An internal error occurred during tool execution.")
 
 
 def build_sdk_server(mcp_server: SamsungHealthMcpServer):
@@ -27,29 +56,9 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
     official = Server("samsung-re-health", version="0.7.2")
     backend_socket = os.environ.get("SAMSUNG_HEALTH_MCP_SOCKET")
 
-    def call_remote_tool(_server, name, arguments):
-        import httpx
-
-        try:
-            with httpx.Client(
-                transport=httpx.HTTPTransport(uds=backend_socket),
-                timeout=httpx.Timeout(600, connect=3),
-            ) as client:
-                response = client.post(
-                    "http://localhost/tool", json={"name": name, "arguments": arguments}
-                )
-                response.raise_for_status()
-                return response.json()
-        except (httpx.HTTPError, ValueError):
-            from .serialization import error_envelope
-
-            return error_envelope(
-                "internal_error", "An internal error occurred during tool execution."
-            )
-
     sync_limiter = CapacityLimiter(1)
     query_limiter = CapacityLimiter(1)
-    tool_invoker = call_remote_tool if backend_socket else invoke_tool
+    tool_invoker = partial(_call_remote_tool, backend_socket) if backend_socket else invoke_tool
 
     @official.list_tools()
     async def handle_list_tools() -> list[Tool]:
@@ -57,14 +66,14 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
             Tool(
                 name=tool["name"],
                 description=tool["description"],
-                inputSchema=tool["inputSchema"],
+                inputSchema=cast(dict[str, object], tool["inputSchema"]),
                 annotations=ToolAnnotations(**tool["annotations"]),
             )
             for tool in list_registered_tools(mcp_server)
         ]
 
     @official.call_tool(validate_input=True)
-    async def handle_call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+    async def handle_call_tool(name: str, arguments: dict[str, object]) -> CallToolResult:
         result = await to_thread.run_sync(
             tool_invoker,
             mcp_server,
@@ -79,13 +88,15 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
         payload = result.get("data") if result["ok"] else result["error"]
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
-            structuredContent=payload if isinstance(payload, dict) else None,
+            structuredContent=cast(dict[str, object], payload)
+            if isinstance(payload, dict)
+            else None,
             isError=not result["ok"],
         )
 
     sdk_handler = official.request_handlers[CallToolRequest]
 
-    async def logged_call(req):
+    async def logged_call(req: CallToolRequest) -> ServerResult:
         name = req.params.name
         if not mcp_server.tools.has_tool(name) or not ops_journal.configured():
             return await sdk_handler(req)
@@ -95,8 +106,8 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
         stats_token = call_stats.set(stats)
         start = time.monotonic()
         outcome = "cancelled"
-        fields = {"tool": name}
-        arguments = req.params.arguments or {}
+        fields: dict[str, str] = {"tool": name}
+        arguments = cast(dict[str, object], req.params.arguments or {})
         group_by = arguments.get("group_by")
         if (
             name == "analyze"
@@ -106,7 +117,7 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
             fields["group_by"] = group_by
         try:
             result = await sdk_handler(req)
-            outcome = "error" if result.root.isError else "ok"
+            outcome = "error" if cast(CallToolResult, result.root).isError else "ok"
             return result
         except Exception:
             outcome = "error"
@@ -171,12 +182,12 @@ def run_http_server(
     )
 
     @asynccontextmanager
-    async def lifespan(_app):
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         async with manager.run():
             yield
 
     class McpEndpoint:
-        async def __call__(self, scope, receive, send):
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
             await manager.handle_request(scope, receive, send)
 
     app = Starlette(routes=[Route("/mcp", McpEndpoint())], lifespan=lifespan)

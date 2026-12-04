@@ -1,16 +1,21 @@
 import base64
 import gzip
 import json
+import pathlib
 import time
+from contextlib import closing
 from datetime import datetime
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from samsung_health_cloud import SamsungHealthLocalClient
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.config import HealthConfig
 from samsung_health_cloud.exceptions import SamsungHealthCloudError
 from samsung_health_cloud.health_sql import query
+from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 from samsung_health_cloud.metric_forms import (
     EXERCISE,
     FITNESS_MISSION,
@@ -19,19 +24,36 @@ from samsung_health_cloud.metric_forms import (
     STRESS,
 )
 from samsung_health_cloud.samsung_field_dictionary import FIELD_DICTIONARY, myotest_field_path
-from samsung_health_cloud.sql_datasets import dataset_rows, sql_datasets
+from samsung_health_cloud.sql_datasets import DatasetRowsOptions, dataset_rows, sql_datasets
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
 
 
-def packed(value):
+def obj(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return cast(dict[str, object], value)
+
+
+def items(value: object) -> list[dict[str, object]]:
+    assert isinstance(value, list)
+    return [obj(item) for item in cast(list[object], value)]
+
+
+def add_schemas(path: pathlib.Path, schemas: dict[str, object]) -> None:
+    registry = path.parent / "metric-registry" / "registry.json"
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"]).update(schemas)
+    registry.write_text(json.dumps(data))
+
+
+def packed(value: object) -> str:
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
 
-def setup_cache(tmp_path):
+def setup_cache(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite"
     cache = HealthCache(path)
     daily = "com.samsung.shealth.vitality_score"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(STRESS,), (EXERCISE,), (daily,)]
         )
@@ -56,11 +78,11 @@ def setup_cache(tmp_path):
     return cache, path, daily
 
 
-def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_path):
+def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_path: pathlib.Path):
     path = tmp_path / "cache.sqlite"
     cache = HealthCache(path)
     active, retired = "example.active", "example.retired"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (active,))
     cache.upsert_documents(
         retired,
@@ -79,21 +101,23 @@ def test_raw_streams_include_persisted_and_untimed_records_without_registry(tmp_
     with dataset_rows(
         cache,
         (raw[retired],),
-        since_ms=150,
-        until_ms=250,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=150,
+            until_ms=250,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = list(rows[raw[retired].name])
-    assert {(row[1], row[2], json.loads(row[3])["score"]) for row in result} == {
+    assert {(row[1], row[2], json.loads(cast(str, row[3]))["score"]) for row in result} == {
         (100, 200, 8),
         (None, None, 9),
     }
     assert "private" not in str(result)
 
 
-def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path):
+def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     day = 1704067200000
     cache.upsert_documents(
@@ -107,11 +131,13 @@ def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 2,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 2,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         items = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -126,7 +152,7 @@ def test_exercise_type_preserves_custom_and_unknown_codes(tmp_path):
     }
 
 
-def test_catalog_and_grouped_points(tmp_path):
+def test_catalog_and_grouped_points(tmp_path: pathlib.Path):
     cache, path, daily = setup_cache(tmp_path)
     t = 1704067200000
     cache.upsert_documents(
@@ -169,11 +195,13 @@ def test_catalog_and_grouped_points(tmp_path):
     with dataset_rows(
         cache,
         selected,
-        since_ms=t,
-        until_ms=t + 10,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t + 10,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         stress = [
             dict(zip((c.name for c in selected[0].columns), row, strict=True))
@@ -193,7 +221,7 @@ def test_catalog_and_grouped_points(tmp_path):
     assert exercise[0]["workout_id"] == exercise[0]["record_id"]
 
 
-def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_path):
+def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_path: pathlib.Path):
     cache, path, daily = setup_cache(tmp_path)
     day = 1704067200000
     cache.upsert_documents(daily, [{"data": {"datauuid": "a", "day_time": day, "total_score": 80}}])
@@ -203,11 +231,13 @@ def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_pa
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         cache.upsert_documents(
             daily, [{"data": {"datauuid": "b", "day_time": day, "total_score": 90}}]
@@ -215,7 +245,7 @@ def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_pa
         assert [row[1:] for row in rows[dataset.name]] == [("2024-01-01", 80)]
 
 
-def test_unreadable_and_budget(tmp_path, monkeypatch):
+def test_unreadable_and_budget(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     cache, path, _ = setup_cache(tmp_path)
     t = 1704067200000
     cache.upsert_documents(STRESS, [{"data": {"start_time": t, "binning_data": "bad"}}])
@@ -224,11 +254,13 @@ def test_unreadable_and_budget(tmp_path, monkeypatch):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable=errors,
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable=errors,
+        ),
     ) as rows:
         assert list(rows[dataset.name]) == []
     assert errors == {"stress_points": 1}
@@ -238,17 +270,21 @@ def test_unreadable_and_budget(tmp_path, monkeypatch):
         dataset_rows(
             cache,
             (dataset,),
-            since_ms=t,
-            until_ms=t,
-            timezone=ZoneInfo("UTC"),
-            deadline=time.monotonic() + 5,
-            unreadable={},
+            DatasetRowsOptions(
+                since_ms=t,
+                until_ms=t,
+                timezone=ZoneInfo("UTC"),
+                deadline=time.monotonic() + 5,
+                unreadable={},
+            ),
         ) as rows,
     ):
         list(rows[dataset.name])
 
 
-def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
+def test_myotest_candidates_window_and_budget(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     cache, path, _ = setup_cache(tmp_path)
     t = 1704067200000
     payload = packed(
@@ -270,16 +306,19 @@ def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
             ]
         }
     )
-    docs = [{"data": {"datauuid": f"empty-{i}", "start_time": t}} for i in range(10)]
-    docs += [
+    docs: list[dict[str, object]] = [
+        {"data": {"datauuid": f"empty-{i}", "start_time": t}} for i in range(10)
+    ]
+    additional_docs: list[dict[str, object]] = [
         {"data": {"datauuid": "null", "start_time": t, "additional_internal": None}},
         {"data": {"datauuid": "valid", "start_time": t, "additional_internal": payload}},
         {"data": {"datauuid": "bad", "start_time": t, "additional_internal": 1}},
         {"data": {"datauuid": "outside", "start_time": t + 1, "additional_internal": "bad"}},
         {"data": {"datauuid": "broken", "start_time": t, "additional_internal": "bad"}},
     ]
+    docs.extend(additional_docs)
     cache.upsert_documents(EXERCISE, docs)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("UPDATE documents SET envelope_json = '{' WHERE document_id = 'broken'")
     monkeypatch.setattr("samsung_health_cloud.sql_datasets.MAX_DOCUMENTS", 3)
     dataset = sql_datasets(cache, path)["running_dynamics_points"]
@@ -287,11 +326,13 @@ def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable=errors,
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable=errors,
+        ),
     ) as rows:
         result = list(rows[dataset.name])
     columns = [column.name for column in dataset.columns]
@@ -305,17 +346,21 @@ def test_myotest_candidates_window_and_budget(tmp_path, monkeypatch):
         dataset_rows(
             cache,
             (dataset,),
-            since_ms=t,
-            until_ms=t,
-            timezone=ZoneInfo("UTC"),
-            deadline=time.monotonic() + 5,
-            unreadable={},
+            DatasetRowsOptions(
+                since_ms=t,
+                until_ms=t,
+                timezone=ZoneInfo("UTC"),
+                deadline=time.monotonic() + 5,
+                unreadable={},
+            ),
         ) as rows,
     ):
         list(rows[dataset.name])
 
 
-def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
+def test_myotest_sql_self_join_decodes_workout_once(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     from samsung_health_cloud import myotest_source
 
     cache, path, _ = setup_cache(tmp_path)
@@ -349,7 +394,9 @@ def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
     original = myotest_source.project_myotest_workout
     calls = []
 
-    def project(source):
+    def project(
+        source: object,
+    ) -> tuple[list[myotest_source.MyotestPoint], list[myotest_source.MyotestSeries]]:
         calls.append(source)
         return original(source)
 
@@ -358,11 +405,13 @@ def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=deadline,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=deadline,
+            unreadable={},
+        ),
     ) as rows:
         result = execute_sql(
             "SELECT a.data_type, a.normalized_value, b.value_unit FROM running_dynamics_points a "
@@ -378,7 +427,9 @@ def test_myotest_sql_self_join_decodes_workout_once(tmp_path, monkeypatch):
     assert calls == [payload]
 
 
-def test_myotest_sql_groups_new_dictionary_metric_without_schema_change(tmp_path, monkeypatch):
+def test_myotest_sql_groups_new_dictionary_metric_without_schema_change(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     cache, path, _ = setup_cache(tmp_path)
     t = 1704067200000
     series = [
@@ -432,13 +483,13 @@ def test_myotest_sql_groups_new_dictionary_metric_without_schema_change(tmp_path
     assert not before.get("unreadable_records") and not after.get("unreadable_records")
 
 
-def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
+def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     sleep = "com.samsung.health.sleep"
     stage = "com.samsung.health.sleep_stage"
     movement = "com.samsung.health.movement"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(sleep,), (stage,), (movement,)]
         )
@@ -490,11 +541,13 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
     with dataset_rows(
         cache,
         selected,
-        since_ms=t + 10,
-        until_ms=t + 20,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 10,
+            until_ms=t + 20,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = [
             [dict(zip((c.name for c in ds.columns), row, strict=True)) for row in rows[ds.name]]
@@ -505,7 +558,10 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
     assert result[1][0]["duration_ms"] == 10
     assert result[1][0]["stage"] == 40003
     assert (
-        next(c for c in selected[1].columns if c.name == "stage").describe()["enum"][40003]
+        cast(
+            dict[int, str],
+            next(c for c in selected[1].columns if c.name == "stage").describe()["enum"],
+        )[40003]
         == "deep"
     )
     assert "secret-sleep" not in str(result)
@@ -513,29 +569,31 @@ def test_sleep_and_movement_intervals_overlap_and_preserve_types(tmp_path):
     assert result[2][0]["end_time_ms"] == t + 10
 
 
-def test_explicit_enum_is_a_typed_scalar(tmp_path):
+def test_explicit_enum_is_a_typed_scalar(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.health.antioxidant"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][manifest] = {"fields": [{"path": ["level"], "type": "int"}]}
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"])[manifest] = {"fields": [{"path": ["level"], "type": "int"}]}
     registry.write_text(json.dumps(data))
     cache.upsert_documents(manifest, [{"data": {"datauuid": "a", "start_time": t, "level": 2}}])
     dataset = sql_datasets(cache, path)["com_samsung_health_antioxidant_scalars"]
     column = next(c for c in dataset.columns if c.name == "level")
     assert column.sql_type == "INTEGER"
-    assert column.describe()["enum"][2] == "adequate"
+    assert cast(dict[int, str], column.describe()["enum"])[2] == "adequate"
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         assert (
             dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))[
@@ -545,20 +603,20 @@ def test_explicit_enum_is_a_typed_scalar(tmp_path):
         )
 
 
-def test_sql_only_fields_and_stress_event_interval(tmp_path):
+def test_sql_only_fields_and_stress_event_interval(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     activity = "com.samsung.shealth.activity_level"
     zone = "com.samsung.shealth.exercise.hr_zone"
     stress = "com.samsung.shealth.alerted_stress"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')", [(activity,), (zone,), (stress,)]
         )
     registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][activity] = {"fields": [{"path": ["activity_level"], "type": "int"}]}
-    data["schemas"][zone] = {
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"])[activity] = {"fields": [{"path": ["activity_level"], "type": "int"}]}
+    obj(data["schemas"])[zone] = {
         "fields": [
             {"path": [name], "type": "int"}
             for name in ("max_hr_custom", "max_hr_auto", "at", "ant", "control_status")
@@ -593,25 +651,27 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path):
         "ant",
     }
     activity_code = next(c for c in selected[0].columns if c.name == "activity_level")
-    assert activity_code.describe()["enum"][180004] == "active"
+    assert cast(dict[int, str], activity_code.describe()["enum"])[180004] == "active"
     assert "sleep_id" not in {c.name for c in selected[2].columns}
     with dataset_rows(
         cache,
         selected,
-        since_ms=t + 10,
-        until_ms=t + 10,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 10,
+            until_ms=t + 10,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
-        assert list(rows[selected[2].name])[0][3] == 20
+        assert next(iter(rows[selected[2].name]))[3] == 20
 
 
-def test_exercise_zone_settings_preserve_activity_type(tmp_path):
+def test_exercise_zone_settings_preserve_activity_type(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.exercise.hr_zone.settings"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(EXERCISE, [{"data": {"datauuid": "1002", "start_time": t}}])
     cache.upsert_documents(
@@ -651,11 +711,13 @@ def test_exercise_zone_settings_preserve_activity_type(tmp_path):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         result = list(rows[dataset.name])
     running = next(row for row in result if row[-1] == 2)
@@ -666,13 +728,13 @@ def test_exercise_zone_settings_preserve_activity_type(tmp_path):
     assert "workout_id" not in {c.name for c in dataset.columns}
 
 
-def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_path):
+def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     best = "com.samsung.shealth.best_records"
     coaching = "com.samsung.shealth.program.sleep_coaching.session"
     photo = "com.samsung.shealth.exercise.photo"
     mood = "com.samsung.shealth.mood"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')",
             [(m,) for m in (best, coaching, photo, mood)],
@@ -744,30 +806,33 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
         datasets[n]
         for n in ("best_records", "sleep_coaching_sessions", "exercise_photos", "mood_entries")
     )
-    tz = ZoneInfo("America/Los_Angeles")
-    start = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
+    start = int(datetime(2024, 1, 1, tzinfo=ZoneInfo("America/Los_Angeles")).timestamp() * 1000)
     with dataset_rows(
         cache,
         selected,
-        since_ms=day,
-        until_ms=day + 1000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 1000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
-        best_row = list(rows["best_records"])[0]
-        photo_row = list(rows["exercise_photos"])[0]
-        mood_row = list(rows["mood_entries"])[0]
+        best_row = next(iter(rows["best_records"]))
+        photo_row = next(iter(rows["exercise_photos"]))
+        mood_row = next(iter(rows["mood_entries"]))
     with dataset_rows(
         cache,
         selected,
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=ZoneInfo("America/Los_Angeles"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
-        coaching_row = list(rows["sleep_coaching_sessions"])[0]
+        coaching_row = next(iter(rows["sleep_coaching_sessions"]))
     assert best_row[1:6] == (day + 100, "2024-01-01", 2, 3, 42)
     assert photo_row[1] == best_row[-1] and photo_row[2:] == (day + 200, "2024-01-01", 1)
     assert coaching_row[1:] == ("2024-01-01", "2024-01-02", 1, 4, None, None, None, None)
@@ -784,9 +849,11 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
     )
 
 
-def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(tmp_path):
+def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(
+    tmp_path: pathlib.Path,
+):
     cache, path, _ = setup_cache(tmp_path)
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany(
             "INSERT INTO manifests VALUES (?, 1, 1, '')",
             [(SLEEP_COACHING_SESSION,), (SLEEP_COACHING_MISSION,)],
@@ -832,11 +899,13 @@ def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(tmp
     with dataset_rows(
         cache,
         (sessions, missions),
-        since_ms=since,
-        until_ms=since + 86400000 - 1,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=since,
+            until_ms=since + 86400000 - 1,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         (session,) = rows[sessions.name]
         results = list(rows[missions.name])
@@ -846,7 +915,7 @@ def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(tmp
     assert "private-session" not in str(results)
 
 
-def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
+def test_fitness_mission_uses_source_week_and_local_day(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     field = "strength_time_target"
     registry = path.parent / "metric-registry/registry.json"
@@ -865,7 +934,7 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
             }
         )
     )
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (FITNESS_MISSION,))
     tz = ZoneInfo("Asia/Almaty")
     since = int(datetime(2024, 1, 1, tzinfo=tz).timestamp() * 1000)
@@ -892,11 +961,13 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=since,
-        until_ms=since + 86400000 - 1,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=since,
+            until_ms=since + 86400000 - 1,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         assert sorted(row[1:] for row in rows[table.name]) == [
             (since, "2024-01-01", 45, "W01-2024"),
@@ -904,10 +975,10 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path):
         ]
 
 
-def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
+def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.cycle.prediction"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     day = 1704067200000
     cache.upsert_documents(
@@ -933,11 +1004,13 @@ def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=start,
-        until_ms=start + 86_399_999,
-        timezone=tz,
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=start,
+            until_ms=start + 86_399_999,
+            timezone=tz,
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
     assert row["menstruation_start_day"] == "2024-01-01"
@@ -948,10 +1021,10 @@ def test_cycle_predictions_use_utc_calendar_day_and_hide_metadata(tmp_path):
     assert "private-cycle" not in str(row) and "secret" not in str(row)
 
 
-def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
+def test_route_scalars_use_save_time_and_hide_private_route(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.exercise.route"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     t = 1704067200000
     cache.upsert_documents(
@@ -975,11 +1048,13 @@ def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
     with dataset_rows(
         cache,
         (dataset,),
-        since_ms=t,
-        until_ms=t,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t,
+            until_ms=t,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in dataset.columns), next(rows[dataset.name]), strict=True))
     assert row["saved_at_ms"] == t and row["distance"] == 1234 and row["duration"] == 5000
@@ -987,11 +1062,11 @@ def test_route_scalars_use_save_time_and_hide_private_route(tmp_path):
     assert "private" not in str(row) and "secret" not in str(row)
 
 
-def test_alerted_heart_rate_intervals_and_outside_points(tmp_path):
+def test_alerted_heart_rate_intervals_and_outside_points(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.alerted_heart_rate"
     t = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     cache.upsert_documents(
         manifest,
@@ -1027,11 +1102,13 @@ def test_alerted_heart_rate_intervals_and_outside_points(tmp_path):
     with dataset_rows(
         cache,
         (interval,),
-        since_ms=t + 5,
-        until_ms=t + 5,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 5,
+            until_ms=t + 5,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in interval.columns), next(rows[interval.name]), strict=True))
     assert (row["threshold"], row["heart_rate"], row["min"], row["max"], row["alert_type"]) == (
@@ -1044,25 +1121,27 @@ def test_alerted_heart_rate_intervals_and_outside_points(tmp_path):
     with dataset_rows(
         cache,
         (points,),
-        since_ms=t + 100,
-        until_ms=t + 100,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=t + 100,
+            until_ms=t + 100,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in points.columns), next(rows[points.name]), strict=True))
     assert (row["time_ms"], row["end_time_ms"], row["heart_rate"]) == (t + 100, t + 110, 112)
 
 
-def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
+def test_calorie_components_preserve_zero_and_samsung_day(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.shealth.calories_burned"
     day = 1704067200000
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][manifest] = {
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"])[manifest] = {
         "fields": [
             {"path": [field], "type": "float"}
             for field in ("active_calorie", "rest_calorie", "tef_calorie")
@@ -1089,11 +1168,13 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86399999,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86399999,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1112,7 +1193,7 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path):
     )
 
 
-def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
+def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path: pathlib.Path):
     from samsung_health_cloud import SamsungHealthLocalClient
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
@@ -1130,11 +1211,13 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
         "floors_target": "count",
         "move_hourly_target": "count",
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][manifest] = {"fields": [{"path": [field], "type": "float"} for field in units]}
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"])[manifest] = {
+        "fields": [{"path": [field], "type": "float"} for field in units]
+    }
     registry.write_text(json.dumps(data))
     day = 1704067200000
     cache.upsert_documents(
@@ -1152,7 +1235,9 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
     config = HealthConfig(cache_path=path, timezone="UTC")
     server = create_mcp_server(config, allow_records=True)
     for field, unit in units.items():
-        detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+        detail = obj(
+            invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+        )
         assert detail["unit"] == unit
         assert detail["grouped_analysis_supported"]
     table = sql_datasets(cache, path)["com_samsung_shealth_activity_day_summary_scalars"]
@@ -1160,11 +1245,13 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86399999,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86399999,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
     assert row["day"] == "2024-01-01"
@@ -1175,12 +1262,11 @@ def test_daily_activity_fields_have_source_units_and_preserve_day(tmp_path):
                 manifest, field=field, since="2024-01-01", until="2024-01-01", group_by="day"
             )
             assert result["unit"] == unit
-            assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, index)]
+            assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, index)]
 
 
-def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
+def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path: pathlib.Path):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud import SamsungHealthLocalClient
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
@@ -1189,7 +1275,7 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.activity.day_summary"
     field = "extra_data.hourlyDataList.moveHourly"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     instant = 1704132000000
     cache.upsert_documents(
@@ -1222,7 +1308,9 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
     )
     config = HealthConfig(cache_path=path, timezone="Asia/Almaty")
     server = create_mcp_server(config, allow_records=True)
-    detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    detail = obj(
+        invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
+    )
     assert detail["unit"] == "boolean" and detail["grouped_analysis_supported"]
     table = next(
         t
@@ -1230,16 +1318,18 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
         if any(c.source_path == field for c in t.columns)
     )
     assert next(c for c in table.columns if c.source_path == field).sql_type == "INTEGER"
-    assert detail["local"]["available"] is None
+    assert obj(detail["local"])["available"] is None
     unreadable = {}
     with dataset_rows(
         cache,
         (table,),
-        since_ms=instant - 3600000,
-        until_ms=instant + 3000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=time.monotonic() + 5,
-        unreadable=unreadable,
+        DatasetRowsOptions(
+            since_ms=instant - 3600000,
+            until_ms=instant + 3000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=time.monotonic() + 5,
+            unreadable=unreadable,
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
@@ -1267,14 +1357,11 @@ def test_hourly_movement_uses_boolean_values_and_instant_timezone(tmp_path):
         )
     assert result["unit"] == "boolean" and result["unit_status"] == "known"
     assert not unreadable and "unreadable_records" not in result
-    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0), (1, 1)]
-    assert [(b["count"], b["mean"]) for b in empty["buckets"]] == [(0, None)]
+    assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, 0), (1, 1)]
+    assert [(b["count"], b["mean"]) for b in items(empty["buckets"])] == [(0, None)]
 
 
-def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
-    from samsung_health_cloud import SamsungHealthLocalClient
-    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-
+def test_ecg_classifications_keep_codes_and_count_samples(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.health.ecg"
     labels = {
@@ -1291,14 +1378,16 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
         8: "INCONCLUSIVE_HEART_RATE_OUT_OF_RANGE",
         99: None,
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
-    registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][manifest] = {
-        "fields": [{"path": [f], "type": "int"} for f in ("classification", "sample_count")]
-    }
-    registry.write_text(json.dumps(data))
+    add_schemas(
+        path,
+        {
+            manifest: {
+                "fields": [{"path": [f], "type": "int"} for f in ("classification", "sample_count")]
+            }
+        },
+    )
     day = 1704067200000
     cache.upsert_documents(
         manifest,
@@ -1319,27 +1408,31 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
     detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": "classification"})[
         "data"
     ]
-    assert "EcgDataTypeHandler" in detail["category_scales"]["records"]["evidence"]
+    assert "EcgDataTypeHandler" in cast(
+        str, obj(obj(obj(detail)["category_scales"])["records"])["evidence"]
+    )
     count_detail = invoke_tool(
         server, "inventory", {"manifest_id": manifest, "field": "sample_count"}
     )["data"]
-    assert count_detail["unit"] == "count"
+    assert obj(count_detail)["unit"] == "count"
     table = sql_datasets(cache, path)["com_samsung_health_ecg_scalars"]
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day,
-        until_ms=day + 86400000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day,
+            until_ms=day + 86400000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         projected = [
             dict(zip((c.name for c in table.columns), row, strict=True)) for row in rows[table.name]
         ]
     assert {row["classification"]: row["classification_category"] for row in projected} == labels
-    assert all(row["record_id"] and row["time_ms"] >= day for row in projected)
-    assert sorted(row["sample_count"] for row in projected) == list(range(len(labels)))
+    assert all(row["record_id"] and cast(int, row["time_ms"]) >= day for row in projected)
+    assert sorted(cast(int, row["sample_count"]) for row in projected) == list(range(len(labels)))
     assert (
         next(row for row in projected if row["classification"] == 99)["classification_status"]
         == "unknown"
@@ -1348,27 +1441,29 @@ def test_ecg_classifications_keep_codes_and_count_samples(tmp_path):
         result = client.analyze(
             manifest, field="classification", since="2024-01-01", until="2024-01-01", group_by="day"
         )
-    bucket = result["buckets"][0]
+    bucket = items(result["buckets"])[0]
     assert "mean" not in bucket
-    distribution = bucket["category_distributions"]["records"]
+    distribution = obj(obj(bucket["category_distributions"])["records"])
     assert distribution["unknown_count"] == 1
     assert (
-        next(c for c in distribution["categories"] if c["label"] == "INCONCLUSIVE_OTHER")["count"]
+        next(c for c in items(distribution["categories"]) if c["label"] == "INCONCLUSIVE_OTHER")[
+            "count"
+        ]
         == 3
     )
 
 
-def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
+def test_ages_percent_preserves_value_and_samsung_date(tmp_path: pathlib.Path):
     from samsung_health_cloud import SamsungHealthLocalClient
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
     cache, path, _ = setup_cache(tmp_path)
     manifest = "com.samsung.health.advanced_glycation_endproduct"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][manifest] = {
+    data = obj(cast(object, json.loads(registry.read_text())))
+    obj(data["schemas"])[manifest] = {
         "fields": [{"path": ["score"], "type": "int"}, {"path": ["percent"], "type": "int"}]
     }
     registry.write_text(json.dumps(data))
@@ -1382,18 +1477,22 @@ def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
         "inventory",
         {"manifest_id": manifest, "field": "percent"},
     )["data"]
-    assert detail["unit"] == "percent" and detail["grouped_analysis_supported"]
-    assert "unconfirmed" in detail["documented_semantics"]["provenance"]["caveat"]
+    assert obj(detail)["unit"] == "percent" and obj(detail)["grouped_analysis_supported"]
+    assert "unconfirmed" in cast(
+        str, obj(obj(obj(detail)["documented_semantics"])["provenance"])["caveat"]
+    )
     table = sql_datasets(cache, path)["com_samsung_health_advanced_glycation_endproduct_scalars"]
     assert next(c for c in table.columns if c.name == "percent").unit == "percent"
     with dataset_rows(
         cache,
         (table,),
-        since_ms=day - 36000000,
-        until_ms=day + 36000000,
-        timezone=ZoneInfo("UTC"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 36000000,
+            until_ms=day + 36000000,
+            timezone=ZoneInfo("UTC"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         row = dict(zip((c.name for c in table.columns), next(rows[table.name]), strict=True))
     assert (row["day"], row["score"], row["percent"]) == ("2024-01-01", 250, 0)
@@ -1402,13 +1501,10 @@ def test_ages_percent_preserves_value_and_samsung_date(tmp_path):
             manifest, field="percent", since="2024-01-01", until="2024-01-01", group_by="day"
         )
     assert result["unit"] == "percent"
-    assert [(b["count"], b["mean"]) for b in result["buckets"]] == [(1, 0)]
+    assert [(b["count"], b["mean"]) for b in items(result["buckets"])] == [(1, 0)]
 
 
-def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
-    from samsung_health_cloud import SamsungHealthLocalClient
-    from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
-
+def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path: pathlib.Path):
     cache, path, _ = setup_cache(tmp_path)
     step = "com.samsung.health.step_count"
     daily = "com.samsung.shealth.tracker.pedometer_day_summary"
@@ -1418,16 +1514,16 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
         daily: ("run_step_count", "walk_step_count"),
         floors: ("floor",),
     }
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(name,) for name in fields])
-    registry = path.parent / "metric-registry" / "registry.json"
-    data = json.loads(registry.read_text())
-    data["schemas"][step] = {"fields": [{"path": ["count"], "type": "int"}]}
-    data["schemas"][daily] = {
-        "fields": [{"path": [field], "type": "int"} for field in fields[daily]]
-    }
-    data["schemas"][floors] = {"fields": [{"path": ["floor"], "type": "float"}]}
-    registry.write_text(json.dumps(data))
+    add_schemas(
+        path,
+        {
+            step: {"fields": [{"path": ["count"], "type": "int"}]},
+            daily: {"fields": [{"path": [field], "type": "int"} for field in fields[daily]]},
+            floors: {"fields": [{"path": ["floor"], "type": "float"}]},
+        },
+    )
     day = 1704067200000
     cache.upsert_documents(
         step,
@@ -1443,18 +1539,19 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
     config = HealthConfig(cache_path=path, timezone="UTC")
     server = create_mcp_server(config, allow_records=True)
     expected = {step: (0, 12), daily: (3, 30), floors: (1.5,)}
-    datasets = sql_datasets(cache, path)
     with SamsungHealthLocalClient(config) as client:
         for manifest, names in fields.items():
-            table = datasets[manifest.replace(".", "_") + "_scalars"]
+            table = sql_datasets(cache, path)[manifest.replace(".", "_") + "_scalars"]
             with dataset_rows(
                 cache,
                 (table,),
-                since_ms=day,
-                until_ms=day + 86399999,
-                timezone=ZoneInfo("UTC"),
-                deadline=time.monotonic() + 5,
-                unreadable={},
+                DatasetRowsOptions(
+                    since_ms=day,
+                    until_ms=day + 86399999,
+                    timezone=ZoneInfo("UTC"),
+                    deadline=time.monotonic() + 5,
+                    unreadable={},
+                ),
             ) as rows:
                 row = dict(
                     zip((c.name for c in table.columns), next(rows[table.name]), strict=True)
@@ -1467,23 +1564,22 @@ def test_step_and_floor_scalars_keep_independent_sources_and_times(tmp_path):
                 detail = invoke_tool(
                     server, "inventory", {"manifest_id": manifest, "field": field}
                 )["data"]
-                assert detail["unit"] == "count" and detail["grouped_analysis_supported"]
+                assert obj(detail)["unit"] == "count" and obj(detail)["grouped_analysis_supported"]
                 result = client.analyze(
                     manifest, field=field, since="2024-01-01", until="2024-01-01", group_by="day"
                 )
-                assert result["unit"] == "count" and result["buckets"][0]["mean"] == value
+                assert result["unit"] == "count" and items(result["buckets"])[0]["mean"] == value
 
 
-def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_path):
+def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_path: pathlib.Path):
     from conftest import seed_published_catalog
-
     from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
 
     path = tmp_path / "cache.sqlite"
     seed_published_catalog(path)
     cache = HealthCache(path)
     manifest = "com.samsung.shealth.activity.day_summary"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT OR IGNORE INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     day = 1704067200000
     payload = {
@@ -1518,17 +1614,19 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
         HealthConfig(cache_path=path, timezone="Asia/Almaty"), allow_records=True
     )
     inventory = invoke_tool(server, "inventory", {"manifest_id": manifest})["data"]
-    assert set(names) <= {table["name"] for table in inventory["sql_tables"]}
+    assert set(names) <= {table["name"] for table in items(obj(inventory)["sql_tables"])}
     assert selected[0].columns[2].source_path == "extra_data.mActivityList[]"
     assert selected[1].columns[-1].unit == "ms"
     with dataset_rows(
         cache,
         selected,
-        since_ms=day - 5 * 3600000,
-        until_ms=day + 17 * 3600000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=time.monotonic() + 5,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 5 * 3600000,
+            until_ms=day + 17 * 3600000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=time.monotonic() + 5,
+            unreadable={},
+        ),
     ) as rows:
         intervals, units = (list(rows[name]) for name in names)
     assert [row[1:] for row in intervals] == [
@@ -1544,11 +1642,13 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
     with dataset_rows(
         cache,
         selected,
-        since_ms=day - 5 * 3600000,
-        until_ms=day + 17 * 3600000,
-        timezone=ZoneInfo("Asia/Almaty"),
-        deadline=deadline,
-        unreadable={},
+        DatasetRowsOptions(
+            since_ms=day - 5 * 3600000,
+            until_ms=day + 17 * 3600000,
+            timezone=ZoneInfo("Asia/Almaty"),
+            deadline=deadline,
+            unreadable={},
+        ),
     ) as rows:
         result = execute_sql(
             "SELECT i.day, i.start_offset_ms, u.duration_ms FROM activity_day_intervals i "
@@ -1565,7 +1665,7 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
     assert result["rows"] == [["2024-01-01", 0, 600000]]
 
 
-def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path):
+def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path):
     from samsung_health_cloud.metric_discovery import field_detail, measurement_forms, search
 
     cache, path, _ = setup_cache(tmp_path)
@@ -1615,18 +1715,18 @@ def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path):
     assert rows[2][:8] == [122, None, None, None, None, None, None, None]
     assert rows[3][:8] == [123, None, None, None, None, None, None, None]
     assert rows[0][8] != "private-full" and "private-" not in str(result)
-    assert result["unreadable_records"]["exercise_heart_rate_thresholds"] == 1
+    assert result.get("unreadable_records", {})["exercise_heart_rate_thresholds"] == 1
     field = "sensing_status.heart_rate.ant"
     assert any(item["field"] == field for item in measurement_forms(EXERCISE, True))
     assert any(
-        item["field"] == field
-        for item in search({}, "available", field, 20, 0, {EXERCISE})["matches"]
+        item.get("field") == field
+        for item in search({}, "available", field, (20, 0), {EXERCISE})["matches"]
     )
     assert any(
-        item["field"] == field
-        for item in search({}, "available", "anaerobic threshold", 20, 0, {EXERCISE})["matches"]
+        item.get("field") == field
+        for item in search({}, "available", "anaerobic threshold", (20, 0), {EXERCISE})["matches"]
     )
-    detail = field_detail({}, EXERCISE, field, False, True, True, True, False)
+    detail = field_detail({}, EXERCISE, field, (False, True, True, True, False))
     assert detail["unit"] == "bpm"
-    assert detail["sql"]["table"] == "exercise_heart_rate_thresholds"
-    assert detail["documented_semantics"]["source_path"] == field
+    assert obj(detail["sql"])["table"] == "exercise_heart_rate_thresholds"
+    assert obj(detail["documented_semantics"])["source_path"] == field

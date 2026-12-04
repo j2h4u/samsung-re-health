@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from typing import cast
 
 import uvicorn
 from starlette.applications import Starlette
@@ -18,12 +19,16 @@ server = create_mcp_server(
 
 
 async def call_tool(request: Request) -> JSONResponse:
-    payload = await request.json()
-    if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
+    raw = cast(object, await request.json())
+    if not isinstance(raw, dict):
+        return JSONResponse({"error": "invalid request"}, status_code=400)
+    payload = cast(dict[str, object], raw)
+    if set(payload) != {"name", "arguments"}:
         return JSONResponse({"error": "invalid request"}, status_code=400)
     if not isinstance(payload["name"], str) or not isinstance(payload["arguments"], dict):
         return JSONResponse({"error": "invalid request"}, status_code=400)
-    result = await run_in_threadpool(invoke_tool, server, payload["name"], payload["arguments"])
+    arguments = cast(dict[str, object], payload["arguments"])
+    result = await run_in_threadpool(invoke_tool, server, payload["name"], arguments)
     return JSONResponse(result)
 
 

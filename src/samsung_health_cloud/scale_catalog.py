@@ -2,13 +2,24 @@
 
 import hashlib
 import json
+from collections.abc import Iterator
+from typing import cast
 
 from .metric_scales import STRESS_VARIANT
-from .samsung_field_dictionary import CATEGORY_SCALES, AgesScale, CategoryScale
+from .samsung_field_dictionary import (
+    CATEGORY_SCALES,
+    AgesScale,
+    CategoryEntry,
+    CategoryScale,
+    ScoreCategoryScale,
+)
 from .semantics import SEMANTICS
 
+ScaleKey = tuple[str, str]
+Scale = CategoryScale | ScoreCategoryScale | AgesScale
 
-def scales():
+
+def scales() -> dict[ScaleKey, Scale]:
     result = dict(CATEGORY_SCALES)
     for key, semantic in SEMANTICS.items():
         if key not in result and "enum" in semantic:
@@ -27,7 +38,7 @@ def scales():
     return result
 
 
-def scale_id(key, scale):
+def scale_id(key: ScaleKey, scale: Scale) -> str:
     if key == (STRESS_VARIANT.manifest_id, STRESS_VARIANT.field):
         return STRESS_VARIANT.scale_id
     description = scale.describe()
@@ -40,7 +51,7 @@ def scale_id(key, scale):
         }
         for item in description["ordered_categories"]
     ]
-    data = [
+    data: list[object] = [
         *key,
         scale.revision,
         getattr(scale, "source_version", None),
@@ -53,14 +64,22 @@ def scale_id(key, scale):
     ).hexdigest()
 
 
-def category_values(key, scale, value, version=None, *, identifier=None):
+def category_values(
+    key: ScaleKey,
+    scale: CategoryScale | ScoreCategoryScale,
+    value: object,
+    version: object = None,
+    *,
+    identifier: str | None = None,
+) -> tuple[str | None, str, str, str | None]:
     category = (
         scale.decode(value, version) if isinstance(scale, CategoryScale) else scale.decode(value)
     )
     code = None
     if category.status == "rated":
         if isinstance(scale, CategoryScale):
-            code = str(int(value)) if value == int(value) else str(value)
+            numeric = cast("int | float", value)
+            code = str(int(numeric)) if numeric == int(numeric) else str(numeric)
         elif key == (STRESS_VARIANT.manifest_id, STRESS_VARIANT.field):
             code = STRESS_VARIANT.classify(value)[1]
         else:
@@ -74,7 +93,7 @@ def category_values(key, scale, value, version=None, *, identifier=None):
     return category.label, category.status, identifier or scale_id(key, scale), code
 
 
-def catalog_rows():
+def catalog_rows() -> Iterator[tuple[object, ...]]:
     for key, scale in scales().items():
         if isinstance(scale, AgesScale):
             continue
@@ -83,22 +102,33 @@ def catalog_rows():
             continue
         desc = scale.describe()
         for i, item in enumerate(desc["ordered_categories"]):
-            code = str(item["code"]) if isinstance(scale, CategoryScale) else str(i)
-            yield (
-                scale_id(key, scale),
-                *key,
-                "code" if isinstance(scale, CategoryScale) else "score",
-                code,
-                item["label"],
-                None,
-                item.get("minimum"),
-                item.get("maximum"),
-                int(item["minimum_inclusive"]) if "minimum_inclusive" in item else None,
-                int(item["maximum_inclusive"]) if "maximum_inclusive" in item else None,
-                None if isinstance(scale, CategoryScale) else "score",
-                scale.evidence,
-                scale.revision,
-                item.get("color"),
-                None,
-                getattr(scale, "source_version", None),
-            )
+            yield _catalog_row(key, scale, item, i)
+
+
+def _catalog_row(
+    key: ScaleKey, scale: CategoryScale | ScoreCategoryScale, item: CategoryEntry, index: int
+) -> tuple[object, ...]:
+    if isinstance(scale, CategoryScale):
+        if "code" not in item:
+            raise KeyError("code")
+        code = str(item["code"])
+    else:
+        code = str(index)
+    return (
+        scale_id(key, scale),
+        *key,
+        "code" if isinstance(scale, CategoryScale) else "score",
+        code,
+        item["label"],
+        None,
+        item.get("minimum"),
+        item.get("maximum"),
+        int(item["minimum_inclusive"]) if "minimum_inclusive" in item else None,
+        int(item["maximum_inclusive"]) if "maximum_inclusive" in item else None,
+        None if isinstance(scale, CategoryScale) else "score",
+        scale.evidence,
+        scale.revision,
+        item.get("color"),
+        None,
+        getattr(scale, "source_version", None),
+    )

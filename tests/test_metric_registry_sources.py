@@ -1,13 +1,12 @@
 import json
 import sqlite3
 import subprocess
-import sys
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
-import pytest
-
 import deploy.metric_registry_sources as registry_sources
+import pytest
 from deploy.metric_registry_sources import SourceError, discover
 
 
@@ -19,7 +18,7 @@ def _write_apk(path: Path, *xml_files: tuple[str, str]) -> None:
 
 def test_discovers_valid_names_from_local_sources_and_sorts_unique(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
-    with sqlite3.connect(cache) as db:
+    with closing(sqlite3.connect(cache)) as db, db:
         db.execute("CREATE TABLE manifests (manifest_id TEXT)")
         db.executemany(
             "INSERT INTO manifests VALUES (?)",
@@ -52,13 +51,15 @@ def test_discovers_valid_names_from_local_sources_and_sorts_unique(tmp_path: Pat
     ]
 
 
-def test_archive_discovery_uses_central_directory_only(tmp_path: Path, monkeypatch) -> None:
+def test_archive_discovery_uses_central_directory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     archives = tmp_path / "archives"
     archives.mkdir()
     with zipfile.ZipFile(archives / "samsunghealth_export.zip", "w") as archive:
         archive.writestr("com.samsung.health.steps.20260508123456.csv", "health rows")
 
-    def forbidden(*_args, **_kwargs):
+    def forbidden(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("archive member data must not be opened")
 
     monkeypatch.setattr(zipfile.ZipFile, "open", forbidden)
@@ -68,7 +69,7 @@ def test_archive_discovery_uses_central_directory_only(tmp_path: Path, monkeypat
 
 
 def test_archive_with_many_unrelated_members_stays_within_export_cap(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(registry_sources, "_MAX_ARCHIVE_MEMBERS", 6)
     archives = tmp_path / "archives"
@@ -108,7 +109,9 @@ def test_apk_rejects_entities_and_invalid_root_ids(tmp_path: Path, xml: str) -> 
         discover(tmp_path / "missing.sqlite", tmp_path / "missing-archives", sources)
 
 
-def test_apk_enforces_aggregate_manifest_xml_size_limit(tmp_path: Path, monkeypatch) -> None:
+def test_apk_enforces_aggregate_manifest_xml_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(registry_sources, "_MAX_XML_BYTES", 64)
     sources = tmp_path / "sources"
     sources.mkdir()
@@ -130,32 +133,34 @@ def test_existing_invalid_cache_is_a_sanitized_error(tmp_path: Path) -> None:
     assert "private.sqlite" not in str(error.value)
 
 
-def test_cli_emits_json_names_without_opening_exports(tmp_path: Path) -> None:
+def test_cli_emits_json_names_without_opening_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     (source_dir / "names.txt").write_text("com.samsung.health.steps\n")
     for extension in ("zip", "7z"):
         (tmp_path / f"samsunghealth_export.{extension}").write_text("invalid archive")
-    script = Path(__file__).parents[1] / "deploy" / "metric_registry_sources.py"
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(script),
-            "--cache",
-            str(tmp_path / "missing.sqlite"),
-            "--source-dir",
-            str(source_dir),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
+    monkeypatch.chdir(tmp_path)
+    assert (
+        registry_sources.main(
+            [
+                "--cache",
+                str(tmp_path / "missing.sqlite"),
+                "--source-dir",
+                str(source_dir),
+            ]
+        )
+        == 0
     )
-    assert json.loads(result.stdout) == ["com.samsung.health.steps"]
-    assert result.stderr == ""
+    output = capsys.readouterr()
+    assert json.loads(output.out) == ["com.samsung.health.steps"]
+    assert output.err == ""
 
 
-def test_7z_archive_names_only_and_member_limit(tmp_path: Path, monkeypatch) -> None:
+def test_7z_archive_names_only_and_member_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import shutil
 
     binary = shutil.which("7zz") or shutil.which("7za")
@@ -165,7 +170,8 @@ def test_7z_archive_names_only_and_member_limit(tmp_path: Path, monkeypatch) -> 
     source.write_text("private rows")
     archives = tmp_path / "archives"
     archives.mkdir()
-    subprocess.run(
+
+    subprocess.run(  # noqa: S603 - Build a synthetic archive with the resolved 7-Zip executable.
         [binary, "a", str(archives / "samsunghealth_export.7z"), str(source)],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -186,7 +192,9 @@ def test_7z_failure_is_sanitized(tmp_path: Path) -> None:
     assert "private" not in str(error.value)
 
 
-def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_path: Path) -> None:
+def test_report_compares_one_selected_export_and_marks_account_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source_dir = tmp_path / "sources"
     source_dir.mkdir()
     _write_apk(
@@ -200,25 +208,30 @@ def test_report_compares_one_selected_export_and_marks_account_unverified(tmp_pa
     with zipfile.ZipFile(selected, "w") as archive:
         archive.writestr("com.samsung.health.steps.20260508123456.csv", "placeholder")
     (tmp_path / "samsunghealth_other.7z").write_text("invalid archive")
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(Path(registry_sources.__file__)),
-            "--cache",
-            str(tmp_path / "none"),
-            "--archive",
-            str(selected),
-            "--source-dir",
-            str(source_dir),
-            "--report-against",
-            str(registry),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+
+    assert (
+        registry_sources.main(
+            [
+                "--cache",
+                str(tmp_path / "none"),
+                "--archive",
+                str(selected),
+                "--source-dir",
+                str(source_dir),
+                "--report-against",
+                str(registry),
+            ]
+        )
+        == 0
     )
-    report = json.loads(result.stdout)
-    assert report["missing_from_registry"]["apk"] == ["com.samsung.health.a"]
-    assert report["missing_from_registry"]["archive"] == ["com.samsung.health.steps"]
-    assert report["missing_from_registry"]["name_lists"] == []
-    assert report["account_presence"] == "unverified"
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert json.loads(output.out) == {
+        "missing_from_registry": {
+            "cache": [],
+            "apk": ["com.samsung.health.a"],
+            "archive": ["com.samsung.health.steps"],
+            "name_lists": [],
+        },
+        "account_presence": "unverified",
+    }

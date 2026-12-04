@@ -1,12 +1,14 @@
+import secrets
+from collections.abc import Callable
+
 import httpx
 import pytest
 
 from samsung_health_cloud.exceptions import SamsungHealthCloudError
 from samsung_health_cloud.manifest_resolver import ManifestResolver
 
-HEADERS = {
-    key: "test"
-    for key in (
+HEADERS: dict[str, str] = dict.fromkeys(
+    (
         "x-sc-device-model",
         "x-sc-os-type",
         "x-sc-os-version",
@@ -14,14 +16,15 @@ HEADERS = {
         "x-sc-network-mnc",
         "x-sc-device-csc",
         "x-sc-device-cc",
-    )
-}
+    ),
+    "test",
+)
 A = "com.samsung.health.a"
 B = "com.samsung.health.b"
-SECRET = "synthetic-metadata-key"
+SECRET = secrets.token_urlsafe()
 
 
-def row(name=A, revision=0, **extra):
+def row(name: str = A, revision: int = 0, **extra: object) -> dict[str, object]:
     return {
         "manifest_id": name,
         "manifest_cn": revision,
@@ -31,7 +34,7 @@ def row(name=A, revision=0, **extra):
     }
 
 
-def run(handler, names=(A, B)):
+def run(handler: Callable[[httpx.Request], httpx.Response], names: tuple[str, ...] = (A, B)):
     with httpx.Client(
         transport=httpx.MockTransport(handler),
         follow_redirects=True,
@@ -41,7 +44,7 @@ def run(handler, names=(A, B)):
 
 
 def test_resolves_partial_duplicate_and_conflict():
-    def handler(request):
+    def handler(request: httpx.Request):
         if request.url.host == "ers.samsungcloud.com":
             assert "authorization" not in request.headers
             return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
@@ -54,9 +57,11 @@ def test_resolves_partial_duplicate_and_conflict():
         (B, "conflicting"),
         ("com.samsung.health.c", "missing"),
     ]
-    assert result.entries[0].manifest.schema_revision == 0
-    assert result.entries[0].manifest.parent == B
-    assert result.entries[0].manifest.push_id == "route"
+    manifest = result.entries[0].manifest
+    assert manifest is not None
+    assert manifest.schema_revision == 0
+    assert manifest.parent == B
+    assert manifest.push_id == "route"
 
 
 @pytest.mark.parametrize(
@@ -66,8 +71,8 @@ def test_resolves_partial_duplicate_and_conflict():
         httpx.Response(200, json={"default": "https://evil.example"}),
     ],
 )
-def test_ers_never_sends_key_to_redirect_or_untrusted_endpoint(response):
-    def handler(request):
+def test_ers_never_sends_key_to_redirect_or_untrusted_endpoint(response: httpx.Response):
+    def handler(request: httpx.Request):
         assert request.url.host == "ers.samsungcloud.com"
         assert SECRET not in str(request.headers)
         return response
@@ -85,8 +90,8 @@ def test_ers_never_sends_key_to_redirect_or_untrusted_endpoint(response):
         [row("com.samsung.health.unrequested")],
     ],
 )
-def test_rejects_empty_or_invalid_metadata(rows):
-    def handler(request):
+def test_rejects_empty_or_invalid_metadata(rows: list[dict[str, object]]):
+    def handler(request: httpx.Request):
         return httpx.Response(
             200,
             json={"default": "https://api.samsungcloud.com"}
@@ -99,7 +104,7 @@ def test_rejects_empty_or_invalid_metadata(rows):
 
 
 def test_errors_do_not_reveal_transport_details():
-    def handler(request):
+    def handler(request: httpx.Request):
         if request.method == "GET":
             return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
         raise httpx.ConnectError(SECRET, request=request)
@@ -111,7 +116,7 @@ def test_errors_do_not_reveal_transport_details():
 
 
 def test_empty_response_marks_all_missing():
-    def handler(request):
+    def handler(request: httpx.Request):
         return httpx.Response(
             200,
             json={"default": "https://api.samsungcloud.com"}
@@ -128,7 +133,7 @@ def test_metadata_redirect_and_oversize_are_rejected():
         httpx.Response(200, content=b"x" * (1024 * 1024 + 1)),
     ):
 
-        def handler(request, response=response):
+        def handler(request: httpx.Request, response: httpx.Response = response):
             if request.method == "GET":
                 return httpx.Response(200, json={"default": "https://api.samsungcloud.com"})
             assert request.url.host == "api.samsungcloud.com"

@@ -6,7 +6,8 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Literal
+from http import HTTPStatus
+from typing import Literal, cast
 
 import httpx
 
@@ -39,11 +40,16 @@ DEFAULT_DEVICE_HEADERS = {
 MAX_MANIFEST_NAMES = 1000
 _BATCH = 100
 _MAX_RESPONSE = 1024 * 1024
+_MAX_NAME_LENGTH = 255
 _TIMEOUT = {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0}
 
 
 def valid_manifest_name(name: object) -> bool:
-    return isinstance(name, str) and len(name) <= 255 and _NAME.fullmatch(name) is not None
+    return (
+        isinstance(name, str)
+        and len(name) <= _MAX_NAME_LENGTH
+        and _NAME.fullmatch(name) is not None
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,33 +73,41 @@ class Resolution:
     entries: tuple[ResolutionEntry, ...]
 
 
+def _nonnegative_integer(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _valid_parent(parent: object) -> bool:
+    return parent is None or (isinstance(parent, str) and _NAME.fullmatch(parent) is not None)
+
+
+def _manifest(row: object, names: set[str]) -> Manifest:
+    if not isinstance(row, dict):
+        raise SamsungHealthCloudError("metadata response contains an unexpected manifest")
+    fields = cast("dict[object, object]", row)
+    name = fields.get("manifest_id")
+    if not isinstance(name, str) or name not in names:
+        raise SamsungHealthCloudError("metadata response contains an unexpected manifest")
+    revision, version = fields.get("manifest_cn"), fields.get("manifest_ver")
+    push_id, parent = fields.get("push_id"), fields.get("parent")
+    if not _nonnegative_integer(revision) or not _nonnegative_integer(version):
+        raise SamsungHealthCloudError("metadata response contains invalid manifest fields")
+    if not isinstance(push_id, str) or not push_id:
+        raise SamsungHealthCloudError("metadata response contains invalid manifest fields")
+    if not _valid_parent(parent):
+        raise SamsungHealthCloudError("metadata response contains invalid manifest fields")
+    return Manifest(
+        name, cast("int", revision), cast("int", version), push_id, cast("str | None", parent)
+    )
+
+
 def _combine(names: tuple[str, ...], rows: list[object]) -> Resolution:
     found: dict[str, set[Manifest]] = {name: set() for name in names}
+    requested = set(names)
     for row in rows:
-        if (
-            not isinstance(row, dict)
-            or not isinstance(row.get("manifest_id"), str)
-            or row["manifest_id"] not in found
-        ):
-            raise SamsungHealthCloudError("metadata response contains an unexpected manifest")
-        name = row["manifest_id"]
-        revision, version = row.get("manifest_cn"), row.get("manifest_ver")
-        push_id, parent = row.get("push_id"), row.get("parent")
-        if (
-            type(revision) is not int
-            or revision < 0
-            or type(version) is not int
-            or version < 0
-            or not isinstance(push_id, str)
-            or not push_id
-            or (
-                parent is not None
-                and (not isinstance(parent, str) or _NAME.fullmatch(parent) is None)
-            )
-        ):
-            raise SamsungHealthCloudError("metadata response contains invalid manifest fields")
-        found[name].add(Manifest(name, revision, version, push_id, parent))
-    entries = []
+        manifest = _manifest(row, requested)
+        found[manifest.manifest_id].add(manifest)
+    entries: list[ResolutionEntry] = []
     for name in names:
         candidates = found[name]
         if not candidates:
@@ -119,7 +133,7 @@ class ManifestResolver:
 
     def _request(
         self, method: str, url: str, *, headers: dict[str, str], body: object = None
-    ) -> dict:
+    ) -> dict[str, object]:
         try:
             deadline = time.monotonic() + 30
             request = httpx.Request(
@@ -127,7 +141,7 @@ class ManifestResolver:
             )
             response = self._client.send(request, auth=None, follow_redirects=False, stream=True)
             try:
-                if response.status_code != 200 or response.history:
+                if response.status_code != HTTPStatus.OK or response.history:
                     raise SamsungHealthCloudError("metadata service request failed")
                 content = bytearray()
                 for chunk in response.iter_bytes():
@@ -138,10 +152,10 @@ class ManifestResolver:
                         raise SamsungHealthCloudError("metadata service response too large")
             finally:
                 response.close()
-            payload = json.loads(content)
+            payload = cast("object", json.loads(content))
             if not isinstance(payload, dict):
                 raise SamsungHealthCloudError("metadata service response invalid")
-            return payload
+            return cast("dict[str, object]", payload)
         except (httpx.HTTPError, ValueError, UnicodeError):
             raise SamsungHealthCloudError("metadata service request failed") from None
 
@@ -168,7 +182,7 @@ class ManifestResolver:
         )
         if endpoint.get("default") != _API:
             raise SamsungHealthCloudError("ERS returned an unexpected endpoint")
-        entries = []
+        entries: list[ResolutionEntry] = []
         for offset in range(0, len(requested), _BATCH):
             batch = requested[offset : offset + _BATCH]
             payload = self._request(
@@ -180,5 +194,5 @@ class ManifestResolver:
             rows = payload.get("list")
             if not isinstance(rows, list):
                 raise SamsungHealthCloudError("metadata response contains no manifests")
-            entries.extend(_combine(batch, rows).entries)
+            entries.extend(_combine(batch, cast("list[object]", rows)).entries)
         return Resolution(tuple(entries))

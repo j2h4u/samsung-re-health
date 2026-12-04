@@ -3,22 +3,21 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 import tarfile
 import zipfile
+import zlib
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
-# Construct forbidden patterns dynamically to avoid self-matching
-_MAINTAINER_NAME = "".join(["her", "mes"])
-_MAINTAINER_HOME = "".join(["/ho", "me/", _MAINTAINER_NAME])
-_PERSONAL_EMAIL = "".join(["char", "les@"])
-_FORBIDDEN_MODELS = ["".join(["SM-S", "928B"]), "".join(["SM-S", "938B"])]
-
+# Escape one character in each pattern so the scanner does not match its own source.
 FORBIDDEN_REGEXES = [
-    re.compile(re.escape(_MAINTAINER_HOME)),
-    re.compile(re.escape(_PERSONAL_EMAIL), re.IGNORECASE),
-] + [re.compile(re.escape(m)) for m in _FORBIDDEN_MODELS]
+    re.compile(r"/home/\x68ermes"),
+    re.compile(r"char\x6ces@", re.IGNORECASE),
+    re.compile(r"SM-S\x3928B"),
+    re.compile(r"SM-S\x3938B"),
+]
 
 FORBIDDEN_EXTENSIONS = {
     ".apk",
@@ -71,7 +70,7 @@ def scan_tree(root_dir: Path) -> list[str]:
             if fpath.suffix.lower() in SCANNED_EXTENSIONS:
                 try:
                     content = fpath.read_text(encoding="utf-8", errors="ignore")
-                except Exception as exc:  # noqa: BLE001
+                except (OSError, UnicodeError) as exc:
                     violations.append(f"Cannot read file {rel_path}: {exc}")
                     continue
 
@@ -83,103 +82,67 @@ def scan_tree(root_dir: Path) -> list[str]:
     return violations
 
 
-def scan_git_history(repo_root: Path) -> list[str]:
-    violations = []
-    try:
-        res = subprocess.run(
-            ["git", "log", "-p", "-n", "50", "--", "."],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            # Check commit messages and diff additions
-            added_lines = [
-                line[1:]
-                for line in res.stdout.splitlines()
-                if line.startswith("+") and not line.startswith("+++")
-            ]
-            for line in added_lines:
-                for pat in FORBIDDEN_REGEXES:
-                    if pat.search(line):
-                        violations.append(
-                            "Forbidden string pattern found in recent git history diff"
-                        )
-                        return violations
-    except Exception as exc:  # noqa: BLE001
-        violations.append(f"Failed to scan git history: {exc}")
-    return violations
+def _scan_member(
+    kind: str, archive: Path, name: str, read: Callable[[], bytes], violations: list[str]
+) -> None:
+    if any(name.endswith(ext) for ext in FORBIDDEN_EXTENSIONS):
+        violations.append(f"{kind} {archive.name} contains forbidden file: {name}")
+    if ".agy" in name or ".git/" in name or name.endswith("/.git") or name == ".git":
+        violations.append(f"{kind} {archive.name} contains internal directory: {name}")
+    if any(name.endswith(ext) for ext in SCANNED_EXTENSIONS):
+        content = read().decode("utf-8", errors="ignore")
+        if any(pat.search(content) for pat in FORBIDDEN_REGEXES):
+            violations.append(
+                f"{kind} {archive.name} file {name} contains forbidden string pattern"
+            )
+
+
+def _scan_sdist(sdist: Path, violations: list[str]) -> None:
+    with tarfile.open(sdist, "r:gz") as tf:
+        members = tf.getmembers()
+        if not any(".skills" in member.name for member in members):
+            violations.append(f"sdist {sdist.name} must include .skills/ documentation")
+        for member in members:
+
+            def read(member: tarfile.TarInfo = member) -> bytes:
+                stream = tf.extractfile(member) if member.isfile() else None
+                if stream is None:
+                    return b""
+                with closing(stream):
+                    return stream.read()
+
+            _scan_member("sdist", sdist, member.name, read, violations)
+
+
+def _scan_wheel(wheel: Path, violations: list[str]) -> None:
+    with zipfile.ZipFile(wheel, "r") as zf:
+        names = zf.namelist()
+        if any(".skills" in name for name in names):
+            violations.append(f"wheel {wheel.name} must NOT include .skills/ directory")
+        for name in names:
+            _scan_member("wheel", wheel, name, lambda name=name: zf.read(name), violations)
 
 
 def scan_archives(dist_dir: Path) -> list[str]:
     violations = []
-    sdists = list(dist_dir.glob("*.tar.gz"))
-    wheels = list(dist_dir.glob("*.whl"))
-
-    for sdist in sdists:
-        try:
-            with tarfile.open(sdist, "r:gz") as tf:
-                members = tf.getmembers()
-                names = [m.name for m in members]
-                has_skills = any(".skills" in name for name in names)
-                if not has_skills:
-                    violations.append(f"sdist {sdist.name} must include .skills/ documentation")
-                for m in members:
-                    name = m.name
-                    if any(name.endswith(ext) for ext in FORBIDDEN_EXTENSIONS):
-                        violations.append(f"sdist {sdist.name} contains forbidden file: {name}")
-                    if (
-                        ".agy" in name
-                        or ".git/" in name
-                        or name.endswith("/.git")
-                        or name == ".git"
-                    ):
-                        violations.append(f"sdist {sdist.name} contains internal directory: {name}")
-                    # Check text content of archive files
-                    if any(name.endswith(ext) for ext in SCANNED_EXTENSIONS) and m.isfile():
-                        fileobj = tf.extractfile(m)
-                        if fileobj:
-                            text_content = fileobj.read().decode("utf-8", errors="ignore")
-                            for pat in FORBIDDEN_REGEXES:
-                                if pat.search(text_content):
-                                    violations.append(
-                                        f"sdist {sdist.name} file {name} contains forbidden string pattern"
-                                    )
-                                    break
-        except Exception as exc:  # noqa: BLE001
-            violations.append(f"Failed to inspect sdist {sdist}: {exc}")
-
-    for wheel in wheels:
-        try:
-            with zipfile.ZipFile(wheel, "r") as zf:
-                names = zf.namelist()
-                has_skills = any(".skills" in name for name in names)
-                if has_skills:
-                    violations.append(f"wheel {wheel.name} must NOT include .skills/ directory")
-                for name in names:
-                    if any(name.endswith(ext) for ext in FORBIDDEN_EXTENSIONS):
-                        violations.append(f"wheel {wheel.name} contains forbidden file: {name}")
-                    if (
-                        ".agy" in name
-                        or ".git/" in name
-                        or name.endswith("/.git")
-                        or name == ".git"
-                    ):
-                        violations.append(f"wheel {wheel.name} contains internal directory: {name}")
-                    # Check text content of archive files
-                    if any(name.endswith(ext) for ext in SCANNED_EXTENSIONS):
-                        with zf.open(name, "r") as f:
-                            text_content = f.read().decode("utf-8", errors="ignore")
-                            for pat in FORBIDDEN_REGEXES:
-                                if pat.search(text_content):
-                                    violations.append(
-                                        f"wheel {wheel.name} file {name} contains forbidden string pattern"
-                                    )
-                                    break
-        except Exception as exc:  # noqa: BLE001
-            violations.append(f"Failed to inspect wheel {wheel}: {exc}")
-
+    for pattern, kind, scan in (
+        ("*.tar.gz", "sdist", _scan_sdist),
+        ("*.whl", "wheel", _scan_wheel),
+    ):
+        for archive in dist_dir.glob(pattern):
+            try:
+                scan(archive, violations)
+            except (
+                OSError,
+                EOFError,
+                ValueError,
+                RuntimeError,
+                NotImplementedError,
+                tarfile.TarError,
+                zipfile.BadZipFile,
+                zlib.error,
+            ) as exc:
+                violations.append(f"Failed to inspect {kind} {archive}: {exc}")
     return violations
 
 

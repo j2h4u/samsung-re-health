@@ -1,21 +1,21 @@
+import importlib
 import sys
 
+import pytest
 
-def test_windows_import_simulation(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    # Simulate missing fcntl on Windows
-    monkeypatch.setitem(sys.modules, "fcntl", None)
+from samsung_health_cloud import cli, exporter, file_lock
 
-    # Import modules under simulated Windows
-    import importlib
 
-    import samsung_health_cloud.cli
-    import samsung_health_cloud.client
-    import samsung_health_cloud.exporter
-    import samsung_health_cloud.file_lock
-
-    importlib.reload(samsung_health_cloud.file_lock)
-    importlib.reload(samsung_health_cloud.exporter)
-    importlib.reload(samsung_health_cloud.cli)
-
-    assert samsung_health_cloud.file_lock.fcntl is None
+def test_windows_import_simulation(monkeypatch: pytest.MonkeyPatch):
+    modules = (file_lock, exporter, cli)
+    try:
+        with monkeypatch.context() as windows:
+            windows.setattr(sys, "platform", "win32")
+            windows.setitem(sys.modules, "fcntl", None)
+            for module in modules:
+                importlib.reload(module)
+            assert file_lock.fcntl is None
+    finally:
+        # Restore the native locking backend before other tests use it.
+        for module in modules:
+            importlib.reload(module)

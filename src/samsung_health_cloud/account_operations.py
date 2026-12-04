@@ -13,12 +13,13 @@ import httpx
 from .account_auth import AccountBootstrap
 from .account_paths import resolve_redirect_path
 from .cache import HealthCache
+from .config import HealthConfig
 from .credentials import (
     default_master_state_path,
     load_master_credentials,
     resolve_master_state_path,
 )
-from .exceptions import StateError, UsageError
+from .exceptions import SamsungHealthError, StateError, UsageError
 from .state import StateStore
 
 _DEFAULT_MASTER_STATE = default_master_state_path()
@@ -101,7 +102,7 @@ def install_account_handler(master_path: str | Path | None = None) -> dict[str, 
     xdg_mime = shutil.which("xdg-mime")
     if not xdg_mime:
         raise StateError("xdg-mime is required to install the callback handler")
-    subprocess.run(  # nosec B603
+    subprocess.run(  # noqa: S603 - Resolved xdg-mime with the fixed callback association.
         [xdg_mime, "default", desktop.name, "x-scheme-handler/ms-app"],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -130,7 +131,7 @@ def complete_login(master_path: str | Path | None) -> dict[str, bool | int]:
         return account.complete_from_file(resolve_redirect_path(master_path))
 
 
-def sdk_doctor(config, cache: HealthCache) -> dict[str, object]:
+def sdk_doctor(config: HealthConfig, cache: HealthCache) -> dict[str, object]:
     manifests = cache.load() if cache.catalog_exists() else []
     state_dir = config.state_path.parent
     usage_dir = state_dir if state_dir.exists() else Path.home()
@@ -142,7 +143,7 @@ def sdk_doctor(config, cache: HealthCache) -> dict[str, object]:
         try:
             load_master_credentials(config.master_state_path)
             master_valid = True
-        except Exception:  # noqa: BLE001
+        except (SamsungHealthError, OSError, UnicodeError, ValueError):
             master_valid = False
 
     state_exists = config.state_path.exists()

@@ -1,5 +1,7 @@
+import pathlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
@@ -23,7 +25,7 @@ def test_calendar_slots_and_day_rollover():
         daily.latest_slot(now.replace(tzinfo=None))
 
 
-def test_admission_race_catchup_recovery_and_outcomes(tmp_path):
+def test_admission_race_catchup_recovery_and_outcomes(tmp_path: pathlib.Path):
     path = tmp_path / "schedule.sqlite3"
     now = datetime(2026, 12, 2, tzinfo=UTC)
     slot = now - timedelta(minutes=10)
@@ -34,32 +36,40 @@ def test_admission_race_catchup_recovery_and_outcomes(tmp_path):
                 lambda i: ScheduleStore(path).admit(now, slot if i == 0 else None), range(24)
             )
         )
-    assert len({run.id for run in runs}) == 1
+    assert all(run is not None for run in runs)
+    assert len({run.id for run in runs if run is not None}) == 1
     run = store.claim(now)
+    assert run is not None
     store.update_phase(run.id, "fetch")
     store.recover()
-    assert store.status().active.phase == "fetch"
-    assert store.claim(now).id == run.id
+    active = store.status().active
+    assert active is not None and active.phase == "fetch"
+    reclaimed = store.claim(now)
+    assert reclaimed is not None and reclaimed.id == run.id
     store.finish(run.id, "partial", now)
     assert store.status().last_success is None
     assert store.admit(now, slot) is None
     assert store.admit(now, slot - timedelta(days=1)) is None
     next_run = store.admit(now, slot + timedelta(minutes=30))
+    assert next_run is not None
     assert next_run.id != run.id
     store.claim(now)
     store.finish(next_run.id, "success", now)
     assert store.status().last_success == now
     assert store.status().handled_slot == slot + timedelta(minutes=30)
-    assert store.status().latest.id == next_run.id
+    latest = store.status().latest
+    assert latest is not None and latest.id == next_run.id
     other = ScheduleStore(path, "other")
     timed_out = other.admit(now)
+    assert timed_out is not None
     other.claim(now)
     other.finish(timed_out.id, "timeout", now)
-    assert other.status().latest.outcome == "timeout"
+    latest = other.status().latest
+    assert latest is not None and latest.outcome == "timeout"
     assert other.status().last_success is None
 
 
-def test_budget_exhaustion_is_a_distinct_outcome(tmp_path):
+def test_budget_exhaustion_is_a_distinct_outcome(tmp_path: pathlib.Path):
     from datetime import UTC, datetime
 
     from samsung_health_cloud.schedule_store import ScheduleStore
@@ -67,16 +77,22 @@ def test_budget_exhaustion_is_a_distinct_outcome(tmp_path):
     store = ScheduleStore(tmp_path / "state.sqlite3")
     now = datetime.now(UTC)
     run = store.admit(now)
+    assert run is not None
     store.claim(now)
     store.finish(run.id, "budget_exhausted", now)
-    assert store.status().latest.outcome == "budget_exhausted"
+    latest = store.status().latest
+    assert latest is not None and latest.outcome == "budget_exhausted"
     assert store.status().last_success is None
 
 
-def test_empty_claim_does_not_wait_for_writer(tmp_path):
+def test_empty_claim_does_not_wait_for_writer(tmp_path: pathlib.Path):
     path = tmp_path / "schedule.sqlite3"
     store = ScheduleStore(path)
-    with sqlite3.connect(path) as writer, ThreadPoolExecutor(max_workers=1) as executor:
+    with (
+        closing(sqlite3.connect(path)) as writer,
+        writer,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
         writer.execute("BEGIN IMMEDIATE")
         future = executor.submit(store.claim, datetime.now(UTC))
         assert future.result(timeout=1) is None

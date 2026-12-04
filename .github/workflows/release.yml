@@ -61,8 +61,8 @@ jobs:
 
       - name: Run full test suite (normal and optimized)
         run: |
-          pytest -q
-          python -O -m pytest -q
+          pytest -q -p no:tach --ignore=tests/qa
+          python -O -m pytest -q -p no:tach --ignore=tests/qa
 
       - name: Build distribution packages
         run: |

@@ -1,17 +1,19 @@
 import base64
 import gzip
 import json
+import pathlib
+from contextlib import closing
 
 import pytest
 
 from samsung_health_cloud import HealthConfig, SamsungHealthLocalClient
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.health_sql import query
-from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.mcp_server import SamsungHealthMcpServer, create_mcp_server, invoke_tool
 from samsung_health_cloud.metric_scales import resolve_ages
 
 
-def packed(value):
+def packed(value: object) -> str:
     return base64.b64encode(gzip.compress(json.dumps(value).encode())).decode()
 
 
@@ -31,28 +33,30 @@ def packed(value):
         ({"percent": 100}, "very_high"),
     ],
 )
-def test_ages_cutoffs_and_fallback(record, expected):
+def test_ages_cutoffs_and_fallback(record: dict[str, object], expected: str):
     assert resolve_ages(record)[1:3] == (expected, "rated")
 
 
 @pytest.mark.parametrize(
     "boundary", [[1, 20, 10, 30, 40], [1, 2, None, 4, 5], "not-compressed", packed([1, 2, 3])[:-4]]
 )
-def test_corrupt_boundaries_do_not_fall_back(boundary):
+def test_corrupt_boundaries_do_not_fall_back(boundary: object):
     assert resolve_ages({"score": 20, "percent": 30, "level_boundary": boundary})[2:] == (
         "invalid",
         None,
     )
 
 
-def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
+def _ages_server(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[HealthConfig, SamsungHealthMcpServer, str]:
     import samsung_health_cloud.sql_datasets as datasets_module
 
     monkeypatch.setattr(datasets_module, "MAX_DOCUMENTS", 3)
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     ages = "com.samsung.health.advanced_glycation_endproduct"
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (ages,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -84,18 +88,45 @@ def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
     ]
     cache.upsert_documents(ages, [{"data": row} for row in records])
     config = HealthConfig(cache_path=path, timezone="UTC")
-    server = create_mcp_server(config, allow_records=True)
+    return config, create_mcp_server(config, allow_records=True), ages
+
+
+def _assert_ages_inventory(server: SamsungHealthMcpServer, ages: str) -> None:
     detail = invoke_tool(server, "inventory", {"manifest_id": ages, "field": "score"})["data"]
-    classification = detail["category_scales"]["records"]["classification"]
-    assert classification["score"]["threshold_field"] == "level_boundary"
-    assert classification["percent"]["thresholds"] == [25, 50, 75]
-    assert detail["sql"]["category_table"] == "metric_scale_categories"
-    measurement = "com_samsung_health_advanced_glycation_endproduct_scalars"
-    scales = "metric_scale_categories"
-    sql = f"SELECT m.score_category, c.category_code, c.label FROM {measurement} m JOIN {scales} c ON m.score_scale_id=c.scale_id AND m.score_category_code=c.category_code ORDER BY m.score_category"
-    window = {"since": "2024-01-01", "until": "2024-01-01"}
-    for tables in ([measurement, scales], [scales, measurement]):
-        result = query(config, sql=sql, tables=tables, **window)
+    assert isinstance(detail, dict)
+    category_scales = detail["category_scales"]
+    assert isinstance(category_scales, dict)
+    records_scales = category_scales["records"]
+    assert isinstance(records_scales, dict)
+    classification = records_scales["classification"]
+    assert isinstance(classification, dict)
+    score_classification = classification["score"]
+    percent_classification = classification["percent"]
+    assert isinstance(score_classification, dict) and isinstance(percent_classification, dict)
+    assert score_classification["threshold_field"] == "level_boundary"
+    assert percent_classification["thresholds"] == [25, 50, 75]
+    sql_detail = detail["sql"]
+    assert isinstance(sql_detail, dict)
+    assert sql_detail["category_table"] == "metric_scale_categories"
+
+
+def _assert_ages_sql(config: HealthConfig) -> None:
+    for tables in (
+        ["com_samsung_health_advanced_glycation_endproduct_scalars", "metric_scale_categories"],
+        ["metric_scale_categories", "com_samsung_health_advanced_glycation_endproduct_scalars"],
+    ):
+        result = query(
+            config,
+            sql=(
+                "SELECT m.score_category, c.category_code, c.label "
+                "FROM com_samsung_health_advanced_glycation_endproduct_scalars m "
+                "JOIN metric_scale_categories c ON m.score_scale_id=c.scale_id "
+                "AND m.score_category_code=c.category_code ORDER BY m.score_category"
+            ),
+            tables=tables,
+            since="2024-01-01",
+            until="2024-01-01",
+        )
         assert result["rows"] == [
             ["Adequate", "adequate", "Adequate"],
             ["High", "high", "High"],
@@ -104,24 +135,45 @@ def test_scale_join_and_analysis_share_snapshot(tmp_path, monkeypatch):
     static = query(
         config,
         sql="SELECT COUNT(*) FROM metric_scale_categories WHERE manifest_id = 'com.samsung.shealth.stress'",
-        tables=[scales],
+        tables=["metric_scale_categories"],
         since="2025-01-01",
         until="2025-01-01",
     )
     assert static["rows"] == [[4]]
+
+
+def test_scale_join_and_analysis_share_snapshot(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    config, server, ages = _ages_server(tmp_path, monkeypatch)
+    _assert_ages_inventory(server, ages)
+    _assert_ages_sql(config)
     with SamsungHealthLocalClient(config) as client:
-        result = client.analyze(ages, field="score", group_by="day", **window)
-    distribution = result["buckets"][0]["category_distributions"]["records"]
+        result = client.analyze(
+            ages,
+            field="score",
+            group_by="day",
+            since="2024-01-01",
+            until="2024-01-01",
+        )
+    buckets = result["buckets"]
+    assert isinstance(buckets, list) and isinstance(buckets[0], dict)
+    distributions = buckets[0]["category_distributions"]
+    assert isinstance(distributions, dict)
+    distribution = distributions["records"]
+    assert isinstance(distribution, dict)
     assert distribution["rated_count"] == 3
     assert [x["count"] for x in distribution["categories"]] == [0, 1, 1, 1]
 
 
 @pytest.mark.parametrize("score", [-1, float("nan"), "20"])
-def test_bad_score_is_invalid(score):
+def test_bad_score_is_invalid(score: object):
     assert resolve_ages({"score": score, "level_boundary": [1, 10, 20, 30, 40]})[2] == "invalid"
 
 
-def test_registered_scales_discover_and_join_by_source_code(tmp_path, monkeypatch):
+def test_registered_scales_discover_and_join_by_source_code(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     from samsung_health_cloud.samsung_field_dictionary import CATEGORY_SCALES, CategoryScale
 
     path = tmp_path / "cache.sqlite3"
@@ -133,7 +185,7 @@ def test_registered_scales_discover_and_join_by_source_code(tmp_path, monkeypatc
         (manifest, field),
         CategoryScale("synthetic", 3, {3: "same", 4: "same"}, "test evidence"),
     )
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.execute("INSERT INTO manifests VALUES (?, 1, 1, '')", (manifest,))
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -159,12 +211,17 @@ def test_registered_scales_discover_and_join_by_source_code(tmp_path, monkeypatc
     config = HealthConfig(cache_path=path, timezone="UTC")
     server = create_mcp_server(config, allow_records=True)
     detail = invoke_tool(server, "inventory", {"manifest_id": manifest, "field": field})["data"]
-    table = detail["sql"]["table"]
-    assert detail["sql"]["category_code_column"] == field + "_category_code"
+    assert isinstance(detail, dict)
+    sql_detail = detail["sql"]
+    assert isinstance(sql_detail, dict)
+    table = sql_detail["table"]
+    assert table == "com_samsung_health_ecg_scalars"
+    assert sql_detail["category_code_column"] == field + "_category_code"
     sql = (
-        f"SELECT m.{field}, c.category_code, c.label, c.lower_bound FROM {table} m "
-        f"JOIN metric_scale_categories c ON m.{field}_scale_id = c.scale_id "
-        f"AND m.{field}_category_code = c.category_code"
+        "SELECT m.synthetic_code, c.category_code, c.label, c.lower_bound "
+        "FROM com_samsung_health_ecg_scalars m "
+        "JOIN metric_scale_categories c ON m.synthetic_code_scale_id = c.scale_id "
+        "AND m.synthetic_code_category_code = c.category_code"
     )
     result = query(
         config,
@@ -188,18 +245,26 @@ def test_catalog_codes_versions_and_field_identity():
     from dataclasses import replace
 
     from samsung_health_cloud.metric_forms import EXERCISE, VITALS
-    from samsung_health_cloud.samsung_field_dictionary import MYOTEST_OVERALL, MYOTEST_SCORE
+    from samsung_health_cloud.samsung_field_dictionary import (
+        MYOTEST_OVERALL,
+        MYOTEST_SCORE,
+        CategoryScale,
+        ScoreCategoryScale,
+    )
     from samsung_health_cloud.scale_catalog import catalog_rows, category_values, scale_id, scales
 
     registry = scales()
     point = (EXERCISE, MYOTEST_SCORE)
     overall = (EXERCISE, MYOTEST_OVERALL)
     definition = registry[point]
+    assert isinstance(definition, (CategoryScale, ScoreCategoryScale))
+    overall_definition = registry[overall]
+    assert isinstance(overall_definition, (CategoryScale, ScoreCategoryScale))
     assert category_values(point, definition, 2, 2)[1::2] == ("rated", "2")
     assert category_values(point, definition, 2, 1)[1::2] == ("unknown", None)
     assert category_values(point, definition, 3, 2)[1::2] == ("invalid", None)
     assert category_values(point, definition, None, 2)[1::2] == ("missing", None)
-    assert scale_id(point, definition) != scale_id(overall, registry[overall])
+    assert scale_id(point, definition) != scale_id(overall, overall_definition)
     assert scale_id(point, definition) == scale_id(
         point, replace(definition, evidence="new", colors={0: "red", 1: "red", 2: "red"})
     )

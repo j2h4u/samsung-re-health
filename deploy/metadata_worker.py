@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime
 from datetime import time as clock_time
 from pathlib import Path
+from typing import cast
 
 from samsung_health_cloud import metric_registry
 from samsung_health_cloud.child_process import JobProcess
@@ -55,7 +56,7 @@ class MetadataWorker:
             outcome = process.poll()
             if outcome is None:
                 return
-            self.store.finish(run.id, outcome, now)
+            self.store.finish(run.id, cast("str", outcome), now)
             self.running = None
         run = self.store.claim(now)
         if run is None:
@@ -63,7 +64,7 @@ class MetadataWorker:
         process = JobProcess(_execute, self.args, 300)
         try:
             process.start()
-        except Exception:  # noqa: BLE001 - keep supervising after child startup fails
+        except Exception:  # noqa: BLE001 - Close the claimed run even if the child fails to start.
             process.close()
             self.store.finish(run.id, "error", now)
         else:
@@ -75,6 +76,14 @@ class MetadataWorker:
             process.close()
 
 
+class _Args(argparse.Namespace):
+    cache: Path
+    source_dir: Path
+    authorization_file: Path
+    output: Path
+    schedule_db: Path
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
@@ -82,7 +91,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--authorization-file", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--schedule-db", type=Path, required=True)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Args())
     with SidecarLock(args.schedule_db.parent / "metadata-owner.lock"):
         worker = MetadataWorker(
             args.schedule_db, args.cache, args.source_dir, args.authorization_file, args.output

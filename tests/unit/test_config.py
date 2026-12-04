@@ -26,7 +26,7 @@ def test_config_custom_timezone_and_paths(tmp_path: Path):
     assert config.timezone == ZoneInfo("Europe/Paris")
 
 
-def test_config_from_env(monkeypatch, tmp_path: Path):
+def test_config_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     env_master = tmp_path / "env_master.json"
     monkeypatch.setenv("SAMSUNG_ACCOUNT_MASTER_STATE", str(env_master))
     monkeypatch.setenv("SAMSUNG_HEALTH_TIMEZONE", "Asia/Tokyo")
@@ -36,7 +36,9 @@ def test_config_from_env(monkeypatch, tmp_path: Path):
     assert config.timezone == ZoneInfo("Asia/Tokyo")
 
 
-def test_config_precedence_arg_over_env_over_default(monkeypatch, tmp_path: Path):
+def test_config_precedence_arg_over_env_over_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
     env_cache = tmp_path / "env_cache.sqlite3"
     arg_cache = tmp_path / "arg_cache.sqlite3"
     monkeypatch.setenv("SAMSUNG_HEALTH_CACHE", str(env_cache))

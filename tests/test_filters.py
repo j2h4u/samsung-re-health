@@ -12,7 +12,7 @@ def test_parse_instant_and_filter_records_by_overlapping_interval():
     expected = int(datetime(2026, 1, 1, tzinfo=paris).timestamp() * 1000)
     assert parse_instant_ms("2026-01-01", timezone="Europe/Paris") == expected
 
-    records = [
+    records: list[dict[str, object]] = [
         {
             "data": {
                 "start_time": expected - 1000,
@@ -30,7 +30,12 @@ def test_parse_instant_and_filter_records_by_overlapping_interval():
         {"data": {"create_time": expected + 4000, "count": 3}},
     ]
     selected = list(filter_records(records, since_ms=expected, until_ms=expected + 2500))
-    assert [record["data"]["count"] for record in selected] == [1, 2]
+    counts: list[object] = []
+    for record in selected:
+        data = record["data"]
+        assert isinstance(data, dict)
+        counts.append(data["count"])
+    assert counts == [1, 2]
 
     with pytest.raises(ValueError, match="ISO-8601"):
         parse_instant_ms("not-a-date")
@@ -44,11 +49,11 @@ def test_parse_instant_and_filter_records_by_overlapping_interval():
         ({"data": {"count": 3}}, "timestamp"),
     ],
 )
-def test_time_filter_rejects_ambiguous_or_invalid_records(record, message):
+def test_time_filter_rejects_ambiguous_or_invalid_records(record: dict[str, object], message: str):
     with pytest.raises(ValueError, match=message):
         list(filter_records([record], since_ms=0, until_ms=10))
 
 
 def test_time_filter_accepts_finite_numeric_strings():
-    records = [{"data": {"start_time": "1", "end_time": "2", "count": 1}}]
+    records: list[dict[str, object]] = [{"data": {"start_time": "1", "end_time": "2", "count": 1}}]
     assert list(filter_records(records, since_ms=0, until_ms=10)) == records

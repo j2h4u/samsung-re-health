@@ -1,9 +1,13 @@
 import json
 import os
+import shlex
 import subprocess
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from typing import cast
+
+_PASSWORD_LENGTH = 8
 
 
 def wait_for(path: Path, processes: list[subprocess.Popen], timeout: int) -> None:
@@ -16,23 +20,43 @@ def wait_for(path: Path, processes: list[subprocess.Popen], timeout: int) -> Non
         time.sleep(0.2)
 
 
+def _response_field(payload: bytes, field: str) -> str:
+    response = cast(object, json.loads(payload))
+    if not isinstance(response, dict):
+        raise ValueError("Invalid login response")
+    data = cast(dict[str, object], response).get("data")
+    if not isinstance(data, dict):
+        raise ValueError("Invalid login response")
+    value = cast(dict[str, object], data).get(field)
+    if not isinstance(value, str):
+        raise ValueError("Invalid login response")
+    return value
+
+
 def start_login() -> None:
     home = Path.home()
     password = os.environ["SAMSUNG_VNC_PASSWORD"]
-    if len(password) != 8 or not password.isascii():
+    if len(password) != _PASSWORD_LENGTH or not password.isascii():
         raise SystemExit("Set SAMSUNG_VNC_PASSWORD to eight ASCII characters.")
 
     password_file = home / "vnc.pass"
-    subprocess.run(
-        ["x11vnc", "-storepasswd", password, str(password_file)],
+    # x11vnc takes the validated VNC password and output path as arguments.
+    subprocess.run(  # noqa: S603
+        ["/usr/bin/x11vnc", "-storepasswd", password, str(password_file)],
         check=True,
         stdout=subprocess.DEVNULL,
     )
     password_file.chmod(0o600)
-    handler = json.loads(subprocess.check_output(["samsung-re-health", "install-handler"]))
-    callback = Path(handler["data"]["redirect_file"])
+    callback = Path(
+        _response_field(
+            subprocess.check_output(
+                ["/app/.venv/bin/samsung-re-health", "install-handler"],
+            ),
+            "redirect_file",
+        )
+    )
     if callback.is_file():
-        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
+        subprocess.run(["/app/.venv/bin/samsung-re-health", "auth-complete"], check=True)
         return
     connected = home / "vnc-connected"
     connected.unlink(missing_ok=True)
@@ -49,7 +73,7 @@ def start_login() -> None:
 
     commands = [
         [
-            "x11vnc",
+            "/usr/bin/x11vnc",
             "-localhost",
             "-rfbport",
             "5900",
@@ -57,10 +81,10 @@ def start_login() -> None:
             str(password_file),
             "-forever",
             "-afteraccept",
-            f"touch {connected}",
+            f"/usr/bin/touch {shlex.quote(str(connected))}",
         ],
         [
-            "websockify",
+            "/usr/bin/websockify",
             "--web=/usr/share/novnc",
             "--ssl-only",
             "--cert=/tls/cert.pem",
@@ -73,16 +97,22 @@ def start_login() -> None:
     with ExitStack() as stack:
         processes = []
         for command in commands:
-            process = subprocess.Popen(command)
+            # All three commands above use container-installed programs and local paths.
+            process = subprocess.Popen(command)  # noqa: S603
             stack.callback(process.terminate)
             processes.append(process)
         wait_for(connected, processes, timeout=1800)
-        response = json.loads(subprocess.check_output(["samsung-re-health", "auth-start"]))
-        login_url = response["data"]["login_url"]
-        if subprocess.run([*browser_command, login_url], timeout=15).returncode:
+        login_url = _response_field(
+            subprocess.check_output(
+                ["/app/.venv/bin/samsung-re-health", "auth-start"],
+            ),
+            "login_url",
+        )
+        # auth-start validates the Samsung sign-in URL before returning it.
+        if subprocess.run([*browser_command, login_url], timeout=15).returncode:  # noqa: S603
             raise SystemExit("Unable to open the Samsung sign-in page.")
         wait_for(callback, processes, timeout=900)
-        subprocess.run(["samsung-re-health", "auth-complete"], check=True)
+        subprocess.run(["/app/.venv/bin/samsung-re-health", "auth-complete"], check=True)
 
 
 if __name__ == "__main__":

@@ -7,14 +7,14 @@ from pathlib import Path
 from samsung_health_cloud.child_process import JobProcess
 
 
-def _ignore_term_with_child(pid_file):
+def _ignore_term_with_child(pid_file: str) -> None:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: S603
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     Path(pid_file).write_text(str(child.pid))
     time.sleep(60)
 
 
-def test_timeout_polls_without_blocking_and_kills_process_group(tmp_path):
+def test_timeout_polls_without_blocking_and_kills_process_group(tmp_path: Path):
     pid_file = tmp_path / "child.pid"
     job = JobProcess(_ignore_term_with_child, (str(pid_file),), 0.4)
     job.start()
@@ -29,10 +29,11 @@ def test_timeout_polls_without_blocking_and_kills_process_group(tmp_path):
             assert time.monotonic() - start < 0.5
             time.sleep(0.02)
         assert job.kill_at is not None
-        assert job.process.is_alive()
+        process = job.process
+        assert process is not None and process.is_alive()
         job.kill_at = time.monotonic()
         assert job.poll() == "timeout"
-        assert not job.process.is_alive()
+        assert not process.is_alive()
         child_pid = int(pid_file.read_text())
         stat = Path(f"/proc/{child_pid}/stat")
         while True:

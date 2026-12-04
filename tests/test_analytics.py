@@ -7,7 +7,7 @@ from samsung_health_cloud.analytics import HealthAnalytics
 from samsung_health_cloud.cache import HealthCache
 
 
-def add(cache: HealthCache, manifest: str, uuid: str, **data):
+def add(cache: HealthCache, manifest: str, uuid: str, **data: object) -> None:
     cache.upsert_documents(
         manifest,
         [
@@ -62,7 +62,13 @@ def test_daily_steps_returns_consolidated_value_not_raw_records(tmp_path: Path):
         "distance_m": 4000.0,
         "calories_kcal": 190.0,
     }
-    assert report["calculations"]["record_selection"]["rule"].startswith("source_type == -2")
+    calculations = report["calculations"]
+    assert isinstance(calculations, dict)
+    record_selection = calculations["record_selection"]
+    assert isinstance(record_selection, dict)
+    rule = record_selection["rule"]
+    assert isinstance(rule, str)
+    assert rule.startswith("source_type == -2")
 
 
 def test_sleep_merges_overlapping_segments_and_reports_efficiency(tmp_path: Path):
@@ -124,4 +130,10 @@ def test_heart_rate_returns_final_statistics(tmp_path: Path):
         "minimum_bpm": 60.0,
         "maximum_bpm": 90.0,
     }
-    assert report["calculations"]["arithmetic_mean_bpm"]["source_field"].endswith(".heart_rate")
+    calculations = report["calculations"]
+    assert isinstance(calculations, dict)
+    arithmetic_mean = calculations["arithmetic_mean_bpm"]
+    assert isinstance(arithmetic_mean, dict)
+    source_field = arithmetic_mean["source_field"]
+    assert isinstance(source_field, str)
+    assert source_field.endswith(".heart_rate")

@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from typing import Any
-from urllib.parse import urlparse
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import TypedDict, Unpack, cast
+from urllib.parse import ParseResult, urlparse
 
 import httpx
 
 from .auth import SamsungHealthCloudError, safe_http_call, validate_response_url
 from .exceptions import DocumentRequestError, DownloadBudgetExceeded
-from .models import DeviceProfile
+from .models import DeviceProfile, reject_unknown_options
 from .scsp import APP_VERSION
 
 __all__ = ["DATA_URL", "CloudDataClient"]
@@ -18,71 +20,89 @@ DATA_URL = "https://api.samsungcloud.com"
 _MANIFEST_PATTERN = re.compile(r"com\.samsung\.(?:health|shealth)(?:\.[a-z0-9_]+)+")
 _E2EE_HEADERS = {"enabled": "ON", "disabled": "OFF", "none": "NONE"}
 _ALLOWED_DATA_HOSTS = {"api.samsungcloud.com"}
+_HTTPS_PORT = 443
+_MAX_PAGE_SIZE = 1000
 
 
-def _validate_data_base_url(url: str) -> str:
-    parsed = urlparse(url)
+def _validate_authority(parsed: ParseResult) -> str:
     if parsed.scheme != "https":
         raise SamsungHealthCloudError("data transport must use HTTPS")
     if not parsed.hostname:
         raise SamsungHealthCloudError("data transport URL missing hostname")
     if parsed.username or parsed.password:
         raise SamsungHealthCloudError("data transport userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
+    if parsed.port is not None and parsed.port != _HTTPS_PORT:
         raise SamsungHealthCloudError("data transport non-443 port forbidden")
+    return parsed.hostname.lower()
+
+
+def _validate_host(hostname: str) -> None:
+    if hostname not in _ALLOWED_DATA_HOSTS:
+        raise SamsungHealthCloudError(f"untrusted host for health data transport: '{hostname}'")
+
+
+def _validate_data_base_url(url: str) -> str:
+    parsed = urlparse(url)
+    hostname = _validate_authority(parsed)
     if parsed.path not in ("", "/"):
         raise SamsungHealthCloudError("data transport base URL path must be root")
     if parsed.query or parsed.fragment:
         raise SamsungHealthCloudError("data transport query/fragment forbidden")
-    hostname = parsed.hostname.lower()
-    if hostname not in _ALLOWED_DATA_HOSTS:
-        raise SamsungHealthCloudError(f"untrusted host for health data transport: '{hostname}'")
+    _validate_host(hostname)
     return f"https://{hostname}"
 
 
 def _validate_endpoint_url(url: str) -> str:
     parsed = urlparse(url)
-    if parsed.scheme != "https":
-        raise SamsungHealthCloudError("data transport must use HTTPS")
-    if not parsed.hostname:
-        raise SamsungHealthCloudError("data transport URL missing hostname")
-    if parsed.username or parsed.password:
-        raise SamsungHealthCloudError("data transport userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
-        raise SamsungHealthCloudError("data transport non-443 port forbidden")
+    hostname = _validate_authority(parsed)
     if not parsed.path.startswith("/data/v3/"):
         raise SamsungHealthCloudError("data transport endpoint path must begin with /data/v3/")
     if parsed.query or parsed.fragment:
         raise SamsungHealthCloudError("data transport query/fragment forbidden in base endpoint")
-    hostname = parsed.hostname.lower()
-    if hostname not in _ALLOWED_DATA_HOSTS:
-        raise SamsungHealthCloudError(f"untrusted host for health data transport: '{hostname}'")
+    _validate_host(hostname)
     return url
+
+
+def _validate_time_range(start_time: int | None, end_time: int | None) -> None:
+    if (start_time is not None and start_time < 0) or (end_time is not None and end_time < 0):
+        raise ValueError("time bounds must be non-negative")
+    if start_time is not None and end_time is not None and start_time > end_time:
+        raise ValueError("start time must not be after end time")
+
+
+def _event_params(checkpoint: int, limit: int) -> dict[str, str]:
+    if not isinstance(checkpoint, int) or isinstance(checkpoint, bool) or checkpoint < 0:
+        raise ValueError("checkpoint must be a non-negative integer")
+    return {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
+
+
+@dataclass(frozen=True, slots=True)
+class _DataQuery:
+    limit: int = 1
+    page_token: str | None = None
+    e2ee_state: str = "disabled"
+    start_time: int | None = None
+    end_time: int | None = None
+    checkpoint: int | None = None
 
 
 def _data_request(
     *,
     manifest_id: str,
     schema_revision: int,
-    limit: int,
-    page_token: str | None,
-    e2ee_state: str,
-    start_time: int | None,
-    end_time: int | None,
-    checkpoint: int | None,
+    query: _DataQuery,
 ) -> tuple[str, dict[str, str]]:
+    limit, page_token, e2ee_state = query.limit, query.page_token, query.e2ee_state
+    start_time, end_time, checkpoint = query.start_time, query.end_time, query.checkpoint
     if not _MANIFEST_PATTERN.fullmatch(manifest_id):
         raise ValueError("invalid Samsung Health manifest id")
-    if not 1 <= limit <= 1000:
+    if not 1 <= limit <= _MAX_PAGE_SIZE:
         raise ValueError("limit must be between 1 and 1000")
     if schema_revision < 0:
         raise ValueError("schema revision must be non-negative")
     if e2ee_state not in _E2EE_HEADERS:
         raise ValueError("invalid E2EE state")
-    if (start_time is not None and start_time < 0) or (end_time is not None and end_time < 0):
-        raise ValueError("time bounds must be non-negative")
-    if start_time is not None and end_time is not None and start_time > end_time:
-        raise ValueError("start time must not be after end time")
+    _validate_time_range(start_time, end_time)
     params: dict[str, str] = {
         "schemaRevision": str(schema_revision),
         "limit": str(limit),
@@ -95,11 +115,32 @@ def _data_request(
         params["end_time"] = str(end_time)
 
     if checkpoint is not None:
-        if not isinstance(checkpoint, int) or isinstance(checkpoint, bool) or checkpoint < 0:
-            raise ValueError("checkpoint must be a non-negative integer")
-        params = {"limit": str(limit), "lastCheckPoint": str(checkpoint)}
+        params = _event_params(checkpoint, limit)
     endpoint = "events" if checkpoint is not None else "documents"
     return endpoint, params
+
+
+class _DocumentOptions(TypedDict, total=False):
+    limit: int
+    page_token: str | None
+    e2ee_state: str
+    start_time: int | None
+    end_time: int | None
+
+
+class PageOptions(TypedDict, total=False):
+    limit: int
+    e2ee_state: str
+    start_page_token: str | None
+    start_time: int | None
+    end_time: int | None
+
+
+class _IteratorOptions(TypedDict, total=False):
+    page_size: int
+    e2ee_state: str
+    start_time: int | None
+    end_time: int | None
 
 
 class CloudDataClient:
@@ -151,22 +192,12 @@ class CloudDataClient:
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1,
-        page_token: str | None = None,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
-        checkpoint: int | None = None,
-    ) -> dict[str, Any]:
+        query: _DataQuery,
+    ) -> dict[str, object]:
         endpoint, params = _data_request(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
-            limit=limit,
-            page_token=page_token,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
-            checkpoint=checkpoint,
+            query=query,
         )
         target_url = f"{self.base_url}/data/v3/{manifest_id}/{endpoint}"
         _validate_endpoint_url(target_url)
@@ -181,7 +212,7 @@ class CloudDataClient:
                     "Accept": "application/json",
                     "User-Agent": f"{self.profile.model_name}; {self.profile.client_tag}; com.sec.android.app.shealth={APP_VERSION}",
                     "authorization": cloud_authorization,
-                    "x-sc-e2ee-state": _E2EE_HEADERS[e2ee_state],
+                    "x-sc-e2ee-state": _E2EE_HEADERS[query.e2ee_state],
                 },
             ),
         )
@@ -196,37 +227,30 @@ class CloudDataClient:
         )
         if getattr(response, "history", None) or response.is_redirect:
             raise SamsungHealthCloudError("document GET redirect not allowed")
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             raise DocumentRequestError(response.status_code)
         try:
-            payload = response.json()
+            payload = cast(object, response.json())
         except ValueError as exc:
             raise SamsungHealthCloudError("document GET returned invalid JSON") from exc
         if not isinstance(payload, dict):
             raise SamsungHealthCloudError("document GET returned an invalid payload")
-        return payload
+        return cast(dict[str, object], payload)
 
+    # Public data client exposes Samsung document query parameters.
     def list_documents(
         self,
         *,
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1,
-        page_token: str | None = None,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
-    ) -> dict[str, Any]:
+        **options: Unpack[_DocumentOptions],
+    ) -> dict[str, object]:
         return self._list_data(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            limit=limit,
-            page_token=page_token,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
+            query=_DataQuery(**options),
         )
 
     def list_events(
@@ -237,28 +261,25 @@ class CloudDataClient:
         cloud_authorization: str,
         checkpoint: int,
         limit: int = 1000,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         return self._list_data(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            checkpoint=checkpoint,
-            limit=limit,
+            query=_DataQuery(limit=limit, checkpoint=checkpoint),
         )
 
+    # Public pagination exposes Samsung document query parameters.
     def iter_pages(
         self,
         *,
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        limit: int = 1000,
-        e2ee_state: str = "disabled",
-        start_page_token: str | None = None,
-        start_time: int | None = None,
-        end_time: int | None = None,
-    ) -> Iterator[dict[str, Any]]:
-        page_token: str | None = start_page_token
+        **options: Unpack[PageOptions],
+    ) -> Iterator[dict[str, object]]:
+        reject_unknown_options(options.keys(), PageOptions.__annotations__.keys())
+        page_token: str | None = options.get("start_page_token")
         seen_tokens: set[str] = set()
         if page_token:
             seen_tokens.add(page_token)
@@ -269,11 +290,11 @@ class CloudDataClient:
                 manifest_id=manifest_id,
                 schema_revision=schema_revision,
                 cloud_authorization=cloud_authorization,
-                limit=limit,
+                limit=options.get("limit", 1000),
                 page_token=page_token,
-                e2ee_state=e2ee_state,
-                start_time=start_time,
-                end_time=end_time,
+                e2ee_state=options.get("e2ee_state", "disabled"),
+                start_time=options.get("start_time"),
+                end_time=options.get("end_time"),
             )
             next_token = page.get("nextPageToken")
             if not isinstance(next_token, str) or not next_token:
@@ -285,28 +306,27 @@ class CloudDataClient:
             yield page
             page_token = next_token
 
+    # Public document iterator exposes Samsung query parameters.
     def iter_documents(
         self,
         *,
         manifest_id: str,
         schema_revision: int,
         cloud_authorization: str,
-        page_size: int = 1000,
-        e2ee_state: str = "disabled",
-        start_time: int | None = None,
-        end_time: int | None = None,
-    ) -> Iterator[dict[str, Any]]:
+        **options: Unpack[_IteratorOptions],
+    ) -> Iterator[dict[str, object]]:
+        reject_unknown_options(options.keys(), _IteratorOptions.__annotations__.keys())
         for page in self.iter_pages(
             manifest_id=manifest_id,
             schema_revision=schema_revision,
             cloud_authorization=cloud_authorization,
-            limit=page_size,
-            e2ee_state=e2ee_state,
-            start_time=start_time,
-            end_time=end_time,
+            limit=options.get("page_size", 1000),
+            e2ee_state=options.get("e2ee_state", "disabled"),
+            start_time=options.get("start_time"),
+            end_time=options.get("end_time"),
         ):
             documents = page.get("documents", [])
             if isinstance(documents, list):
-                for doc in documents:
+                for doc in cast(list[object], documents):
                     if isinstance(doc, dict):
-                        yield doc
+                        yield cast(dict[str, object], doc)

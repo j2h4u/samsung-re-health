@@ -1,8 +1,8 @@
 from pathlib import Path
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import (
     HealthConfig,
     SamsungHealthClient,
@@ -110,15 +110,21 @@ def test_local_client_read_data(tmp_path: Path):
             client.cache,
             config,
             "weight",
-            since=None,
-            until=None,
-            limit=10,
-            offset=0,
-            field="weight",
-            fields=None,
+            {
+                "since": None,
+                "until": None,
+                "limit": 10,
+                "offset": 0,
+                "field": "weight",
+                "fields": None,
+            },
         )
         assert projected["count"] == 1
-        assert projected["records"][0]["weight"] == 70.5
+        records = projected["records"]
+        assert isinstance(records, list)
+        first_record = records[0]
+        assert isinstance(first_record, dict)
+        assert first_record["weight"] == 70.5
 
 
 def test_local_client_summary(tmp_path: Path):
@@ -145,3 +151,13 @@ def test_online_client_status(tmp_path: Path):
         assert st["user_id_present"] is True
         assert st["health_access_expires_at"] == 2000000000
         assert st["health_access_expired"] is False
+
+
+def test_local_client_rejects_unknown_selection(tmp_path: Path):
+    from collections.abc import Callable
+    from typing import cast
+
+    client = SamsungHealthLocalClient(config=HealthConfig(cache_path=tmp_path / "test.sqlite3"))
+    for method in (client.analyze, client.read_data):
+        with pytest.raises(TypeError, match="unexpected keyword argument"):
+            cast(Callable[..., object], method)("sleep", unknown=True)

@@ -7,7 +7,7 @@ import urllib.parse
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import SupportsFloat, SupportsInt, cast
 
 import httpx
 
@@ -20,6 +20,7 @@ from .account_storage import (
     verify_no_symlink_components,
     write_json,
 )
+from .auth import is_trusted_auth_host, json_object
 from .capture_redirect import is_expected_redirect_uri
 from .constants import AUTH_CLIENT_ID, ENTRY_POINT_URL, REDIRECT_URI
 from .credentials import (
@@ -30,7 +31,18 @@ from .crypto import code_challenge, decrypt_auth_value, encrypt_svc_param, rando
 from .exceptions import AuthenticationError, SamsungHealthCloudError
 
 _PENDING_MAX_AGE_SECONDS = 15 * 60
+_PENDING_MAX_CLOCK_SKEW_SECONDS = 60
 _MASTER_SCHEMA = "io.github.charlesbel.samsung-account.master"
+
+
+def _has_forbidden_auth_components(parsed: urllib.parse.SplitResult, port: int | None) -> bool:
+    return bool(
+        parsed.username
+        or parsed.password
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+    )
 
 
 def _validate_response_url(
@@ -55,7 +67,7 @@ def _validate_response_url(
         raise SamsungHealthCloudError(f"{operation} response URL is from an untrusted authority")
 
 
-def _validate_sign_in_uri(value: Any) -> str:
+def _validate_sign_in_uri(value: object) -> str:
     if not isinstance(value, str):
         raise SamsungHealthCloudError("Samsung entry point omitted sign-in URI")
     try:
@@ -68,12 +80,8 @@ def _validate_sign_in_uri(value: Any) -> str:
     if (
         parsed.scheme != "https"
         or parsed.hostname != "account.samsung.com"
-        or parsed.username
-        or parsed.password
-        or port not in (None, 443)
+        or _has_forbidden_auth_components(parsed, port)
         or not parsed.path.startswith("/accounts/")
-        or parsed.query
-        or parsed.fragment
     ):
         raise SamsungHealthCloudError("Samsung entry point returned an untrusted sign-in URI")
     return urllib.parse.urlunsplit(("https", "account.samsung.com", parsed.path, "", ""))
@@ -88,20 +96,12 @@ def _trusted_auth_server_url(value: str) -> str:
     except (TypeError, ValueError) as exc:
         raise AuthenticationError("Samsung returned an invalid authentication server") from exc
     host = (parsed.hostname or "").lower()
-    trusted = (
-        host == "account.samsung.com"
-        or host == "samsungosp.com"
-        or host.endswith(".samsungosp.com")
-    )
+    trusted = is_trusted_auth_host(host)
     if (
         parsed.scheme != "https"
         or not trusted
-        or parsed.username
-        or parsed.password
-        or port not in (None, 443)
+        or _has_forbidden_auth_components(parsed, port)
         or parsed.path not in ("", "/")
-        or parsed.query
-        or parsed.fragment
     ):
         raise AuthenticationError("Samsung returned an untrusted authentication server")
     return f"https://{host}"
@@ -131,6 +131,14 @@ def _decrypt_redirect(redirect_uri: str, state: str) -> tuple[str, str, str]:
     return auth_server, code, login_id
 
 
+def _master_identity(response: dict[str, object]) -> tuple[str, str]:
+    token = response.get("userauth_token") or response.get("userAuthToken")
+    user_id = response.get("userId") or response.get("user_id")
+    if not isinstance(token, str) or not token or not isinstance(user_id, str) or not user_id:
+        raise AuthenticationError("Samsung response omitted master user token or user id")
+    return token, user_id
+
+
 class AccountBootstrap:
     """Independent Samsung Account master-state-v1 bootstrap for samsung-re-health."""
 
@@ -158,7 +166,7 @@ class AccountBootstrap:
     def __enter__(self) -> AccountBootstrap:
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.close()
 
     def start(self, country: str = "us", locale: str = "en-US") -> str:
@@ -170,7 +178,7 @@ class AccountBootstrap:
             ) from exc
         _validate_response_url(response, expected_url=ENTRY_POINT_URL, operation="entry point")
         self._raise_success(response, "entry point")
-        entry = self._json(response, "entry point")
+        entry = json_object(response, "Samsung entry point")
 
         device_id = secrets.token_hex(16)
         if self.master_path.exists():
@@ -206,7 +214,7 @@ class AccountBootstrap:
         try:
             encrypted = encrypt_svc_param(
                 payload,
-                int(entry["chkDoNum"]),
+                int(cast(SupportsInt, entry["chkDoNum"])),
                 str(entry["pkiPublicKey"]),
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -238,29 +246,7 @@ class AccountBootstrap:
     def _complete(
         self, redirect_uri: str, *, consume: Callable[[], None] | None
     ) -> dict[str, bool | int]:
-        pending = read_json(self.pending_path)
-        state = ""
-        verifier = ""
-        device_id = ""
-        try:
-            created_at = pending["created_at"]
-            if isinstance(created_at, bool):
-                raise TypeError
-            age = time.time() - float(created_at)
-            state = pending["state"]
-            verifier = pending["code_verifier"]
-            device_id = pending["device_id"]
-            if not all(isinstance(item, str) and item for item in (state, verifier, device_id)):
-                raise TypeError
-        except (KeyError, TypeError, ValueError):
-            age = float("inf")
-        if age < -60 or age > _PENDING_MAX_AGE_SECONDS:
-            with matching_json(self.pending_path, pending) as matches:
-                if matches:
-                    secure_unlink(self.pending_path)
-                    if consume is not None:
-                        consume()
-            raise AuthenticationError("Pending Samsung authentication has expired")
+        pending, state, verifier, device_id = self._pending_authentication(consume)
         if not is_expected_redirect_uri(redirect_uri):
             raise AuthenticationError(
                 "Samsung redirect does not match the configured callback target"
@@ -273,7 +259,7 @@ class AccountBootstrap:
         if self.master_path.exists():
             current = read_json(self.master_path)
             validate_master_state_v1(current)
-            created = float(current["created_at"])
+            created = float(cast(SupportsFloat, current["created_at"]))
         if consume is not None:
             consume()
         try:
@@ -298,14 +284,10 @@ class AccountBootstrap:
             operation="master authentication",
         )
         self._raise_success(response, "master authentication")
-        master_response = self._json(response, "master authentication")
-        token = master_response.get("userauth_token") or master_response.get("userAuthToken")
-        user_id = master_response.get("userId") or master_response.get("user_id")
-        if not isinstance(token, str) or not token or not isinstance(user_id, str) or not user_id:
-            raise AuthenticationError("Samsung response omitted master user token or user id")
+        token, user_id = _master_identity(json_object(response, "Samsung master authentication"))
 
         now = time.time()
-        master_state = {
+        master_state: dict[str, object] = {
             "schema": _MASTER_SCHEMA,
             "schema_version": 1,
             "generation": str(uuid.uuid4()),
@@ -323,6 +305,34 @@ class AccountBootstrap:
             secure_unlink(self.pending_path)
         return self.public_status()
 
+    def _pending_authentication(
+        self, consume: Callable[[], None] | None
+    ) -> tuple[dict[str, object], str, str, str]:
+        pending = read_json(self.pending_path)
+        state = ""
+        verifier = ""
+        device_id = ""
+        try:
+            created_at = pending["created_at"]
+            if isinstance(created_at, bool):
+                raise TypeError
+            age = time.time() - float(cast(SupportsFloat, created_at))
+            state = pending["state"]
+            verifier = pending["code_verifier"]
+            device_id = pending["device_id"]
+            if not all(isinstance(item, str) and item for item in (state, verifier, device_id)):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            age = float("inf")
+        if age < -_PENDING_MAX_CLOCK_SKEW_SECONDS or age > _PENDING_MAX_AGE_SECONDS:
+            with matching_json(self.pending_path, pending) as matches:
+                if matches:
+                    secure_unlink(self.pending_path)
+                    if consume is not None:
+                        consume()
+            raise AuthenticationError("Pending Samsung authentication has expired")
+        return pending, cast("str", state), cast("str", verifier), cast("str", device_id)
+
     def public_status(self) -> dict[str, bool | int]:
         if not self.master_path.exists():
             return {
@@ -338,16 +348,6 @@ class AccountBootstrap:
             "schema_version": 1,
             "user_id_present": bool(credentials.user_id),
         }
-
-    @staticmethod
-    def _json(response: httpx.Response, operation: str) -> dict[str, Any]:
-        try:
-            value = response.json()
-        except ValueError as exc:
-            raise SamsungHealthCloudError(f"Samsung {operation} returned invalid JSON") from exc
-        if not isinstance(value, dict):
-            raise SamsungHealthCloudError(f"Samsung {operation} returned an invalid payload")
-        return value
 
     @staticmethod
     def _raise_success(response: httpx.Response, operation: str) -> None:

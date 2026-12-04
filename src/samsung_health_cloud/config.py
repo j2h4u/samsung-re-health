@@ -22,6 +22,16 @@ def _default_cache_path() -> Path:
     return Path(platformdirs.user_data_dir(APP_NAME)) / "health.sqlite3"
 
 
+def _cache_path(value: Path | str | None) -> Path:
+    if value is not None:
+        return Path(value)
+    if "SAMSUNG_HEALTH_CACHE" in os.environ:
+        return Path(os.environ["SAMSUNG_HEALTH_CACHE"])
+    if "SAMSUNG_HEALTH_CACHE_DB" in os.environ:
+        return Path(os.environ["SAMSUNG_HEALTH_CACHE_DB"])
+    return _default_cache_path()
+
+
 def _parse_timezone(tz: str | ZoneInfo) -> ZoneInfo:
     if isinstance(tz, ZoneInfo):
         return tz
@@ -29,6 +39,32 @@ def _parse_timezone(tz: str | ZoneInfo) -> ZoneInfo:
         return ZoneInfo(tz)
     except ZoneInfoNotFoundError as exc:
         raise UsageError(f"invalid timezone name: '{tz}'") from exc
+
+
+def _profile_from_env() -> DeviceProfile:
+    names = {
+        "SAMSUNG_HEALTH_DEVICE_MODEL": "model_name",
+        "SAMSUNG_HEALTH_DEVICE_ALIAS": "alias",
+        "SAMSUNG_HEALTH_COUNTRY_CODE": "country_code",
+        "SAMSUNG_HEALTH_ANDROID_SDK": "android_sdk",
+        "SAMSUNG_HEALTH_ANDROID_RELEASE": "android_release",
+        "SAMSUNG_HEALTH_PLATFORM_VERSION": "platform_version",
+        "SAMSUNG_HEALTH_DEVICE_TYPE": "device_type",
+    }
+    return DeviceProfile(
+        **{field: os.environ[name] for name, field in names.items() if name in os.environ}
+    )
+
+
+def _timeout(value: float | str) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise UsageError("timeout must be a positive finite number at most 300 seconds") from exc
+    max_timeout = 300.0
+    if isinstance(value, bool) or not 0 < numeric <= max_timeout:
+        raise UsageError("timeout must be a positive finite number at most 300 seconds")
+    return numeric
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +76,8 @@ class HealthConfig:
     device_profile: DeviceProfile = field(default_factory=DeviceProfile)
     timeout: float = 30.0
 
-    def __init__(
+    # Preserve the public positional constructor signature.
+    def __init__(  # noqa: PLR0913, PLR0917
         self,
         master_state_path: Path | str | None = None,
         state_path: Path | str | None = None,
@@ -67,62 +104,17 @@ class HealthConfig:
         else:
             resolved_state = _default_state_path()
 
-        # cache_path
-        if cache_path is not None:
-            resolved_cache = Path(cache_path)
-        elif "SAMSUNG_HEALTH_CACHE" in os.environ:
-            resolved_cache = Path(os.environ["SAMSUNG_HEALTH_CACHE"])
-        elif "SAMSUNG_HEALTH_CACHE_DB" in os.environ:
-            resolved_cache = Path(os.environ["SAMSUNG_HEALTH_CACHE_DB"])
-        else:
-            resolved_cache = _default_cache_path()
+        resolved_cache = _cache_path(cache_path)
 
-        # timezone
-        if timezone is not None:
-            resolved_tz = _parse_timezone(timezone)
-        elif "SAMSUNG_HEALTH_TIMEZONE" in os.environ:
-            resolved_tz = _parse_timezone(os.environ["SAMSUNG_HEALTH_TIMEZONE"])
-        else:
-            resolved_tz = ZoneInfo("UTC")
-
-        # device_profile
-        if device_profile is not None:
-            resolved_profile = device_profile
-        else:
-            profile_args: dict[str, str] = {}
-            if "SAMSUNG_HEALTH_DEVICE_MODEL" in os.environ:
-                profile_args["model_name"] = os.environ["SAMSUNG_HEALTH_DEVICE_MODEL"]
-            if "SAMSUNG_HEALTH_DEVICE_ALIAS" in os.environ:
-                profile_args["alias"] = os.environ["SAMSUNG_HEALTH_DEVICE_ALIAS"]
-            if "SAMSUNG_HEALTH_COUNTRY_CODE" in os.environ:
-                profile_args["country_code"] = os.environ["SAMSUNG_HEALTH_COUNTRY_CODE"]
-            if "SAMSUNG_HEALTH_ANDROID_SDK" in os.environ:
-                profile_args["android_sdk"] = os.environ["SAMSUNG_HEALTH_ANDROID_SDK"]
-            if "SAMSUNG_HEALTH_ANDROID_RELEASE" in os.environ:
-                profile_args["android_release"] = os.environ["SAMSUNG_HEALTH_ANDROID_RELEASE"]
-            if "SAMSUNG_HEALTH_PLATFORM_VERSION" in os.environ:
-                profile_args["platform_version"] = os.environ["SAMSUNG_HEALTH_PLATFORM_VERSION"]
-            if "SAMSUNG_HEALTH_DEVICE_TYPE" in os.environ:
-                profile_args["device_type"] = os.environ["SAMSUNG_HEALTH_DEVICE_TYPE"]
-            resolved_profile = DeviceProfile(**profile_args)
-
-        # timeout
-        resolved_timeout: object = (
-            timeout if timeout is not None else os.environ.get("SAMSUNG_HEALTH_TIMEOUT", 30.0)
+        resolved_tz = _parse_timezone(
+            timezone if timezone is not None else os.environ.get("SAMSUNG_HEALTH_TIMEZONE", "UTC")
         )
-        try:
-            numeric_timeout = float(resolved_timeout)
-        except (TypeError, ValueError) as exc:
-            raise UsageError(
-                "timeout must be a positive finite number at most 300 seconds"
-            ) from exc
-        if (
-            isinstance(resolved_timeout, bool)
-            or not numeric_timeout > 0
-            or numeric_timeout > 300.0
-            or not numeric_timeout < float("inf")
-        ):
-            raise UsageError("timeout must be a positive finite number at most 300 seconds")
+
+        resolved_profile = device_profile if device_profile is not None else _profile_from_env()
+        resolved_timeout = (
+            timeout if timeout is not None else os.environ.get("SAMSUNG_HEALTH_TIMEOUT", "30.0")
+        )
+        numeric_timeout = _timeout(resolved_timeout)
 
         object.__setattr__(self, "master_state_path", resolved_master)
         object.__setattr__(self, "state_path", resolved_state)
@@ -141,24 +133,8 @@ class HealthConfig:
         tz_env = os.environ.get("SAMSUNG_HEALTH_TIMEZONE", "UTC")
         timeout_env = float(os.environ.get("SAMSUNG_HEALTH_TIMEOUT", "30.0"))
 
-        profile_args: dict[str, str] = {}
-        if "SAMSUNG_HEALTH_DEVICE_MODEL" in os.environ:
-            profile_args["model_name"] = os.environ["SAMSUNG_HEALTH_DEVICE_MODEL"]
-        if "SAMSUNG_HEALTH_DEVICE_ALIAS" in os.environ:
-            profile_args["alias"] = os.environ["SAMSUNG_HEALTH_DEVICE_ALIAS"]
-        if "SAMSUNG_HEALTH_COUNTRY_CODE" in os.environ:
-            profile_args["country_code"] = os.environ["SAMSUNG_HEALTH_COUNTRY_CODE"]
-        if "SAMSUNG_HEALTH_ANDROID_SDK" in os.environ:
-            profile_args["android_sdk"] = os.environ["SAMSUNG_HEALTH_ANDROID_SDK"]
-        if "SAMSUNG_HEALTH_ANDROID_RELEASE" in os.environ:
-            profile_args["android_release"] = os.environ["SAMSUNG_HEALTH_ANDROID_RELEASE"]
-        if "SAMSUNG_HEALTH_PLATFORM_VERSION" in os.environ:
-            profile_args["platform_version"] = os.environ["SAMSUNG_HEALTH_PLATFORM_VERSION"]
-        if "SAMSUNG_HEALTH_DEVICE_TYPE" in os.environ:
-            profile_args["device_type"] = os.environ["SAMSUNG_HEALTH_DEVICE_TYPE"]
-
         try:
-            profile = DeviceProfile(**profile_args)
+            profile = _profile_from_env()
         except ValueError as exc:
             raise UsageError(f"invalid device profile environment configuration: {exc}") from exc
 

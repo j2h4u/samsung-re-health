@@ -1,3 +1,5 @@
+import secrets
+
 import httpx
 import pytest
 
@@ -10,6 +12,9 @@ from samsung_health_cloud.auth import (
 
 def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
     seen = {}
+    master = secrets.token_urlsafe()
+    access = secrets.token_urlsafe()
+    refresh = secrets.token_urlsafe()
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
@@ -18,7 +23,7 @@ def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
             seen["authorize"] = params
             assert params["client_id"] == HEALTH_CLIENT_ID
             assert params["response_type"] == "code"
-            assert params["userauth_token"] == "synthetic-test-master-token"
+            assert params["userauth_token"] == master
             assert "scope" not in params
             return httpx.Response(
                 200,
@@ -34,8 +39,8 @@ def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
         return httpx.Response(
             200,
             json={
-                "access_token": "synthetic-test-health-token",
-                "refresh_token": "synthetic-test-refresh-token",
+                "access_token": access,
+                "refresh_token": refresh,
                 "expires_in": 100,
                 "refresh_token_expires_in": 200,
                 "token_type": "bearer",
@@ -45,21 +50,23 @@ def test_health_auth_uses_pkce_without_scope_and_redacts_tokens():
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         token = HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            master_token=master,
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",
         )
 
     assert token.user_id == "uid-1"
-    assert token.access_token == "synthetic-test-health-token"
-    assert token.refresh_token == "synthetic-test-refresh-token"
-    assert "synthetic-test-health-token" not in repr(token)
-    assert "synthetic-test-refresh-token" not in repr(token)
+    assert token.access_token == access
+    assert token.refresh_token == refresh
+    assert access not in repr(token)
+    assert refresh not in repr(token)
     assert set(seen) == {"authorize", "token"}
 
 
 def test_health_auth_detaches_sensitive_httpx_exception():
+    master = secrets.token_urlsafe()
+
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(f"failed {request.url}", request=request)
 
@@ -69,16 +76,17 @@ def test_health_auth_detaches_sensitive_httpx_exception():
     ):
         HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            master_token=master,
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",
         )
-    assert "synthetic-test-master-token" not in str(captured.value)
+    assert master not in str(captured.value)
     assert captured.value.__context__ is None
 
 
 def test_health_auth_rejects_redirects_and_prevents_credential_replay():
+    master = secrets.token_urlsafe()
     requested_hosts: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -101,7 +109,7 @@ def test_health_auth_rejects_redirects_and_prevents_credential_replay():
     ):
         HealthAuth(client).issue(
             auth_server_url="https://eu-auth2.samsungosp.com",
-            master_token="synthetic-test-master-token",
+            master_token=master,
             login_id="person@example.com",
             verifier="fixed-verifier",
             physical_address="fixed-physical",

@@ -1,0 +1,910 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "identity": "raw-pair-v1",
+    "roots": [
+      "src",
+      "scripts"
+    ],
+    "tools": {
+      "pyscn": {
+        "version": "1.33.2",
+        "min_lines": 8,
+        "min_nodes": 20,
+        "max_edit_distance": 50,
+        "ignore_literals": false,
+        "ignore_identifiers": false,
+        "cost_model_type": "python",
+        "type1_threshold": 0.85,
+        "type2_threshold": 0.75,
+        "type3_threshold": 0.7,
+        "type4_threshold": 0.65,
+        "similarity_threshold": 0.65,
+        "enable_dfa": true,
+        "enabled_clone_types": [
+          "type1",
+          "type2",
+          "type3",
+          "type4"
+        ],
+        "min_similarity": 0.0,
+        "max_similarity": 1.0,
+        "max_results": 0,
+        "grouping_mode": "complete_linkage",
+        "grouping_threshold": 0.65,
+        "k_core_k": 2,
+        "lsh_enabled": "false",
+        "max_memory_mb": 0,
+        "enable_batching": false,
+        "max_goroutines": 1,
+        "timeout_seconds": 300,
+        "exclude_patterns": [
+          "**/*.pyc"
+        ]
+      },
+      "jscpd": {
+        "version": "5.4.3",
+        "minTokens": 50,
+        "minLines": 5,
+        "maxLines": 1000000,
+        "mode": "weak",
+        "ignoreIdentifiers": true,
+        "ignoreLiterals": true,
+        "maxGapLines": 2,
+        "similarity": 0.8,
+        "minNodes": 20,
+        "format": [
+          "python"
+        ],
+        "gitignore": false,
+        "absolute": true,
+        "maxSize": "1mb",
+        "reporters": [
+          "json"
+        ]
+      }
+    }
+  },
+  "accepted": [
+    {
+      "detector": "jscpd",
+      "identity": "0b0911dd19f0a6f38f864577981bcbad5bdcfe59ab4b89c8ebb90d1e19c43db8",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "0d7ea7425e3ddfea4cffcd10b7387b5523bfb13187b3fbe8e1754331e9458f9c",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.start_time, exercise.end_time, exercise.duration. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "0f6afe2de3ce754436d90b69f6a334ae3db479ba8a05f80fd7286000a6a432b5",
+      "count": 1,
+      "reason": "Different semantic-map keys: exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate vs weight.height, weight.body_fat, weight.body_fat_mass. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "0fca6b8226daf31b4d0bc7cc71bc728189fb414bde03dcfed3d98ecda61795da",
+      "count": 1,
+      "reason": "Different semantic-map keys: BLOOD_PRESSURE.systolic, BLOOD_PRESSURE.diastolic, BLOOD_PRESSURE.mean vs caffeine_intake.unit_amount, water_intake.amount, water_intake.unit_amount. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "11f8d1f3902be92d620f4b0060adcdcb9c38fc4bfd9332c0dc31e9131a95372d",
+      "count": 1,
+      "reason": "The metric definition denylist rejects sensitive or non-metric candidate fields. `record_output` uses an explicit safe-key allowlist for returned record data. Both affect exposure but operate on different inputs and make opposite selection decisions."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "12ea777648adc9b066fbf93ffe6e3b7c54a5baff98cbc8378ad348104e7c351b",
+      "count": 1,
+      "reason": "`running_dynamics_points` captures chart point indices/duration fields, while `running_dynamics_ratings` describes aggregate score/rating metadata in a separate table. Fields and source meaning differ."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "13ebf3b6ae075f4da1d3c0a1bd6df2e0f490d8c596a161770b23ce35cec5f6af",
+      "count": 1,
+      "reason": "Sleep calculation metadata describes detected awake periods and sampled heart rate. MCP schema lines define inventory request fields. No repeated behavior exists across a report catalog and external request contract."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "141c9461ad55e7e8c0f2a583faa85bf2f2acf83e90f42c7d91afce8b2093d2bc",
+      "count": 1,
+      "reason": "Both readers unpack one projection context. The nested reader resolves the measurement payload while the summary reader validates the workout timestamp and emits summary rows."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "14f285b0317c1280e2e6310ced53f715da0b69dc8015c78b67627ddcb02e92e5",
+      "count": 1,
+      "reason": "`discovery_inventory` returns global inventory immediately for an empty query. `discover` validates and processes a concrete discovery request. The nearby function boundaries mark related but distinct inventory/list versus discover operations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "168fc1bd8caf38f5d9039a07a18da3e83a3bfd1b1158158f93f094f401db4412",
+      "count": 1,
+      "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs exercise.duration, exercise.distance, exercise.calorie. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "18f7d2d428bf1724b593175e29448afdfc1f449d5285954fab43153bd14d9bba",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs heart_rate.comment, oxygen_saturation.start_time, oxygen_saturation.end_time. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "1ca1db288c6c46c6d7a9ffcae4541b82868d06f2af8098b6491e5c8cedd669e9",
+      "count": 1,
+      "reason": "Different semantic-map keys: target.achieved, total_score.Heart Health Score, exercise_score.Heart Health Score exercise component vs agg.after Samsung's aggregation, daily_score.calculated from the preceding seven days, accumulated_training_load.Accumulated Daily Cardio Load for the day. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "1ee62a15764c53244ed32c80afbfc51c19e171bf84e8e465180cf505f057ea9b",
+      "count": 1,
+      "reason": "Different semantic-map keys: oxygen_saturation.end_time, oxygen_saturation.spo2, oxygen_saturation.heart_rate vs exercise.calorie, exercise.mean_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "243b9036ba518d650901a1299841e03df44ab8cc975cf606dbc04b0682dbb801",
+      "count": 1,
+      "reason": "Different semantic-map keys: oxygen_saturation.end_time, oxygen_saturation.spo2, oxygen_saturation.heart_rate vs exercise.mean_heart_rate, exercise.min_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "2baf8110e10b4ddbcb75d5cdc040c85d70b2db75536dea9b754f12181cfc6808",
+      "count": 1,
+      "reason": "Metric candidate exclusions (timestamps, labels, descriptions) differ from positive metric modifier vocabulary (body, sleep, active, mean/min/max). These are complementary filters in the classifier."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "34320f55eaf8bba5af54c66a61ef54928d67c8e372bfbd368338c38a6bddc16e",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.max_power, exercise.mean_power, exercise.max_rpm. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "36027cca426b850887df85d17479563d69514c5c490d8fbc422f88fbf28dd8cf",
+      "count": 1,
+      "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs oxygen_saturation.start_time, oxygen_saturation.end_time, oxygen_saturation.spo2. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "3d74d25ce04536d1a9979d3b9ccbbf7455570e3c65a6d26ac267e2510c32d958",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time vs step_daily_trend.speed. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "4038bdce0d88907e4aea5f84569f9516e98ecbcd53d3e19ffdf3aae69d337354",
+      "count": 1,
+      "reason": "The CLI passes the same online session values to three different operations. Analysis refreshes the required streams, data refreshes one manifest before returning records, and sync applies a manifest selection and returns a sync summary."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "408a215f5ba6fee9991edc07b84c006957d8d95e4b4709a08fe1d351a65175a1",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs trans_fat (g), monosaturated_fat (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "41a9ddc2d55fb4bcccf83bc6013888588ce019fe9bffcfd655620e61db02fffa",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.physical_recovery, sleep.mental_recovery, sleep.sleep_cycle vs exercise.exercise_type, exercise.count, exercise.count_type. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "423f535c91b84b5d047fa594412c7baed96501c25482ab0af5cb5bd26cd59af6",
+      "count": 1,
+      "reason": "Different semantic-map keys: stress.min, stress.max, BLOOD_PRESSURE.systolic vs oxygen_saturation.low_duration, SKIN_TEMPERATURE.baseline, SKIN_TEMPERATURE.lower_bound. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "47ecc23d74f7c473e747df995559fbc9945f925ddb4e152308bc96cb13cd464a",
+      "count": 1,
+      "reason": "The metric definition code has separate denylist/allowlist checks for candidate metric fields. `record_output` enumerates safe record keys. Both govern field exposure, but one screens metadata candidates and the other explicitly selects public record output, so policy purpose differs."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "48379e2dfeaada67057c327369134f3124693ebcbb25954eb69bf616e066a59f",
+      "count": 1,
+      "reason": "Different semantic-map keys: weight.skeletal_muscle_mass, weight.total_body_water vs exercise.mean_heart_rate, exercise.min_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "49ca6a2ca010bc830fcd0330aea55a3decfff10b23add0b937dd57c29843b9f6",
+      "count": 1,
+      "reason": "Different semantic-map keys: active_time.active time, mvpa_time.MVPA time, mvpa_impulse.MVPA intensity vs sleep_duration.Total sleep recording time, total_rem_duration.Total REM sleep duration, total_light_duration.Total light sleep duration. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "4c474e31cae99b3145ae586a8b24ab2145ee7768b5d9c4f0a8cb618657473dd6",
+      "count": 1,
+      "reason": "Metric candidate exclusions for time/text metadata differ from positive subject metric vocabulary. One rejects metadata fields and the other selects metric-like vocabulary, complementary parts of a single classifier rather than duplicated logic."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "4cc0111093c22a3153088cbe99c571852cb2a32ba13d9efcaadc20bc0e078528",
+      "count": 1,
+      "reason": "Different semantic-map keys: exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate vs weight.body_fat_mass, weight.muscle_mass, weight.fat_free. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "4f59f4a4d44db7fed6dceceda43818bd2d0b007a28eb0647f393073d76497430",
+      "count": 1,
+      "reason": "The metric-name classifier excludes metadata-like names, while record output filters location/device-sensitive fields. Their rules differ because one determines metric eligibility and the other protects exported record contents."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "50a07ecdbd9f63e0632e9502b8a052a638c6d78e835504929ae0f03dea84e525",
+      "count": 1,
+      "reason": "One range defines inventory group/limit/offset parameters. The other defines a manifest target field for another MCP tool. Repeated property-schema syntax describes different request contracts."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "50ba5fa369afa704ed1dbc4722b75e5f3e96eaed56b613b783ae2937e52d2719",
+      "count": 1,
+      "reason": "`analysis_engine` describes exercise duration as sum of source durations and heart rate as duration-weighted source-record metrics. `analytics.py` describes sleep-window union duration and source-record count. Shared metadata format, different domain and calculation semantics."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "52ecec9412cb3c23673a4830690e27a207a107eedfae30e52609d252ec40d3b3",
+      "count": 1,
+      "reason": "The analysis engine documents sleep-record time-in-bed/stage derivations. Analytics documents sleep-day window union duration and source-record counts. They describe distinct metrics and formulas despite sharing a calculations mapping format."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "53c24036e8e03cba215af63b5626536d1ac8c8aa0edbc7aa361f4ffa5e6ac308",
+      "count": 1,
+      "reason": "The grouped adapter rejects period, latest, all-history, and comparison selectors. The health adapter dispatches those options to health-specific analysis. The similar signatures serve different routing rules."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "5545249c8d27538543c0d1008c0e1e26eb10f7281234e3bfa3aa98efdd501a48",
+      "count": 1,
+      "reason": "`steps(day)` reads daily step records and `heart_rate(day)` reads heart-rate records. Both use day bounds and cache access but query separate manifests and return metric-specific results."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "57778051d17a83d8f3387d405ca80f69ab2e6dd63f6c40b224e01e4c58a1a841",
+      "count": 1,
+      "reason": "Both ranges are slices of one sleep calculation metadata mapping, and repeated keys/formulas for stage coverage, awake/REM block counts, heart-rate, and oxygen metrics are literally shared catalog content. Detector windows overlap within the same dictionary rather than separate implementations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "58c070ab86622960be7007635774581d962e3b7503b42437b5e19f816c4e04dd",
+      "count": 1,
+      "reason": "The registration blocks declare distinct MCP tools (`status`, `types`, `inventory`) with different handlers and schemas. Repeated `_register_tool` structure is the tool registry's per-tool declarative format."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "5b6bec7ed843d10b0105326d02661ae571bfa7aa1354ad74b54da7895eff02fc",
+      "count": 1,
+      "reason": "Metric-name eligibility rules and record-output allowlisting both classify field names, but the first infers safe/meaningful metric fields from word components while the second uses an explicit public key set. Related privacy intent, different policy mechanics."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "5cbb216b3e45cf22b18daf0e26fc72fb4389defb8973985947611780a3b78ba3",
+      "count": 1,
+      "reason": "Different semantic-map keys: stress.max, BLOOD_PRESSURE.systolic, BLOOD_PRESSURE.diastolic vs total_rem_duration.Total REM sleep duration, total_light_duration.Total light sleep duration, SLEEP_COMBINED.movement_awakening. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "621b1d11af139059e54038a50630a2b3f5d5dae0f7370ffb37f7022a270c8823",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.movement_awakening, sleep.physical_recovery, sleep.mental_recovery vs exercise.mean_rpm, exercise.live_data, exercise.location_data. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "63534d7aa411272328ebff832ac92522c18afe8c33cf143ee9013033104e8283",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs exercise.count_type, exercise.max_speed, exercise.mean_speed. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "63dad15bb8af649ba54457a3f2d97a08c9f329994239c86dc6dd2e245fde0f39",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.duration, exercise.distance, exercise.calorie. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "643e3bc61f7e272b9cb485ff2311a4928317b1495b3e08f8a339420ad2f9c2d6",
+      "count": 1,
+      "reason": "Different semantic-map keys: exercise.calorie, exercise.mean_heart_rate, exercise.min_heart_rate vs weight.time_offset, weight.weight, weight.height. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "677f8850166234f167c7456c346196baafb1ded3ecd741a270a19c98abfe1f7d",
+      "count": 1,
+      "reason": "The listed relative-row definitions describe distinct activity-day unit and running-dynamics table schemas, with different JSON paths/columns. Repeated tuple-based declarative syntax is the schema representation, not duplicated same-schema responsibility."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "6d6d957de64372394404c18cf1c72c74d8dfef58bea31cb549fe13c4930149c4",
+      "count": 1,
+      "reason": "The exercise calculation metadata describes source-record mean/min/max heart rate, while the sleep metadata describes sampled heart-rate values measured within a time window. Despite matching metric keys like minimum_bpm, source populations and meanings differ."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "6d7f50b82cc95d2ef34490fd822c6da8f13c1d978098a07006b127fd8218e764",
+      "count": 1,
+      "reason": "The metric definition code classifies allowed metric names. `sql_execution` defines permitted SQL function names for query validation. Both are allowlists but accept different kinds of tokens for different security boundaries."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "6dc764a27d6ea0c07714b6cabf78e317798586bb9bf6445ba4ab3df943e57e3e",
+      "count": 1,
+      "reason": "Both migration code blocks inspect SQLite table columns to decide schema changes. One inspects document and sync-state columns, while the other inspects staging-table columns. Same schema-introspection mechanics repeated for separate DB schemas."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "705124b2868bb5efde54b3e1ff115c6cada3a5cb62eb859375f0887e6a7c755d",
+      "count": 1,
+      "reason": "The exercise range documents exercise event/duration/distance/calorie and duration-weighted heart-rate calculations. The sleep range documents time-in-bed/stages/sleep efficiency definitions. Both are calculation metadata dictionaries, but cover different metric domains and formulas."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7059a95ac2339881b6f655babe127f9b9259944e8176932671a29edb5fd92b50",
+      "count": 1,
+      "reason": "`_check_status` asserts status-tool privacy fields and false token presence. `_check_sync_status` asserts a no-refresh response plus persisted sync state including record count/error. These are neighboring smoke checks for separate tool contracts, with only the common RPC/JSON boilerplate repeated."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "71b101263ecb210508e7ae3bb1e4cd299c690930bcd2afb9dd3c9d2269a70499",
+      "count": 1,
+      "reason": "The intervals overlap in one generic-coverage summary. Each expression adds the count for a different evidence category, such as official documentation or APK evidence."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "71b89c6ec3f03c438a37122bce2f658be0e1953a46f1a659ccf6bd6f2e5b4457",
+      "count": 1,
+      "reason": "Different semantic-map keys: exercise.calorie vs exercise.max_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "73aad8f945dd33a91bfaaf704e01061b921e57a09ac726d78ca7065033a5bb8d",
+      "count": 1,
+      "reason": "`running_dynamics_ratings` stores score fields and status, while `exercise_laps` stores interval indices and interval attributes. Similar declarative column tuple pattern, separate data responsibilities."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "76decb03b70a4edb707b3bed0d4c4ff7f550c3c3706e79733d15f3835e6cbcb2",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.binning_data, heart_rate.start_time, heart_rate.end_time vs exercise.comment, exercise.additional, weight.start_time. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "772e6c23029ee90d10abe0c27377b73d7492dfecfa0f53183733a1e9027f54a2",
+      "count": 1,
+      "reason": "The windows overlap the same exception declarations. Each type represents a different failure and supports existing catches and error reporting."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7764080448b8e37af401ddfdab359abeee9207171511d4703740063635b01c0a",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.movement_awakening, sleep.physical_recovery, sleep.mental_recovery vs sleep.factor_01, sleep.factor_02, sleep.factor_03. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7a4fa48aab5092570a5961508a3703a998a660084d8c9a52e1be7ce7ac02a45b",
+      "count": 1,
+      "reason": "Both begin a transaction, load a schedule row and check active runs. One uses `BEGIN IMMEDIATE` for a state-changing reservation path, the other `BEGIN` for a read/check path. Shared lookup responsibilities are related, while lock strength and caller operation differ materially."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7ef1f27d72b4344cf834ff76238733f96d99576aa198187c93b6a1cef376857a",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs shr_value (bpm), prev_shr_avg (bpm). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "80a89cbea8e7ac3d2094def1a2b9f1040b159fa454727fbe0f7e94ab148242bf",
+      "count": 1,
+      "reason": "Different semantic-map keys: exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate vs weight.body_fat, weight.body_fat_mass, weight.muscle_mass. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "80acf40f3f9760cc571f8afaf1b798c606f001449fc0e550668bcd7d2d187097",
+      "count": 1,
+      "reason": "The first range loads staged manifest/state/checkpoint rows to validate or publish a staged transaction. `_stream_is_active` separately looks up old live sync state to decide whether a stream is active. Related reads support distinct commit-versus-activity decisions."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "83ede6fb7804256dbd865d9a10319ed396b4cf3087b847cc976825951009db77",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.max_speed, exercise.mean_speed, exercise.max_altitude. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "84ab2298c949e144834e300807fee33d1401ee90279a7c8a2480921275e544cd",
+      "count": 1,
+      "reason": "Different semantic-map keys: heart_rate.binning_data, heart_rate.comment, oxygen_saturation.start_time vs oxygen_saturation.comment, exercise.start_time, exercise.end_time. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "85c05277fb23a2471a7f4acfab957e773cfea06a4cad7301fcd2a28bf6a1ed4e",
+      "count": 1,
+      "reason": "Sleep output formulas for awake/REM detection differ from MCP tool parameter schema for period/latest. Output calculation metadata and input validation have separate responsibilities."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "8601872646ec493db4562cb326b80544ef4d87564aeb23d70b3411cf8f4cc645",
+      "count": 1,
+      "reason": "Both ranges declare per-record-type SQL columns (route save time/distance versus best-record achievement time/type). Same schema DSL but unrelated record tables and fields."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "874b39284ebde7191262f3bb0fc790331718f0613f031c2c114ff05adcde78d2",
+      "count": 1,
+      "reason": "`_string_maps` and `_fields` each check a list and validate every element with a per-item validator, but item contracts differ (string maps versus metric fields), so the common list-validation form is not duplicated domain responsibility."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "8b37117b88faed2b17f21607e773c68e82b8a39db155ddd875ba7aa1d2d7d407",
+      "count": 1,
+      "reason": "Both ranges return adjacent health-refresh/cloud credential presence and expiry metadata from the same auth state and timestamp. This is one account-status response construction responsibility, and the overlap at lines 179-185 reflects detector windowing of one continuous dictionary literal."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "8ebf742b93b0353579ab84b49d59a8e9b857cdeb38998b69f23f9f01da41679a",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs walk_time (ms), run_time (ms). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "95c52ac0ac39d5e60c5b9ff88a9e913556cda6ef1f321b6b73a04e4f79b0ff59",
+      "count": 1,
+      "reason": "The wrappers acquire publication versus sync locks, respectively, to protect different shared-state operations. Matching decorator mechanics do not mean duplicated synchronization responsibility."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "969f0332156638a76d396eca17ea2514cc71889390a6e23df31943bf6eb49f07",
+      "count": 1,
+      "reason": "Different semantic-map keys: BLOOD_PRESSURE.systolic, BLOOD_PRESSURE.diastolic, BLOOD_PRESSURE.mean vs caffeine_intake.amount, caffeine_intake.unit_amount, water_intake.amount. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "9a0a423061a794ed786a0f87e222a36ef364306ed755470f193a77fcf80a4c0b",
+      "count": 1,
+      "reason": "Different semantic-map keys: weight.fat_free, weight.fat_free_mass, weight.skeletal_muscle vs exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "9afed6bb2d771858d8840b5937be3489dd5d0f479f61c484dbe8dd4b31986c69",
+      "count": 1,
+      "reason": "The lock sidecar path opens/validates its persistent lock target. `_verify_read_file` opens a data file and can return false/unknown for missing/unreadable cases. Different purposes and failure contracts despite matching `os.open`/fstat mechanics."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "9be4ae6f1f3e65b96ee00440b321100627c25374c491fec0f654e31e6e4105ca",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.mental_recovery, sleep.sleep_cycle, sleep.factor_01 vs exercise.mean_power, exercise.max_rpm, exercise.mean_rpm. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "a022bb9646124555c7a3452df32539ea4a4ad0688c7fac84eabed40565b94fde",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.start_time, exercise.end_time, exercise.duration. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "a6de6b02ec3c90bdc3c65404e5845dff02117dd35f2b499e0f04e8af45a3e1c6",
+      "count": 1,
+      "reason": "`exercise_laps` maps interval records and interval type/group fields. `running_dynamics_points` maps chart-series samples. Both describe nested exercise data but different record kinds and output schemas."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ac995c46008c3da7b1731180cf86f2d9615ec4bfdc9d59fb31b2adc88f176b29",
+      "count": 1,
+      "reason": "Exercise metadata enumerates event and duration-weighted heart-rate derivations. Sleep metadata enumerates oxygen and snoring plus baseline behavior. Similar dict syntax represents disjoint domain-specific calculations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "acc1fc07a746d4ccef9e5b723672f367c25af81cf41bfc7442a648879d4fbd12",
+      "count": 1,
+      "reason": "two adjacent CLI mapping blocks copy supplied device arguments into profile_args using explicit key/value selection. The overlap is one profile mapping responsibility spread across consecutive conditions, not two independent copies."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "adfc7a46f62413481300bae802d9d8f34030a1b3e36e6f70e6a13a11dc8a5401",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.total_sleep_time_weight, sleep.sleep_efficiency_with_latency, sleep_stage.start_time vs step_daily_trend.binning_data, heart_rate.start_time, heart_rate.end_time. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ae805e30cf24df36f698968f71f190399af31c2d5254ba934b22994f50cf337b",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_cycle vs sleep.sleep_efficiency_with_latency. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "af04cef6ad248fc99520591df453729ed796b997fb96870f566ab1462e835a40",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "af9d709cdeba98db71ae15da9bb4f32a248a6c940669beacd17574950f49e832",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.movement_awakening, sleep.physical_recovery, sleep.mental_recovery vs sleep.sleep_cycle, sleep.factor_01, sleep.factor_02. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b1e60444acea8aca8d9b163c9ad7c634e9d7daccd3454d5a84c18faa0503de3c",
+      "count": 1,
+      "reason": "Different semantic-map keys: oxygen_saturation.low_duration, SKIN_TEMPERATURE.baseline vs SKIN_TEMPERATURE.min. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b2219389e3d4e0166b14a21ec599385cda21564efd504f329d918df1fc2e4f44",
+      "count": 1,
+      "reason": "The snippets are different `CategoryScale` entries: the first defines food-intake meal codes, the second ECG classification codes. Both are enum scale data with distinct domains and official mappings."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b61be4fd2428d8e0d6ce4229527bfa9dca7fa9d75db745fd99b1cf1af5d5a17b",
+      "count": 1,
+      "reason": "Both validate opened file descriptors as regular files owned by current UID and private-mode on POSIX. Lock sidecars always require privacy, while generic read files honor `require_private`. This is overlapping trust-boundary validation, with distinct caller policy."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b810f65e03a5bbaf854bc2f7d37f0fb8740a685e4d5e44add29dfe3f1e98af6f",
+      "count": 1,
+      "reason": "Both snippets are adjacent ordered key/value serialization entries for one device profile mapping. The detector reports overlapping ranges within one mapping, not duplicated mapping logic."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "b84cec0988a26f5037fcb8b8da841e1219f0b404d9ecce70fd9b43de6c3b4fd2",
+      "count": 1,
+      "reason": "Different semantic-map keys: BLOOD_PRESSURE.systolic, BLOOD_PRESSURE.diastolic, BLOOD_PRESSURE.mean vs caffeine_intake.unit_amount, water_intake.amount, water_intake.unit_amount. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ba9f85dcd78fa09aa9f16fba1fda73b8e8a76b24b26208cad204bf05167f75fd",
+      "count": 1,
+      "reason": "Exercise calculation definitions describe source heart-rate statistics, while MCP contract lines define inventory request properties such as optional manifest/group. They have different data direction and validation/analysis behavior."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "babd2ed5ac46acdc0b534d4301fc9aa834961f6c5f111e1052111e1d949ec6c4",
+      "count": 1,
+      "reason": "The page iterator owns continuation and loop detection. The document iterator calls it to iterate individual records, with a different public option for page size. Neither repeats pagination logic."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "bbdbb7d015296c9254278a06fab19db110ded1c16a612a3e95cfa3642ec662e6",
+      "count": 1,
+      "reason": "Different semantic-map keys: NUTRITION.calorie, breathing.cycle, stress.min vs exercise.sweat_loss, oxygen_saturation.min, oxygen_saturation.max. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "c08663bebb64bf556154ec848e01afc9fd2ff14ae693bd933381b61ebd8a31a4",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs total_fat (g), carbohydrate (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "c40aa25f25b43dda736164a97ba1bd97d4f5c669157a589936597d8a411c9d9e",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs exercise.max_heart_rate, exercise.altitude_gain, exercise.altitude_loss. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "c9c37c4c2183ed53587876ffe360d0db66ea5b889c02c9f808b6cf62d0816559",
+      "count": 1,
+      "reason": "Different semantic-map keys: weight.muscle_mass, weight.fat_free, weight.fat_free_mass vs exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "cbd1180c3d3d1cd0b431474cdfabbd253cebb510864a474ceb33a03f070335a2",
+      "count": 1,
+      "reason": "Entries define separate Myotest metrics (effective contact time versus effective flight time) with distinct labels/descriptions. Repeated `FieldDefinition` structure is the table's declarative format, not duplicated behavior."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "cd23ddad08dabbb60c6c8d4f73b7798577a2afa67a55fc77d6d3ab9334eb3154",
+      "count": 1,
+      "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time vs exercise.altitude_loss, exercise.incline_distance, exercise.decline_distance. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "cde4c401ae0c0411ad8522b125a9206cdc1d16b5bf0c21f8617b98fd79b2ad0d",
+      "count": 1,
+      "reason": "`metric_discovery` and `sql_schema` import the same registry/form/scale symbols to construct metric and SQL-schema views. This is repeated module dependency surface, but no behavior is in the imported lines. Cannot infer duplicated responsibility from imports alone."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ce9ceb851780b4ff389e0b7eb15f683ab500505b16b5b843eb5977d37455f215",
+      "count": 1,
+      "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs step_daily_trend.distance, step_daily_trend.calorie, step_daily_trend.speed. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "cf0dbfef83b68bd70b039a34d066071d55638eed7db58568625603dc25dcda9c",
+      "count": 1,
+      "reason": "The two windows are overlapping slices of one forbidden-parts set used to reject unsafe/non-metric field names. This is one policy table, not separate implementations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d053a347d7883820c07921607acff72b13b977e8be335afb3732cfb24f58d2a2",
+      "count": 1,
+      "reason": "Both are adjacent sleep calculation metadata. The first range includes stage/time-in-bed/reporting definitions while the second adds REM periods and sampled heart-rate calculations. There is overlap in the broader sleep catalog but not repeated entries with equivalent formulas."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d32e9b96946d8a0cc305d63c2e5f850a5fec3e2b27fcec549b91d0953f9ef92d",
+      "count": 1,
+      "reason": "Different semantic-map keys: oxygen_saturation.end_time, oxygen_saturation.spo2, oxygen_saturation.heart_rate vs weight.time_offset, weight.weight. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d39d3ec2f7e1eb352352e8560f1294161ae1762dc4cc784f3718b1504b369d94",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.count_type, exercise.max_speed, exercise.mean_speed. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d4855b32a9b8adf09964646e6b4074bcb1c13e171dd60e9fd7b055d6f8eb1259",
+      "count": 1,
+      "reason": "Adjacent config initialization lines assign resolved paths and timeout into instance fields. The overlap is one constructor's set of path/config assignments, not separate duplicate behavior."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d76b920d091edd3c3823c71f24341c524556592c4499afdc6c9f72fe8d9a515e",
+      "count": 1,
+      "reason": "`_field_valid` checks field-definition keys and `_schema_valid` checks schema-level keys. Matching `_valid_optional` calls implement separate object schemas."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d8371bc6de94cd46be20db14069f89bfc2e72dff13937c6b0861d9d150eee70e",
+      "count": 1,
+      "reason": "Different semantic-map keys: BLOOD_PRESSURE.systolic, BLOOD_PRESSURE.diastolic vs oxygen_saturation.low_duration. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "d9fb8d6a86a95ad7ce6b2ae33a37907a29d248cddba2a90a8ff0c1faf713f957",
+      "count": 1,
+      "reason": "The `status/types` registration block and `analyze/summary` registrations define different external tool schemas and handlers. Repeated contract structure is required per tool."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "da60d2a2e0c932789e0dd33a23e2633f92398d010acd66b00ea3c893e0ab1e15",
+      "count": 1,
+      "reason": "Stress calibration table maps histogram bins and base heart rate. Running-dynamics ratings map series/score fields. The matched lines are schema literals for unrelated source payloads."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "dc810d2be14be1a80d272a80a54d8d2e082c75fd9533831e1caaf949238f1c93",
+      "count": 1,
+      "reason": "`manifests_with_records` returns IDs backed by document rows, while `known_manifest_ids` returns the full known manifest set. Similar set-comprehension shape, intentionally different membership semantics."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "decc14552105dd40ef625a8ad389676c170df27cf2e8b632fba70b9468ff8c5f",
+      "count": 1,
+      "reason": "Metric metadata exclusions cover non-metric fields. Record-output allowlist enumerates useful health measurements. They intersect on metric names but are complementary filters at separate boundaries."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e17eaa4417c7df5e07eda8ad702b890e36e2c9ab93768fc30b82c41ecc579956",
+      "count": 1,
+      "reason": "Status checks privacy/token/master-state fields. Sync-status checks refresh acceptance, in-progress state and detailed persisted sync-state shape. The shared first RPC/JSON validation is test plumbing for distinct response contracts."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e1b4be9d066c1d20aa928a883867e43138c214009ee31881e6ad2932e6eaac08",
+      "count": 1,
+      "reason": "The ranges define separate `weight` and `inventory` command arguments and help text. Similar argparse setup is command declaration boilerplate for unrelated data actions."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e468af4fbe89687ecba7202e10b54f760ab8bb22bc36873906de31b7e2af8844",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs total_fat (g), carbohydrate (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e4f108b4b5baa422b9caac759282e28088225e9ed3fac1ee0b5ad7bba0bbd189",
+      "count": 1,
+      "reason": "Inventory pagination/query arguments and record-query selection arguments are different tool inputs with distinct semantics despite the shared JSON Schema declarations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e58a317c3c08bf4c45778be7b9b07ae4a0feb7fb1c04cc8a4544efb91923e61f",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs carbohydrate (g), protein (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e5dd5db8371b1798a9a36b581eea412481350c19c8b70271b3d02972f1b0da7a",
+      "count": 1,
+      "reason": "Metric-name positive vocabulary chooses analyzable health measures. The record-output allowlist chooses keys safe to expose from records. Similar domain words do not establish same responsibilities."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e678161ccad0e6a1440b5582e3f112e97277b4af9ed95b4cbb2947fe36bd478a",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.min_altitude, exercise.max_power, exercise.mean_power. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "e82676c77624f89eba5e324f2f0f3789d33c7e6805fcab626a2df22d4e220cdd",
+      "count": 1,
+      "reason": "The overlapping parser ranges are neighboring device argument definitions (model, alias, country/device metadata) with shared environment/default/help convention. The detector spans one continuous option block rather than independent cloned parser functions."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "eaeb6d94bb2f317f4dcbaa554b52c45e88e2e6e4dd7912942c070844597744de",
+      "count": 1,
+      "reason": "Different semantic-map keys: step_daily_trend.day_time, step_daily_trend.count, step_daily_trend.distance vs exercise.altitude_gain, exercise.altitude_loss, exercise.incline_distance. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ecba8e32a0a93a89050279963a4761bc87133641fd379f1dec8633e931808221",
+      "count": 1,
+      "reason": "The lock-file creation/open path applies no-follow/open flags to a sidecar, while `_inspect_directory` ensures a parent directory exists/is private. These protect different filesystem objects at different stages."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ed0ec9852e779cb5abd9a3fe6b6c594a871ce39ab233262a3c91579092d9f741",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs added_sugar (g), saturated_fat (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "f12a29c4224367b6429116f320cc4f84f3278e13e4eab01b79d6af6f3795998c",
+      "count": 1,
+      "reason": "Different generated field definitions: walk_time (ms), run_time (ms) vs dietary_fiber (g), sugar (g). Field names and units remain distinct."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "f2f76aab037f03a9a71b39362d49057e1b6cdbee6d76ae35689f2d28ed3a50b2",
+      "count": 1,
+      "reason": "The engine range is exercise calculation output metadata. The MCP range is a tool input JSON schema for an inventory-style call, including manifest selection. One describes computed metrics and the other validates external tool arguments."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "f641cfcd3ac2080392af3a49f0dfa4283eca8546ed96bb4b0c0c9bf40d714701",
+      "count": 1,
+      "reason": "Different semantic-map keys: weight.skeletal_muscle, weight.skeletal_muscle_mass, weight.total_body_water vs exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "f71f8889c8ee9f3fba6a592083882f36f003b82e291c25844f9ddacb96e87d3e",
+      "count": 1,
+      "reason": "The detector windows overlap in a single staged-publication operation. It loads the staged manifest, sync state, and checkpoint once each to decide whether to publish."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "fa8e1c3d4a690aae13f09113168b4e196437d0832a01d571d740e8183db8e605",
+      "count": 1,
+      "reason": "Different semantic-map keys: weight.fat_free_mass, weight.skeletal_muscle, weight.skeletal_muscle_mass vs exercise.mean_heart_rate, exercise.min_heart_rate, exercise.max_heart_rate. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "fcba8a554d9eb78b2a00741d80b36bfd5b9d0992351715519539491c82e1db5e",
+      "count": 1,
+      "reason": "Metric candidate denylist and record-output sensitive-key denylist cover different objects: schema field-name eligibility versus arbitrary record key redaction. Similar tokens such as device/path are shared but caller data differs."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "fe357f761dbdc34d41087f54966673186340574417e12fcfa7df61a88387cd71",
+      "count": 1,
+      "reason": "The engine range documents exercise result calculations. The MCP range defines another tool's manifest-id argument schema. Similar string/field metadata syntax serves result documentation versus request validation."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "ff23021632ddf047246cd72ff7786aeeeca1c709a117369d2510a8f2c100cfea",
+      "count": 1,
+      "reason": "Both loops validate that items are objects. One consumes top-level workout service entries for summaries and the other consumes score points for series. The distinct record traversal and output remain easy to inspect in place."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "052a70b5f20a5abf82658913d544f624d2d112dffb5313089f618d421d07780b",
+      "count": 1,
+      "reason": "Both are read-only single-row lookups using a connection context, but `snapshot_progress` keys sync-snapshot page token/start time by manifest plus schema revision and returns a tuple, whereas `sync_status` reads latest sync-state fields by manifest and returns a mapping."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "0748611c37249405d6410c456577b4fce905de13c4b91af03db5d89fb9ed6034",
+      "count": 1,
+      "reason": "`_verify_sidecar` checks an opened lock file descriptor. `_inspect_directory` stats a parent directory and validates directory type, ownership, and private directory mode. Both enforce filesystem trust boundaries but on different object types and access paths."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "11094f3590db01dc05d61868104e4d1df61567535893160429f712d9c08df57f",
+      "count": 1,
+      "reason": "Both decode an optional/required measurement payload and convert malformed or non-object JSON into `UnreadableMeasurementPayloadError`. `_myotest_payload` accepts `None` as absence, whereas `_decoded_payload` requires a payload object. Similar decoding policy, but call contracts differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "148521e3b5c0349c020bd4f890b4615658efc2fc873afb2cb6852f10a72ded42",
+      "count": 1,
+      "reason": "`GenericCoverage` declares report output fields for observed/analyzed metrics and source coverage. `PropertySchema` declares allowed JSON-schema property keywords/types. Both are TypedDict declarations, but their data contracts and consumers differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "261a84a94d578b163cd7323d919f062ff12f088a861d589d896df2c457e0c282",
+      "count": 1,
+      "reason": "`_verify_read_file` validates an opened regular file descriptor and conditionally requires private file mode. `_inspect_directory` validates the parent directory's type, ownership, and private directory mode. Similar owner/mode checks are required for different filesystem objects and policies."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "40c3967be2981032edc4cf78111f1f62bea19e683467b09990ccb6245286b891",
+      "count": 1,
+      "reason": "`_collection_statistics` summarizes dict/list values with object-key or element counts. `_nonnumeric_statistics` handles booleans and strings, then delegates other collections to the first function. The fallback call is shared composition, not duplicated responsibility."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "4a5e95737b94beee85f99f413186f91662134522c65fcd7e60df3ec6eb0601b3",
+      "count": 1,
+      "reason": "`json_object` validates an HTTP response is valid JSON object and reports operation-specific transport errors. `_decoded_payload` decodes a stored measurement payload and raises a domain-specific unreadable-measurement error. Both reject non-object JSON, but source formats and failure semantics differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "653ef13254e30ff6cfe0b6182e802f68ed4a6e1e57e19925482770b4b9f84713",
+      "count": 1,
+      "reason": "Inventory accepts an optional manifest and returns catalog information. Record reads require a valid manifest and return bounded cached records. The client lifetime and option access are common adapter mechanics."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "76072595091e5db0ea4e39ee6c8b163a477bc6c0d1f6c33c8b6926d8a1c2bc0b",
+      "count": 1,
+      "reason": "Both fstat a file descriptor and enforce regular-file, current-owner, private-mode constraints. `_verify_sidecar` always requires private permissions for a lock target, while `_verify_read_file` makes privacy conditional for general read targets. This is overlapping file trust-boundary validation, with distinct caller policy and error messages."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "7b5ef900061e144660ae423652f57897807013d3c20cf813bb946857e7f59e9e",
+      "count": 1,
+      "reason": "Both validate Samsung data-service URLs via parsed authority and host validation, but the base URL requires root path and normalizes to HTTPS host, while endpoint URL requires a `/data/v3/` path and preserves the endpoint. Same security boundary helper sequence, different URL invariants and return values."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "a11cebecce246d0d6868137749d76893102af6a7ed9181f105d715758fdfc8a7",
+      "count": 1,
+      "reason": "Builders preserve separate evidence classes: official/conventional documentation carries documented source and schema caveat. Registry uses local manifest provenance. APK uses version, SHA-256, and reconstruction caveat. Their output metadata and validation options differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "b15704ebce3ef0177612557a36f50ef8dd0ef5e43fa7fb2cf461f973aff38c60",
+      "count": 1,
+      "reason": "Both MCP adapters extract typed request fields. Analyze selects analysis modes and may require group or field permission. Read records bounds a dataset by manifest, dates, pagination, and fields."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "c81ec33fb90d553875c809654b24c3e34a2c5ad65c889e97fd266ade6e756136",
+      "count": 1,
+      "reason": "Both validate v1 master-state subobjects and raise on malformed inputs, but account validation permits only login_id/user_id and returns those values, while identity validation requires auth_server_url/userauth_token plus URL-authority validation. Different schema contracts."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "cfe141a38539a555ed389185829d19ed2dee4ae8161e88c4a6dba6fcecc6c0f7",
+      "count": 1,
+      "reason": "The queried rows overlap, but `records` returns decoded inner record data with ascending stable ordering and unlimited default pagination, while `envelopes` returns parsed full envelopes with descending ordering and explicit bounded pagination. APIs intentionally expose different representations."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "d67555cdee8ce15e8dc1efa11d4f716ce8e7457900750785773f7e48c6a1488f",
+      "count": 1,
+      "reason": "Both query overlapping documents for a manifest and time window, but `records` returns decoded record data ordered ascending with a default unlimited limit, while `envelopes` preserves full envelopes ordered descending and enforces a bounded positive limit. Shared SQL shape is intentional query plumbing, not the same API responsibility."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "d87d4fe25becb9591d1d438e116d1a83387b872b5708768a0ffc25b632e19c78",
+      "count": 1,
+      "reason": "Both validate optional keys in a metric-definition object, but `_field_valid` checks field properties such as path/type/formula/constraints whereas `_schema_valid` checks schema properties such as fields/revision/parent/imports. Key sets and nested validators differ."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "e9462b4bd1b65cb24629cd6b35154667cfdbb3e49eeb62d24b2d99646a80063e",
+      "count": 1,
+      "reason": "Both are decorator wrappers that forward args/results, but one holds `publication_lock` around publication and the other holds `sync_lock` around sync. Different locks protect different concurrency boundaries, so wrapper similarity does not imply duplicated behavior."
+    },
+    {
+      "detector": "pyscn",
+      "identity": "ec6fc05ee46ef71960db5d6fe50b782ef6d7c78d1df222b2390144d80dfda318",
+      "count": 1,
+      "reason": "Both validate sync event lists, but updated events require a non-empty id and matching embedded document with dict data, while deleted events require id plus two integer timestamps. They validate different wire event shapes and outputs."
+    }
+  ]
+}

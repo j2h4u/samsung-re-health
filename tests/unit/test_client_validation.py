@@ -1,8 +1,8 @@
 from pathlib import Path
 
 import pytest
-from conftest import seed_published_catalog
 
+from conftest import seed_published_catalog
 from samsung_health_cloud import HealthConfig, SamsungHealthClient, SamsungHealthLocalClient
 from samsung_health_cloud.exceptions import UsageError
 

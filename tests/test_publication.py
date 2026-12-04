@@ -1,4 +1,6 @@
+import pathlib
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -7,8 +9,8 @@ from samsung_health_cloud.exceptions import SamsungHealthCloudError
 from samsung_health_cloud.models import ManifestInfo
 
 
-def seed(cache, manifest):
-    with cache._connect() as db:
+def seed(cache: HealthCache, manifest: ManifestInfo) -> None:
+    with closing(cache._connect()) as db, db:
         db.execute(
             "INSERT INTO manifests VALUES (?, ?, ?, ?)",
             (
@@ -25,7 +27,7 @@ def seed(cache, manifest):
     )
 
 
-def test_publish_is_atomic_and_preserves_other_stream(tmp_path):
+def test_publish_is_atomic_and_preserves_other_stream(tmp_path: pathlib.Path):
     live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
     manifest = ManifestInfo("com.samsung.health.example", 2, 1)
     other = ManifestInfo("com.samsung.health.other", 1, 1)
@@ -42,11 +44,11 @@ def test_publish_is_atomic_and_preserves_other_stream(tmp_path):
     assert live.total_records(other.manifest_id) == 1
 
 
-def test_publish_rolls_back_on_insert_failure(tmp_path):
+def test_publish_rolls_back_on_insert_failure(tmp_path: pathlib.Path):
     live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
     manifest = ManifestInfo("com.samsung.health.example", 2, 1)
     seed(stage, manifest)
-    with live._connect() as db:
+    with closing(live._connect()) as db, db:
         db.execute(
             "CREATE TRIGGER reject_state BEFORE INSERT ON sync_state BEGIN SELECT RAISE(ABORT, 'test'); END"
         )
@@ -54,13 +56,13 @@ def test_publish_rolls_back_on_insert_failure(tmp_path):
         live.publish_stream(stage.path, manifest)
     assert live.total_records(manifest.manifest_id) == 0
     assert live.checkpoint(manifest.manifest_id) is None
-    with live._connect() as db:
+    with closing(live._connect()) as db, db:
         db.execute("DROP TRIGGER reject_state")
     live.publish_stream(stage.path, manifest)
     assert live.total_records(manifest.manifest_id) == 1
 
 
-def test_publication_waits_for_compound_reader(tmp_path):
+def test_publication_waits_for_compound_reader(tmp_path: pathlib.Path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -83,7 +85,9 @@ def test_publication_waits_for_compound_reader(tmp_path):
     assert live.total_records(manifest.manifest_id) == 1
 
 
-def test_active_catalog_export_is_offline_and_create_only(tmp_path, capsys):
+def test_active_catalog_export_is_offline_and_create_only(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+):
     import json
 
     from samsung_health_cloud.cli import main
@@ -100,7 +104,7 @@ def test_active_catalog_export_is_offline_and_create_only(tmp_path, capsys):
     capsys.readouterr()
 
 
-def test_process_crash_rolls_back_publication(tmp_path):
+def test_process_crash_rolls_back_publication(tmp_path: pathlib.Path):
     import multiprocessing
     import os
     import signal
@@ -110,7 +114,7 @@ def test_process_crash_rolls_back_publication(tmp_path):
     live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
     manifest = ManifestInfo("com.samsung.health.example", 2, 1)
     seed(stage, manifest)
-    with live._connect() as db:
+    with closing(live._connect()) as db, db:
         db.execute(
             "CREATE TRIGGER pause_state BEFORE INSERT ON sync_state BEGIN SELECT pause_test(); END"
         )
@@ -137,12 +141,13 @@ def test_process_crash_rolls_back_publication(tmp_path):
     process.start()
     try:
         assert paused.wait(5)
+        assert process.pid is not None
         os.kill(process.pid, signal.SIGKILL)
         process.join(5)
         assert not process.is_alive()
         assert live.total_records(manifest.manifest_id) == 0
         assert live.checkpoint(manifest.manifest_id) is None
-        with live._connect() as db:
+        with closing(live._connect()) as db, db:
             db.execute("DROP TRIGGER pause_state")
         assert live.publish_stream(stage.path, manifest) == "published"
     finally:
@@ -151,11 +156,11 @@ def test_process_crash_rolls_back_publication(tmp_path):
             process.join()
 
 
-def test_publish_rejects_malformed_staged_document(tmp_path):
+def test_publish_rejects_malformed_staged_document(tmp_path: pathlib.Path):
     live, stage = HealthCache(tmp_path / "live.db"), HealthCache(tmp_path / "stage.db")
     manifest = ManifestInfo("com.samsung.health.example", 2, 1)
     seed(stage, manifest)
-    with stage._connect() as db:
+    with closing(stage._connect()) as db, db:
         db.execute(
             "UPDATE documents SET envelope_json = '{}' WHERE manifest_id = ?",
             (manifest.manifest_id,),

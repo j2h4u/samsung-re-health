@@ -30,12 +30,12 @@ def test_interprocess_lock_basic(tmp_path: Path):
 
 def test_sidecar_lock_reentrancy_same_thread(tmp_path: Path):
     lock_path = tmp_path / "target.lock"
-    with SidecarLock(lock_path, exclusive=True):  # noqa: SIM117
-        # Nested exclusive lock on same thread
-        with SidecarLock(lock_path, exclusive=True):  # noqa: SIM117
-            # Nested shared lock on same thread
-            with SidecarLock(lock_path, exclusive=False):
-                assert lock_path.exists()
+    with (
+        SidecarLock(lock_path, exclusive=True),
+        SidecarLock(lock_path, exclusive=True),
+        SidecarLock(lock_path, exclusive=False),
+    ):
+        assert lock_path.exists()
 
 
 def test_sidecar_lock_concurrent_threads(tmp_path: Path):
@@ -44,7 +44,7 @@ def test_sidecar_lock_concurrent_threads(tmp_path: Path):
 
     def worker():
         for _ in range(50):
-            with SidecarLock(lock_path, exclusive=True):  # noqa: SIM117
+            with SidecarLock(lock_path, exclusive=True):
                 current = counter["val"]
                 time.sleep(0.001)
                 counter["val"] = current + 1
@@ -61,7 +61,7 @@ def _mp_worker(data_path_str: str, lock_path_str: str, iterations: int):
     data_path = Path(data_path_str)
     lock_path = Path(lock_path_str)
     for _ in range(iterations):
-        with SidecarLock(lock_path, exclusive=True):  # noqa: SIM117
+        with SidecarLock(lock_path, exclusive=True):
             if data_path.exists():
                 content = data_path.read_text(encoding="utf-8")
                 val = int(content) if content.strip() else 0
@@ -71,7 +71,7 @@ def _mp_worker(data_path_str: str, lock_path_str: str, iterations: int):
             temp_path = data_path.with_name(f".tmp_{os.getpid()}_{time.time()}")
             temp_path.write_text(str(val + 1), encoding="utf-8")
             temp_path.chmod(0o600)
-            os.replace(temp_path, data_path)
+            Path(temp_path).replace(data_path)
 
 
 def test_multiprocessing_contention_and_serialization(tmp_path: Path):
@@ -101,7 +101,7 @@ def test_security_rejects_symlinks(tmp_path: Path):
     sym_parent = tmp_path / "sym_dir"
     sym_parent.symlink_to(real_parent)
 
-    with pytest.raises(SamsungHealthCloudError, match="symlink"):  # noqa: SIM117
+    with pytest.raises(SamsungHealthCloudError, match="symlink"):
         verify_directory_security(sym_parent)
 
     # 2. Symlinked target file rejection
@@ -111,18 +111,20 @@ def test_security_rejects_symlinks(tmp_path: Path):
     sym_target = real_parent / "sym.json"
     sym_target.symlink_to(real_target)
 
-    with pytest.raises(SamsungHealthCloudError, match="symlink"):  # noqa: SIM117
+    with pytest.raises(SamsungHealthCloudError, match="symlink"):
         secure_read_file(sym_target)
 
-    with pytest.raises(SamsungHealthCloudError, match="symlink"):  # noqa: SIM117
+    with pytest.raises(SamsungHealthCloudError, match="symlink"):
         secure_atomic_write(sym_target, "{}")
 
     # 3. Symlinked lock file rejection
     sym_lock = real_parent / "sym.json.lock"
     sym_lock.symlink_to(real_target)
-    with pytest.raises(SamsungHealthCloudError, match="symlink"):  # noqa: SIM117
-        with SidecarLock(sym_lock, exclusive=True):
-            pass
+    with (
+        pytest.raises(SamsungHealthCloudError, match="symlink"),
+        SidecarLock(sym_lock, exclusive=True),
+    ):
+        pass
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not Windows ACLs")
@@ -134,7 +136,7 @@ def test_security_rejects_overpermissive_posix_directory(tmp_path: Path):
         verify_directory_security(bad_parent)
 
 
-def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
+def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_file = tmp_path / "win.lock"
     fd = os.open(test_file, os.O_CREAT | os.O_RDWR, 0o600)
 
@@ -144,7 +146,7 @@ def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
         LK_UNLCK = 2
 
         @staticmethod
-        def locking(file_fd, mode, nbytes):
+        def locking(_file_fd: int, _mode: int, _nbytes: int) -> None:
             pass
 
     monkeypatch.setattr("samsung_health_cloud.file_lock.fcntl", None)
@@ -158,7 +160,9 @@ def test_windows_locking_branch_monkeypatch(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, monkeypatch):
+def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import errno
     import fcntl
 
@@ -167,7 +171,7 @@ def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, mon
     real_open = os.open
     attempts = []
 
-    def read_only_open(path, flags, *args):
+    def read_only_open(path: str | os.PathLike[str], flags: int, *args: int) -> int:
         if path == lock_path:
             attempts.append(flags)
             if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
@@ -187,7 +191,7 @@ def test_shared_sidecar_reads_on_read_only_mount_and_blocks_writer(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_shared_sidecar_creates_missing_lock(tmp_path):
+def test_shared_sidecar_creates_missing_lock(tmp_path: Path):
     lock_path = tmp_path / "target.lock"
     with SidecarLock(lock_path, exclusive=False):
         assert lock_path.is_file()

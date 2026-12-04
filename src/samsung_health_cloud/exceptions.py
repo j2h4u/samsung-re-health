@@ -37,11 +37,11 @@ class RateLimitError(SamsungHealthError):
     """Raised when Samsung Cloud rate limits or throttling are encountered."""
 
 
-class DownloadBudgetExceeded(SamsungHealthError):
+class DownloadBudgetExceededError(SamsungHealthError):
     """Raised when a synchronization reaches its allowed HTTP response bytes."""
 
 
-class DuplicateSnapshotCursor(SamsungHealthError):
+class DuplicateSnapshotCursorError(SamsungHealthError):
     """A snapshot continuation was already accepted."""
 
 
@@ -53,5 +53,10 @@ class DocumentRequestError(SamsungHealthError):
         super().__init__(f"document GET failed with HTTP {status_code}")
 
 
-class SavedSnapshotCursorRejected(SamsungHealthError):
+class SavedSnapshotCursorRejectedError(SamsungHealthError):
     """The upstream service rejected a saved snapshot continuation."""
+
+
+DownloadBudgetExceeded = DownloadBudgetExceededError
+DuplicateSnapshotCursor = DuplicateSnapshotCursorError
+SavedSnapshotCursorRejected = SavedSnapshotCursorRejectedError

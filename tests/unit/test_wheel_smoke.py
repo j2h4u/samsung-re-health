@@ -2,7 +2,6 @@ import subprocess
 import sys
 
 import pytest
-
 from scripts.smoke_wheel_mcp import _recv_json, _responses
 
 
@@ -12,6 +11,8 @@ def test_receive_preserves_multiple_responses():
         stdout=subprocess.PIPE,
         text=True,
     )
+    stdout = proc.stdout
+    assert stdout is not None
     responses, reader = _responses(proc)
     try:
         first = _recv_json(responses)
@@ -23,7 +24,7 @@ def test_receive_preserves_multiple_responses():
     finally:
         proc.wait()
         reader.join()
-        proc.stdout.close()
+        stdout.close()
 
 
 def test_receive_times_out_on_partial_response():
@@ -36,6 +37,8 @@ def test_receive_times_out_on_partial_response():
         stdout=subprocess.PIPE,
         text=True,
     )
+    stdout = proc.stdout
+    assert stdout is not None
     responses, reader = _responses(proc)
     try:
         with pytest.raises(TimeoutError):
@@ -44,11 +47,13 @@ def test_receive_times_out_on_partial_response():
         proc.terminate()
         proc.wait()
         reader.join()
-        proc.stdout.close()
+        stdout.close()
 
 
 def test_receive_reports_closed_stdout():
     proc = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, text=True)
+    stdout = proc.stdout
+    assert stdout is not None
     responses, reader = _responses(proc)
     try:
         with pytest.raises(EOFError):
@@ -56,4 +61,4 @@ def test_receive_reports_closed_stdout():
     finally:
         proc.wait()
         reader.join()
-        proc.stdout.close()
+        stdout.close()

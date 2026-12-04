@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from typing import TypedDict, cast
 
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
@@ -14,9 +15,16 @@ _TIMEOUT = 12
 _MAX_RESPONSE = 64 * 1024
 
 
+class _QueryArguments(TypedDict):
+    sql: str
+    tables: list[str]
+    since: str
+    until: str
+
+
 def run_query_worker(
     config: HealthConfig, *, sql: str, tables: list[str], since: str, until: str
-) -> dict:
+) -> dict[str, object]:
     validate_request(sql, tables, since, until)
     request = json.dumps(
         {
@@ -44,14 +52,15 @@ def run_query_worker(
     if process.returncode or len(process.stdout) > _MAX_RESPONSE:
         raise UsageError("SQL query worker exceeded its resource limits or failed")
     try:
-        response = json.loads(process.stdout)
+        response = cast(object, json.loads(process.stdout))
         if not isinstance(response, dict):
             raise ValueError
+        response = cast(dict[str, object], response)
         if "error" in response:
             raise UsageError(response["error"])
         if not isinstance(response.get("result"), dict):
             raise ValueError
-        return response["result"]
+        return cast(dict[str, object], response["result"])
     except (ValueError, TypeError, KeyError):
         raise UsageError("SQL query worker returned an invalid response") from None
 
@@ -68,7 +77,12 @@ def _limit_memory() -> sqlite3.Connection:
             limit = min(limit, soft)
         if hard != resource.RLIM_INFINITY:
             limit = min(limit, hard)
-        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+        except ValueError:
+            # Darwin can refuse a limit below the worker's existing virtual mappings.
+            if sys.platform != "darwin":
+                raise
     limiter = sqlite3.connect(":memory:")
     limiter.execute("PRAGMA hard_heap_limit=100663296")
     return limiter
@@ -79,11 +93,12 @@ def _main() -> None:
 
     try:
         with closing(_limit_memory()):
-            request = json.load(sys.stdin)
+            request = cast(dict[str, object], json.load(sys.stdin))
             config = HealthConfig(
-                cache_path=request.pop("cache_path"), timezone=request.pop("timezone")
+                cache_path=cast(str, request.pop("cache_path")),
+                timezone=cast(str, request.pop("timezone")),
             )
-            result = query(config, **request)
+            result = query(config, **cast(_QueryArguments, request))
             response = {"result": result}
     except UsageError as exc:
         response = {"error": str(exc)}
@@ -95,7 +110,7 @@ def _main() -> None:
             in {"SQL projection deadline exceeded", "SQL projection input budget exceeded"}
             else "SQL query worker failed"
         }
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - Return a sanitized worker response for unexpected failures.
         response = {"error": "SQL query worker exceeded its resource limits or failed"}
     encoded = json.dumps(response, ensure_ascii=False, allow_nan=False).encode()
     if len(encoded) > _MAX_RESPONSE:

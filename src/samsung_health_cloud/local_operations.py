@@ -1,12 +1,14 @@
 """Cache operation lifetimes and shared status reads."""
 
+from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 
 from .cache import HealthCache
 
 
 @contextmanager
-def cache_operation(path, mode):
+def cache_operation(path: Path, mode: str) -> Iterator[HealthCache]:
     cache = HealthCache(path)
     lock = (
         cache.publication_lock()
@@ -19,7 +21,9 @@ def cache_operation(path, mode):
         yield cache
 
 
-def cache_status(cache, *, statuses_first=False):
+def cache_status(
+    cache: HealthCache, *, statuses_first: bool = False
+) -> tuple[dict[str, int], list[dict[str, object]]]:
     with cache.publication_lock():
         if statuses_first:
             statuses = cache.all_sync_status()
@@ -30,7 +34,7 @@ def cache_status(cache, *, statuses_first=False):
     return summary, statuses
 
 
-def sync_status(cache):
+def sync_status(cache: HealthCache) -> dict[str, object]:
     summary, states = cache_status(cache)
     return {
         "records": summary.get("records", 0),
@@ -43,7 +47,7 @@ def sync_status(cache):
     }
 
 
-def refresh_status(cache):
+def refresh_status(cache: HealthCache) -> dict[str, object]:
     status = sync_status(cache)
     status["sync_in_progress"] = cache.sync_in_progress()
     return status

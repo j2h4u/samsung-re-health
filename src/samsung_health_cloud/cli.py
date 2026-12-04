@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
@@ -8,7 +7,8 @@ import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict
 from itertools import islice
-from typing import Any
+from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -22,7 +22,7 @@ from .auth import SamsungHealthCloudError
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .catalog_application import catalog_types, inventory
-from .cli_parser import DEFAULT_EXPORT_ROOT, build_parser
+from .cli_parser import DEFAULT_EXPORT_ROOT, CliArgs, build_parser
 from .cli_reports import (
     analysis_report,
     daily_report,
@@ -31,6 +31,10 @@ from .cli_reports import (
     validate_analysis_args,
 )
 from .cloud_operations import (
+    DocumentOptions,
+    ExportOptions,
+    SessionOptions,
+    SyncRun,
     export_all,
     online_session,
     read_documents,
@@ -57,9 +61,11 @@ from .sync_control import request as sync_request
 from .universal import resolve_manifest
 
 CORE_MANIFEST_IDS = (STEP_DAILY, SLEEP, HEART_RATE, WEIGHT)
+MAX_PAGE_SIZE = 1000
+MAX_RECORD_LIMIT = 10000
 
 
-def _device_profile_from_args(args: argparse.Namespace) -> DeviceProfile:
+def _device_profile_from_args(args: CliArgs) -> DeviceProfile:
     profile_args: dict[str, str] = {}
     if getattr(args, "device_model", None) is not None:
         profile_args["model_name"] = str(args.device_model)
@@ -82,30 +88,33 @@ def _device_profile_from_args(args: argparse.Namespace) -> DeviceProfile:
         raise UsageError(f"invalid device profile parameter: {exc}") from exc
 
 
-def _validate_cli_args_early(args: argparse.Namespace) -> None:
+def _validate_record_args(args: CliArgs, cmd: str) -> None:
+    if (
+        cmd in ("read", "export", "export-all")
+        and not 1 <= getattr(args, "page_size", 200) <= MAX_PAGE_SIZE
+    ):
+        raise UsageError("page-size must be between 1 and 1000")
+    if cmd == "read":
+        if not getattr(args, "all", False) and (
+            not 1 <= getattr(args, "limit", 20) <= MAX_RECORD_LIMIT
+        ):
+            raise UsageError("limit must be between 1 and 10000")
+    elif cmd == "data":
+        if not 1 <= getattr(args, "limit", 100) <= MAX_RECORD_LIMIT:
+            raise UsageError("limit must be between 1 and 10000")
+        if getattr(args, "offset", 0) < 0:
+            raise UsageError("offset must be non-negative")
+    _time_bounds(args)
+
+
+def _validate_cli_args_early(args: CliArgs) -> None:
     _device_profile_from_args(args)
     cmd = getattr(args, "command", "")
     if cmd == "sync":
         if getattr(args, "all_types", False) and getattr(args, "manifest_id", None):
             raise UsageError("cannot combine specific manifest_id with all_types")
-    elif cmd == "read":
-        if getattr(args, "page_size", 200) < 1 or getattr(args, "page_size", 200) > 1000:
-            raise UsageError("page-size must be between 1 and 1000")
-        if not getattr(args, "all", False) and (
-            getattr(args, "limit", 20) < 1 or getattr(args, "limit", 20) > 10000
-        ):
-            raise UsageError("limit must be between 1 and 10000")
-        _time_bounds(args)
-    elif cmd in ("export", "export-all"):
-        if getattr(args, "page_size", 200) < 1 or getattr(args, "page_size", 200) > 1000:
-            raise UsageError("page-size must be between 1 and 1000")
-        _time_bounds(args)
-    elif cmd == "data":
-        if getattr(args, "limit", 100) < 1 or getattr(args, "limit", 100) > 10000:
-            raise UsageError("limit must be between 1 and 10000")
-        if getattr(args, "offset", 0) < 0:
-            raise UsageError("offset must be non-negative")
-        _time_bounds(args)
+    elif cmd in ("read", "export", "export-all", "data"):
+        _validate_record_args(args, cmd)
     elif cmd in ("summary", "steps", "sleep", "heart-rate", "weight"):
         ZoneInfo(args.timezone)
         if cmd != "weight":
@@ -121,11 +130,13 @@ def _find_manifest(manifests: Iterable[ManifestInfo], manifest_id: str) -> Manif
     raise SamsungHealthCloudError(f"manifest not found in catalog: {manifest_id}")
 
 
-def _limited(records: Iterable[dict], limit: int | None) -> Iterator[dict]:
+def _limited(
+    records: Iterable[dict[str, object]], limit: int | None
+) -> Iterator[dict[str, object]]:
     yield from records if limit is None else islice(records, limit)
 
 
-def _emit_records(records: Iterable[dict], output_format: str) -> None:
+def _emit_records(records: Iterable[dict[str, object]], output_format: str) -> None:
     for record in records:
         if output_format == "jsonl":
             print(json.dumps(record, ensure_ascii=False, sort_keys=True))
@@ -133,15 +144,11 @@ def _emit_records(records: Iterable[dict], output_format: str) -> None:
             print(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def _time_bounds(args: argparse.Namespace) -> tuple[int | None, int | None]:
-    since_ms = (
-        parse_instant_ms(args.since, timezone=args.timezone)
-        if getattr(args, "since", None)
-        else None
-    )
-    until_ms = (
-        parse_until_ms(args.until, timezone=args.timezone) if getattr(args, "until", None) else None
-    )
+def _time_bounds(args: CliArgs) -> tuple[int | None, int | None]:
+    since = cast(str | None, getattr(args, "since", None))
+    until = cast(str | None, getattr(args, "until", None))
+    since_ms = parse_instant_ms(since, timezone=args.timezone) if since else None
+    until_ms = parse_until_ms(until, timezone=args.timezone) if until else None
     if since_ms is not None and until_ms is not None and since_ms > until_ms:
         raise ValueError("since must not be after until")
     return since_ms, until_ms
@@ -152,13 +159,14 @@ def _partial_result_exit(error_count: int) -> int:
     return 0 if error_count == 0 else 6
 
 
-def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
+def _dispatch(args: CliArgs) -> tuple[object, int]:
     if args.command != "sync":
         return _dispatch_inner(args)
     args.sync_run_id = ops_journal.new_run_id()
     started = time.monotonic()
     outcome = "error"
-    result = None
+    result: object = None
+    status: int | None = None
     ops_journal.emit("sync", "started", run_id=args.sync_run_id)
     try:
         result, status = _dispatch_inner(args)
@@ -176,11 +184,11 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
             duration_ms=int((time.monotonic() - started) * 1000),
             **(
                 {
-                    "streams_ok": result["synced_manifests"],
-                    "streams_failed": result["failed_manifests"],
-                    "documents_received": result["fetched_records"],
-                    "documents_written": result["written_records"],
-                    "bytes_downloaded": result["downloaded_bytes"],
+                    "streams_ok": cast(dict[str, object], result)["synced_manifests"],
+                    "streams_failed": cast(dict[str, object], result)["failed_manifests"],
+                    "documents_received": cast(dict[str, object], result)["fetched_records"],
+                    "documents_written": cast(dict[str, object], result)["written_records"],
+                    "bytes_downloaded": cast(dict[str, object], result)["downloaded_bytes"],
                 }
                 if isinstance(result, dict) and status in (0, 6)
                 else {}
@@ -188,7 +196,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[Any, int]:
         )
 
 
-def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
+def _dispatch_inner(args: CliArgs) -> tuple[object, int]:
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
         mode = "read"
     elif args.command in (
@@ -208,25 +216,27 @@ def _dispatch_inner(args: argparse.Namespace) -> tuple[Any, int]:
         return _dispatch_locked(args, cache)
 
 
-def _dispatch_locked(args: argparse.Namespace, cache: HealthCache | None = None) -> tuple[Any, int]:
+def _dispatch_locked(args: CliArgs, cache: HealthCache | None = None) -> tuple[object, int]:
     if args.command in ("install-handler", "account-status", "auth-start", "auth-complete"):
         return _account_command(args)
     store = StateStore(args.state)
-    if args.command == "status":
-        return _status(store), 0
-    if args.command == "doctor":
-        doc = _doctor(args.master_state, args.state, args.cache)
-        return doc, 0 if doc["ok"] else 2
+    if args.command in ("status", "doctor"):
+        if args.command == "status":
+            result, exit_code = _status(store), 0
+        else:
+            result = _doctor(args.master_state, args.state, args.cache)
+            exit_code = 0 if result["ok"] else 2
+        return result, exit_code
     if args.command == "cache-status":
         return _cache_status(args)
     if args.command in ("types", "inventory", "schema") or getattr(args, "no_sync", False):
-        return _local_command(args, cache)
+        return _local_command(args, cast(HealthCache, cache))
     if args.command == "manifests":
         return _manifest_command(args)
     return _online_command(args, store)
 
 
-def _account_command(args: argparse.Namespace) -> tuple[Any, int]:
+def _account_command(args: CliArgs) -> tuple[object, int]:
     if args.command == "install-handler":
         return install_account_handler(args.master_state), 0
     if args.command == "account-status":
@@ -235,9 +245,10 @@ def _account_command(args: argparse.Namespace) -> tuple[Any, int]:
         return {"login_url": start_login(args.master_state, args.country, args.locale)}, 0
     if args.command == "auth-complete":
         return complete_login(args.master_state), 0
+    raise AssertionError(f"unexpected account command: {args.command}")
 
 
-def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
+def _cache_status(args: CliArgs) -> tuple[object, int]:
     cache = HealthCache(args.cache)
     summary, statuses = cache_status(cache, statuses_first=True)
     unavailable = [item for item in statuses if item["error"] == "unavailable: HTTP 404"]
@@ -253,10 +264,18 @@ def _cache_status(args: argparse.Namespace) -> tuple[Any, int]:
     }, (0 if not failures else 6)
 
 
-def _local_command(args: argparse.Namespace, cache: HealthCache) -> tuple[Any, int]:
+def _local_command(args: CliArgs, cache: HealthCache) -> tuple[object, int]:
+    direct = _local_without_catalog(args, cache)
+    if direct is not None:
+        return direct
+    manifests = cache.load()
+    return _local_with_catalog(args, cache, manifests)
+
+
+def _local_without_catalog(args: CliArgs, cache: HealthCache) -> tuple[object, int] | None:
     if args.command == "inventory" and not getattr(args, "query", None):
         return inventory(cache), 0
-    if args.command == "analyze" and args.query.lower().replace("-", "_") in {
+    if args.command == "analyze" and cast(str, args.query).lower().replace("-", "_") in {
         "sleep",
         "night",
         "sleep_analysis",
@@ -268,7 +287,12 @@ def _local_command(args: argparse.Namespace, cache: HealthCache) -> tuple[Any, i
         "workout",
     }:
         return analysis_report(args, cache, []), 0
-    manifests = cache.load()
+    return None
+
+
+def _local_with_catalog(
+    args: CliArgs, cache: HealthCache, manifests: list[ManifestInfo]
+) -> tuple[object, int]:
     if args.command == "types":
         return [asdict(item) for item in catalog_types(manifests, getattr(args, "filter", ""))], 0
     if args.command == "inventory":
@@ -285,10 +309,11 @@ def _local_command(args: argparse.Namespace, cache: HealthCache) -> tuple[Any, i
             timezone=getattr(args, "timezone", "UTC"),
         ), 0
     if args.command == "data":
-        return _cached_data(args, cache, resolve_manifest(manifests, args.query)), 0
+        return _cached_data(args, cache, resolve_manifest(manifests, cast(str, args.query))), 0
+    raise AssertionError(f"unexpected local command: {args.command}")
 
 
-def _cached_data(args: argparse.Namespace, cache: HealthCache, manifest: ManifestInfo) -> dict:
+def _cached_data(args: CliArgs, cache: HealthCache, manifest: ManifestInfo) -> dict[str, object]:
     query_since = parse_instant_ms(args.since, timezone=args.timezone) if args.since else 0
     query_until = (
         parse_until_ms(args.until, timezone=args.timezone)
@@ -300,11 +325,13 @@ def _cached_data(args: argparse.Namespace, cache: HealthCache, manifest: Manifes
     rows = cached_records(
         cache,
         manifest.manifest_id,
-        since_ms=query_since,
-        until_ms=query_until,
-        limit=args.limit if args.envelope else -1,
-        offset=args.offset if args.envelope else 0,
-        envelope=args.envelope,
+        {
+            "since_ms": query_since,
+            "until_ms": query_until,
+            "limit": args.limit if args.envelope else -1,
+            "offset": args.offset if args.envelope else 0,
+            "envelope": args.envelope,
+        },
     )
     if not args.envelope:
         rows = rows[args.offset : args.offset + args.limit]
@@ -317,14 +344,14 @@ def _cached_data(args: argparse.Namespace, cache: HealthCache, manifest: Manifes
     }
 
 
-def _manifest_command(args: argparse.Namespace) -> tuple[Any, int]:
+def _manifest_command(args: CliArgs) -> tuple[object, int]:
     manifests = HealthCache(args.cache).load()
     if args.manifests_command == "list":
         return [
             asdict(item) for item in manifests if args.filter.lower() in item.manifest_id.lower()
         ], 0
     if args.manifests_command == "export":
-        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(cast(Path, args.output), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump({"manifests": [asdict(item) for item in manifests]}, stream, indent=2)
             stream.write("\n")
@@ -332,18 +359,21 @@ def _manifest_command(args: argparse.Namespace) -> tuple[Any, int]:
     return asdict(_find_manifest(manifests, args.manifest_id)), 0
 
 
-def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, int]:
+def _online_command(args: CliArgs, store: StateStore) -> tuple[object, int]:
     with online_session(
         store,
         args.master_state,
         _device_profile_from_args(args),
-        args.cache,
-        getattr(args, "max_download_mib", None),
-        data=args.command != "init",
-        catalog=args.command not in ("init", "documents"),
+        SessionOptions(
+            args.cache,
+            getattr(args, "max_download_mib", None),
+            data=args.command != "init",
+            catalog=args.command not in ("init", "documents"),
+        ),
     ) as (state, data_client, cache, manifests):
         if args.command == "init":
             return _status(store), 0
+        data_client = cast(CloudDataClient, data_client)
         if args.command == "documents":
             payload = data_client.list_documents(
                 manifest_id=args.manifest_id,
@@ -354,67 +384,68 @@ def _online_command(args: argparse.Namespace, store: StateStore) -> tuple[Any, i
             )
             return payload, 0
 
+        cache = cast(HealthCache, cache)
+        manifests = cast(list[ManifestInfo], manifests)
         if args.command == "analyze":
             return _online_analysis(args, cache, manifests, data_client, state)
-        if args.command == "data":
-            return _online_data(args, cache, manifests, data_client, state)
-        if args.command == "sync":
-            return _online_sync(args, cache, manifests, data_client, state)
+        if args.command in ("data", "sync"):
+            handler = _online_data if args.command == "data" else _online_sync
+            return handler(args, cache, manifests, data_client, state)
         if args.command in ("summary", "steps", "sleep", "heart-rate", "weight"):
             return _online_report(args, cache, manifests, data_client, state)
-        if args.command == "read":
-            return _online_read(args, cache, manifests, data_client, state)
-        return _online_export(args, manifests, data_client, state)
+        return (
+            _online_read(args, manifests, data_client, state)
+            if args.command == "read"
+            else _online_export(args, manifests, data_client, state)
+        )
 
 
 def _online_analysis(
-    args: argparse.Namespace,
+    args: CliArgs,
     cache: HealthCache,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
-    refresh_analysis(cache, data_client, state.cloud_token, manifests, args.query)
+) -> tuple[object, int]:
+    refresh_analysis(cache, data_client, state.cloud_token, manifests, cast(str, args.query))
     return analysis_report(args, cache, manifests), 0
 
 
 def _online_data(
-    args: argparse.Namespace,
+    args: CliArgs,
     cache: HealthCache,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
-    manifest = refresh_data(cache, data_client, state.cloud_token, manifests, args.query)
+) -> tuple[object, int]:
+    manifest = refresh_data(cache, data_client, state.cloud_token, manifests, cast(str, args.query))
     return _cached_data(args, cache, manifest), 0
 
 
 def _online_sync(
-    args: argparse.Namespace,
+    args: CliArgs,
     cache: HealthCache,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
+) -> tuple[object, int]:
     result = sync_selected(
         cache,
         data_client,
         state.cloud_token,
         manifests,
-        all_types=args.all_types,
-        force=args.force,
-        run_id=args.sync_run_id,
+        run=SyncRun(args.all_types, args.force, args.sync_run_id),
     )
     return result, (0 if result["failed_manifests"] == 0 else 6)
 
 
 def _online_report(
-    args: argparse.Namespace,
+    args: CliArgs,
     cache: HealthCache,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
+) -> tuple[object, int]:
     refresh_report(cache, data_client, state.cloud_token, manifests, args.command)
     return daily_report(
         args.command,
@@ -425,34 +456,30 @@ def _online_report(
 
 
 def _online_read(
-    args: argparse.Namespace,
-    cache: HealthCache,
+    args: CliArgs,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
+) -> tuple[object, int]:
     manifest = _find_manifest(manifests, args.manifest_id)
     since_ms, until_ms = _time_bounds(args)
-    if args.page_size < 1 or args.page_size > 1000 or (not args.all and args.limit < 1):
+    if args.page_size < 1 or args.page_size > MAX_PAGE_SIZE or (not args.all and args.limit < 1):
         raise UsageError("limits must be between 1 and 1000")
     return read_documents(
         data_client,
         manifest,
         state.cloud_token,
-        page_size=args.page_size,
-        e2ee_state=args.e2ee_state,
-        since_ms=since_ms,
-        until_ms=until_ms,
+        options=DocumentOptions(args.page_size, args.e2ee_state, since_ms, until_ms),
         limit=None if args.all else args.limit,
     ), 0
 
 
 def _online_export(
-    args: argparse.Namespace,
+    args: CliArgs,
     manifests: list[ManifestInfo],
     data_client: CloudDataClient,
     state: HealthState,
-) -> tuple[Any, int]:
+) -> tuple[object, int]:
     exporter = JsonlExporter()
     if args.command == "export":
         manifest = _find_manifest(manifests, args.manifest_id)
@@ -462,7 +489,7 @@ def _online_export(
             data_client=data_client,
             manifest=manifest,
             cloud_authorization=state.cloud_token,
-            output_path=output,
+            output_path=cast(Path, output),
             page_size=args.page_size,
             e2ee_state=args.e2ee_state,
             since_ms=since_ms,
@@ -480,19 +507,48 @@ def _online_export(
         exporter=exporter,
         manifests=manifests,
         cloud_authorization=state.cloud_token,
-        output_dir=args.output_dir,
-        page_size=args.page_size,
-        e2ee_state=args.e2ee_state,
-        stop_on_error=args.stop_on_error,
-        since_ms=since_ms,
-        until_ms=until_ms,
+        options=ExportOptions(
+            args.output_dir,
+            DocumentOptions(args.page_size, args.e2ee_state, since_ms, until_ms),
+            args.stop_on_error,
+        ),
     )
-    return summary, _partial_result_exit(summary["error_count"])
+    return summary, _partial_result_exit(cast(int, cast(dict[str, object], summary)["error_count"]))
 
 
-def main(argv: list[str] | None = None) -> int:
-    # Check for legacy alias usage
-    prog_name = os.path.basename(sys.argv[0]) if sys.argv else "samsung-re-health"
+def _dispatch_or_worker(args: CliArgs) -> tuple[object, int]:
+    worker_socket = os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET")
+    if args.command == "sync-status" or (args.command == "sync" and worker_socket):
+        if not worker_socket:
+            raise UsageError("Sync worker socket is not configured")
+        _validate_worker_sync(args)
+        try:
+            data = sync_request(
+                worker_socket,
+                "POST" if args.command == "sync" else "GET",
+                "/sync" if args.command == "sync" else "/sync/status",
+            )
+        except (OSError, ValueError) as exc:
+            raise StateError("Sync worker is unavailable") from exc
+        exit_code = 0
+    else:
+        data, exit_code = _dispatch(args)
+    return data, exit_code
+
+
+def _validate_worker_sync(args: CliArgs) -> None:
+    if args.command == "sync" and (
+        args.force
+        or not args.all_types
+        or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)
+    ):
+        raise UsageError(
+            f"Worker sync requires --all-types, a {SYNC_POLICY.max_download_mib} MiB budget, and no --force"
+        )
+
+
+def _warn_legacy_command() -> None:
+    prog_name = Path(sys.argv[0]).name if sys.argv else "samsung-re-health"
     if "samsung-health-cloud" in prog_name:
         print(
             "Warning: 'samsung-health-cloud' CLI command is deprecated; please use 'samsung-re-health'.",
@@ -504,6 +560,20 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+
+def _health_error_code(exc: SamsungHealthCloudError) -> tuple[str, int]:
+    msg = str(exc).lower()
+    if any(w in msg for w in ("token", "auth", "login", "credential", "master")):
+        return "auth_required", 3
+    if any(w in msg for w in ("network", "http", "connect", "timeout")):
+        return "network_error", 4
+    if any(w in msg for w in ("permission", "symlink", "owner")):
+        return "state_error", 5
+    return "health_error", 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    _warn_legacy_command()
     socket_path = os.environ.get("SAMSUNG_HEALTH_CLI_SOCKET")
     if socket_path:
         from .cli_rpc import request
@@ -512,88 +582,40 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
+        args = cast(CliArgs, parser.parse_args(argv, namespace=CliArgs()))
     except SystemExit as exc:
         return int(exc.code) if exc.code is not None else 2
 
+    return _run_parsed(args)
+
+
+def _run_parsed(args: CliArgs) -> int:
     out_fmt = getattr(args, "output", "json")
     try:
         _validate_cli_args_early(args)
-        worker_socket = os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET")
-        if args.command == "sync-status" or (args.command == "sync" and worker_socket):
-            if not worker_socket:
-                raise UsageError("Sync worker socket is not configured")
-            if args.command == "sync" and (
-                args.force
-                or not args.all_types
-                or args.max_download_mib not in (None, SYNC_POLICY.max_download_mib)
-            ):
-                raise UsageError(
-                    f"Worker sync requires --all-types, a {SYNC_POLICY.max_download_mib} MiB budget, and no --force"
-                )
-            try:
-                data = sync_request(
-                    worker_socket,
-                    "POST" if args.command == "sync" else "GET",
-                    "/sync" if args.command == "sync" else "/sync/status",
-                )
-            except (OSError, ValueError) as exc:
-                raise StateError("Sync worker is unavailable") from exc
-            exit_code = 0
-        else:
-            data, exit_code = _dispatch(args)
+        data, exit_code = _dispatch_or_worker(args)
         # Wrap in versioned JSON response envelope
         env = envelope(data)
         print(format_output(env, output_format=out_fmt))
         return exit_code
     except AuthenticationError as exc:
-        err = error_envelope("auth_required", str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return 3
+        code, message, result = "auth_required", str(exc), 3
     except NetworkError as exc:
-        err = error_envelope("network_error", str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return 4
+        code, message, result = "network_error", str(exc), 4
     except (StateError, PermissionError) as exc:
-        err = error_envelope("state_error", str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return 5
+        code, message, result = "state_error", str(exc), 5
     except (UsageError, ValueError, KeyError, TypeError) as exc:
-        err = error_envelope("invalid_arguments", str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        code, message, result = "invalid_arguments", str(exc), 2
     except httpx.HTTPError:
-        err = error_envelope("network_error", "Samsung Health network request failed")
-        print(format_output(err, output_format=out_fmt))
-        print("error: Samsung Health network request failed", file=sys.stderr)
-        return 4
+        code, message, result = "network_error", "Samsung Health network request failed", 4
     except SamsungHealthCloudError as exc:
-        msg = str(exc).lower()
-        if any(w in msg for w in ("token", "auth", "login", "credential", "master")):
-            code_str = "auth_required"
-            ret = 3
-        elif any(w in msg for w in ("network", "http", "connect", "timeout")):
-            code_str = "network_error"
-            ret = 4
-        elif any(w in msg for w in ("permission", "symlink", "owner")):
-            code_str = "state_error"
-            ret = 5
-        else:
-            code_str = "health_error"
-            ret = 2
-        err = error_envelope(code_str, str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return ret
+        code, result = _health_error_code(exc)
+        message = str(exc)
     except OSError as exc:
-        err = error_envelope("filesystem_error", str(exc))
-        print(format_output(err, output_format=out_fmt))
-        print(f"error: {exc}", file=sys.stderr)
-        return 5
+        code, message, result = "filesystem_error", str(exc), 5
+    print(format_output(error_envelope(code, message), output_format=out_fmt))
+    print(f"error: {message}", file=sys.stderr)
+    return result
 
 
 if __name__ == "__main__":

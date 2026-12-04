@@ -1,11 +1,6 @@
-import sys
 from pathlib import Path
 
-# Add scripts directory to sys.path
-scripts_dir = Path(__file__).parent.parent.parent / "scripts"
-sys.path.insert(0, str(scripts_dir))
-
-from verify_privacy import scan_tree  # noqa: E402
+from scripts.verify_privacy import scan_tree
 
 
 def test_privacy_scanner_detects_forbidden_content(tmp_path: Path):
@@ -16,7 +11,8 @@ def test_privacy_scanner_detects_forbidden_content(tmp_path: Path):
     assert len(violations) == 0
 
     bad_file = tmp_path / "bad.py"
-    secret_path = "".join(["/ho", "me/he", "rmes"]) + "/secret"
+    # Build the forbidden example at runtime so the packaged test passes its own scanner.
+    secret_path = "".join(part for part in ("/ho", "me/he", "rmes", "/secret"))
     bad_file.write_text(f"user_path = {secret_path!r}", encoding="utf-8")
     violations = scan_tree(tmp_path)
     assert len(violations) == 1

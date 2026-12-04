@@ -10,6 +10,8 @@ from .account_storage import write_text
 from .constants import REDIRECT_URI
 from .exceptions import SamsungHealthCloudError
 
+_ARGUMENT_COUNT = 2
+
 
 def is_expected_redirect_uri(value: str) -> bool:
     if not isinstance(value, str) or not value.startswith("ms-app://"):
@@ -28,7 +30,7 @@ def is_expected_redirect_uri(value: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv if argv is None else argv
-    if len(args) != 2 or not is_expected_redirect_uri(args[1]):
+    if len(args) != _ARGUMENT_COUNT or not is_expected_redirect_uri(args[1]):
         return 2
     try:
         write_text(resolve_redirect_path(), args[1])

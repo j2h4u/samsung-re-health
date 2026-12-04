@@ -21,12 +21,20 @@ __all__ = [
 
 
 class HealthAuthProtocol(Protocol):
-    def issue(self, **kwargs: str) -> HealthToken: ...
+    def issue(
+        self,
+        *,
+        master_token: str,
+        login_id: str,
+        physical_address: str,
+        auth_server_url: str,
+        user_id: str,
+    ) -> HealthToken: ...
 
 
 class ScspProtocol(Protocol):
-    def register(self, **kwargs: str) -> str: ...
-    def issue_token(self, **kwargs: str) -> CloudToken: ...
+    def register(self, *, health_access_token: str, user_id: str, cdid: str) -> str: ...
+    def issue_token(self, *, health_access_token: str, user_id: str, cdid: str) -> CloudToken: ...
 
 
 class SamsungHealthService:

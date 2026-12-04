@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import httpx
 
@@ -16,6 +17,8 @@ from .catalog_credentials import read_manifest_authorization
 from .exceptions import SamsungHealthCloudError
 from .manifest_resolver import (
     DEFAULT_DEVICE_HEADERS,
+    MAX_MANIFEST_NAMES,
+    Manifest,
     ManifestResolver,
     Resolution,
     valid_manifest_name,
@@ -32,34 +35,37 @@ _STATUSES = (
 Catalog = dict[str, tuple[int, int]]
 
 
+def _catalog_row(row: object) -> tuple[str, int, int]:
+    if not isinstance(row, dict):
+        raise ValueError
+    fields = cast("dict[object, object]", row)
+    if set(fields) != {"manifest_id", "schema_revision", "manifest_version"}:
+        raise ValueError
+    name = fields["manifest_id"]
+    revision, version = fields["schema_revision"], fields["manifest_version"]
+    if not isinstance(name, str) or not valid_manifest_name(name):
+        raise ValueError
+    if type(revision) is not int or revision < 0:
+        raise ValueError
+    if type(version) is not int or version < 0:
+        raise ValueError
+    return name, revision, version
+
+
 def parse_catalog(data: str) -> Catalog:
     try:
         if len(data) > 1024 * 1024:
             raise ValueError
-        rows = json.loads(data)
-        if not isinstance(rows, list) or len(rows) > 1000:
+        rows = cast("object", json.loads(data))
+        if not isinstance(rows, list):
             raise ValueError
-        catalog = {}
-        for row in rows:
-            if not isinstance(row, dict) or set(row) != {
-                "manifest_id",
-                "schema_revision",
-                "manifest_version",
-            }:
-                raise ValueError
-            name, revision, version = (
-                row["manifest_id"],
-                row["schema_revision"],
-                row["manifest_version"],
-            )
-            if (
-                not valid_manifest_name(name)
-                or name in catalog
-                or type(revision) is not int
-                or revision < 0
-                or type(version) is not int
-                or version < 0
-            ):
+        rows = cast("list[object]", rows)
+        if len(rows) > MAX_MANIFEST_NAMES:
+            raise ValueError
+        catalog: Catalog = {}
+        for row in cast("list[object]", rows):
+            name, revision, version = _catalog_row(row)
+            if name in catalog:
                 raise ValueError
             catalog[name] = (revision, version)
         return catalog
@@ -67,24 +73,30 @@ def parse_catalog(data: str) -> Catalog:
         raise SamsungHealthCloudError("invalid active catalogue input") from None
 
 
-def _classify(catalog: Catalog, resolution: Resolution) -> tuple[dict, dict]:
-    counts = dict.fromkeys(_STATUSES, 0)
-    actionable = {status: [] for status in _STATUSES if status != "unchanged"}
+def _manifest_status(manifest: Manifest, revision: int, version: int) -> str:
+    if manifest.schema_revision > revision:
+        return "higher"
+    if manifest.schema_revision < revision:
+        return "lower"
+    if manifest.manifest_version != version:
+        return "same_revision_version_changed"
+    return "unchanged"
+
+
+def _classify(
+    catalog: Catalog, resolution: Resolution
+) -> tuple[dict[str, int], dict[str, list[dict[str, str | int | None]]]]:
+    counts: dict[str, int] = dict.fromkeys(_STATUSES, 0)
+    actionable: dict[str, list[dict[str, str | int | None]]] = {
+        status: [] for status in _STATUSES if status != "unchanged"
+    }
     for entry in resolution.entries:
         if entry.name not in catalog:
             continue
-        status = entry.status
+        status: str = entry.status
         if entry.manifest is not None:
             old_revision, old_version = catalog[entry.name]
-            manifest = entry.manifest
-            if manifest.schema_revision > old_revision:
-                status = "higher"
-            elif manifest.schema_revision < old_revision:
-                status = "lower"
-            elif manifest.manifest_version != old_version:
-                status = "same_revision_version_changed"
-            else:
-                status = "unchanged"
+            status = _manifest_status(entry.manifest, old_revision, old_version)
         counts[status] += 1
         if status != "unchanged":
             old_revision, old_version = catalog[entry.name]
@@ -100,14 +112,15 @@ def _classify(catalog: Catalog, resolution: Resolution) -> tuple[dict, dict]:
     return counts, actionable
 
 
-def _write_report(catalog: Catalog, resolution: Resolution) -> dict:
+def _write_report(catalog: Catalog, resolution: Resolution) -> dict[str, int | bool]:
     counts, actionable = _classify(catalog, resolution)
-    report = {
+    report: dict[str, object] = {
         "checked_at": datetime.now(UTC).isoformat(),
         "counts": counts,
         "actionable": actionable,
     }
-    print(json.dumps(report, sort_keys=True), flush=True)
+    sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
+    sys.stdout.flush()
     return {
         "schemas_checked": sum(counts.values()),
         "changed": any(count for status, count in counts.items() if status != "unchanged"),
@@ -134,7 +147,7 @@ def observe(data: str, authorization_file: Path) -> int:
     ops_journal.emit("catalog", "started", run_id=run_id)
     phase = "input"
     outcome = "error"
-    fields = {}
+    fields: dict[str, int | bool] = {}
     try:
         catalog = parse_catalog(data)
         if not catalog:
@@ -150,7 +163,7 @@ def observe(data: str, authorization_file: Path) -> int:
         outcome = "ok"
     except (SamsungHealthCloudError, ValueError):
         report = {"checked_at": datetime.now(UTC).isoformat(), "error": phase}
-        print(json.dumps(report, sort_keys=True))
+        sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
         return 1
     except KeyboardInterrupt:
         outcome = "cancelled"
@@ -171,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authorization-file", type=Path, required=True)
     args = parser.parse_args(argv)
-    return observe(sys.stdin.read(1024 * 1024 + 1), args.authorization_file)
+    return observe(sys.stdin.read(1024 * 1024 + 1), cast("Path", args.authorization_file))
 
 
 if __name__ == "__main__":

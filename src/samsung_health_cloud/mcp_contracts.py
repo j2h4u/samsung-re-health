@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import NotRequired, TypedDict, cast
 
 from .exceptions import SamsungHealthError, UsageError
 from .serialization import envelope, error_envelope
@@ -9,41 +9,86 @@ from .serialization import envelope, error_envelope
 MAX_RECORD_LIMIT = 50
 
 
+class PropertySchema(TypedDict, total=False):
+    type: str
+    description: str
+    enum: list[str]
+    minimum: int
+    maximum: int
+    minLength: int
+    maxLength: int
+    minItems: int
+    maxItems: int
+    uniqueItems: bool
+    items: dict[str, str]
+    default: bool
+
+
+class InputSchema(TypedDict):
+    type: str
+    properties: dict[str, PropertySchema]
+    additionalProperties: bool
+    required: NotRequired[list[str]]
+
+
+class ToolHints(TypedDict):
+    readOnlyHint: bool
+    destructiveHint: bool
+    idempotentHint: bool
+    openWorldHint: bool
+
+
+class ToolInfo(TypedDict):
+    name: str
+    description: str
+    inputSchema: InputSchema
+    annotations: ToolHints
+
+
+class ToolEntry(ToolInfo):
+    handler: Callable[..., object]
+
+
 class ToolContracts:
     def __init__(
         self,
-        handlers: dict[str, Callable[..., Any]],
+        handlers: dict[str, Callable[..., object]],
         *,
         allow_records: bool,
         allow_sync: bool,
         refresh_enabled: bool,
     ) -> None:
-        self._tools: dict[str, dict[str, Any]] = {}
+        self._tools: dict[str, ToolEntry] = {}
         self._register_default_tools(handlers, allow_records, allow_sync, refresh_enabled)
 
     def has_tool(self, name: str) -> bool:
         return name in self._tools
 
-    def list_tools(self) -> list[dict[str, Any]]:
+    def list_tools(self) -> list[ToolInfo]:
         return [
-            {key: tool[key] for key in ("name", "description", "inputSchema", "annotations")}
+            {
+                "name": tool["name"],
+                "description": tool["description"],
+                "inputSchema": tool["inputSchema"],
+                "annotations": tool["annotations"],
+            }
             for tool in self._tools.values()
         ]
 
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def call_tool(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
         if not self.has_tool(name):
             return error_envelope("tool_not_found", f"unknown or disabled MCP tool: {name}")
         tool = self._tools[name]
-        validation_error = _validate_arguments(tool.get("inputSchema", {}), arguments)
+        validation_error = _validate_arguments(tool["inputSchema"], arguments)
         if validation_error:
             return error_envelope("invalid_arguments", validation_error)
         try:
-            return envelope(tool["handler"](**arguments))
+            return cast(dict[str, object], envelope(tool["handler"](**arguments)))
         except UsageError as exc:
             return error_envelope("invalid_arguments", str(exc))
         except SamsungHealthError as exc:
             return error_envelope("health_error", str(exc))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - Keep unexpected tool errors private.
             return error_envelope(
                 "internal_error", "An internal error occurred during tool execution."
             )
@@ -52,13 +97,10 @@ class ToolContracts:
         self,
         name: str,
         description: str,
-        input_schema: dict[str, Any],
-        handler: Callable[..., Any],
+        input_schema: InputSchema,
+        handler: Callable[..., object],
         *,
         read_only: bool = True,
-        destructive: bool = False,
-        idempotent: bool = True,
-        open_world: bool = False,
     ) -> None:
         self._tools[name] = {
             "name": name,
@@ -66,16 +108,16 @@ class ToolContracts:
             "inputSchema": input_schema,
             "annotations": {
                 "readOnlyHint": read_only,
-                "destructiveHint": destructive,
-                "idempotentHint": idempotent,
-                "openWorldHint": open_world,
+                "destructiveHint": False,
+                "idempotentHint": read_only,
+                "openWorldHint": not read_only,
             },
             "handler": handler,
         }
 
     def _register_default_tools(
         self,
-        handlers: dict[str, Callable[..., Any]],
+        handlers: dict[str, Callable[..., object]],
         allow_records: bool,
         allow_sync: bool,
         refresh_enabled: bool,
@@ -221,8 +263,6 @@ class ToolContracts:
             },
             handler=handlers["sync_status"],
             read_only=not refresh_enabled,
-            idempotent=not refresh_enabled,
-            open_world=refresh_enabled,
         )
 
         # 7. read_records (sensitive / bounded / opt-in)
@@ -324,18 +364,16 @@ class ToolContracts:
                 },
                 handler=handlers["sync"],
                 read_only=False,
-                destructive=False,
-                idempotent=False,
-                open_world=True,
             )
 
     # Tool implementations
 
 
-def _validate_arguments(schema: dict[str, Any], arguments: Any) -> str | None:
+def _validate_arguments(schema: InputSchema, arguments: object) -> str | None:
     """Validate the exact JSON subset used by MCP schemas without Python coercion."""
     if not isinstance(arguments, dict):
         return "arguments must be a JSON object"
+    arguments = cast(dict[str, object], arguments)
     properties = schema.get("properties", {})
     unknown = set(arguments) - set(properties)
     if unknown:
@@ -343,24 +381,34 @@ def _validate_arguments(schema: dict[str, Any], arguments: Any) -> str | None:
     missing = set(schema.get("required", [])) - set(arguments)
     if missing:
         return f"missing required argument(s): {', '.join(sorted(missing))}"
-    json_types = {
+    for key, value in arguments.items():
+        error = _validate_argument(key, value, properties[key])
+        if error:
+            return error
+    return None
+
+
+def _is_json_number(value: object, types: type | tuple[type, ...]) -> bool:
+    return isinstance(value, types) and not isinstance(value, bool)
+
+
+def _validate_argument(key: str, value: object, spec: PropertySchema) -> str | None:
+    json_types: dict[str, Callable[[object], bool]] = {
         "string": lambda value: isinstance(value, str),
         "boolean": lambda value: isinstance(value, bool),
-        "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
-        "number": lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+        "integer": lambda value: _is_json_number(value, int),
+        "number": lambda value: _is_json_number(value, (int, float)),
         "object": lambda value: isinstance(value, dict),
         "array": lambda value: isinstance(value, list),
     }
-    for key, value in arguments.items():
-        spec = properties[key]
-        expected = spec.get("type")
-        check = json_types.get(expected)
-        if check is not None and not check(value):
-            return f"argument {key} must have JSON type {expected}"
-        if "enum" in spec and value not in spec["enum"]:
-            return f"argument {key} is not an allowed value"
-        if "minimum" in spec and value < spec["minimum"]:
-            return f"argument {key} is below its minimum"
-        if "maximum" in spec and value > spec["maximum"]:
-            return f"argument {key} exceeds its maximum"
+    expected = spec.get("type")
+    check = json_types.get(expected) if expected is not None else None
+    if check is not None and not check(value):
+        return f"argument {key} must have JSON type {expected}"
+    if "enum" in spec and value not in spec["enum"]:
+        return f"argument {key} is not an allowed value"
+    if "minimum" in spec and cast(float, value) < spec["minimum"]:
+        return f"argument {key} is below its minimum"
+    if "maximum" in spec and cast(float, value) > spec["maximum"]:
+        return f"argument {key} exceeds its maximum"
     return None

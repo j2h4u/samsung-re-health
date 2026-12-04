@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import cast
 
 __all__ = ["envelope", "error_envelope", "format_output", "redact_secrets"]
 
@@ -20,45 +20,52 @@ _SECRET_KEYS = {
 }
 
 
-def redact_secrets(data: Any) -> Any:
+def record_from_envelope(envelope_json: str, *, error: str) -> dict[str, object]:
+    parsed = cast("object", json.loads(envelope_json))
+    if not isinstance(parsed, dict):
+        raise ValueError(error)
+    record = cast("dict[str, object]", parsed).get("data")
+    if not isinstance(record, dict):
+        raise ValueError(error)
+    return cast("dict[str, object]", record)
+
+
+def _redact_field(key: str, value: object) -> object:
+    low = key.lower()
+    if low in _SECRET_KEYS:
+        return "<redacted>"
+    if any(
+        part in low
+        for part in ("token", "authorization", "secret", "password", "private_", "credential")
+    ):
+        return cast(
+            "object",
+            "<redacted>" if isinstance(value, (str, dict, list, tuple)) and value else value,
+        )
+    return redact_secrets(value)
+
+
+def redact_secrets(data: object) -> object:
     if isinstance(data, dict):
-        result: dict[str, Any] = {}
-        for key, value in data.items():
+        result: dict[str, object] = {}
+        for key, value in cast("dict[object, object]", data).items():
             if not isinstance(key, str):
                 key = json.dumps(key, ensure_ascii=False)
-            low = key.lower()
-            if low in _SECRET_KEYS:
-                result[key] = "<redacted>"
-            elif any(
-                s in low
-                for s in (
-                    "token",
-                    "authorization",
-                    "secret",
-                    "password",
-                    "private_",
-                    "credential",
-                )
-            ):
-                result[key] = (
-                    "<redacted>" if isinstance(value, (str, dict, list, tuple)) and value else value
-                )
-            else:
-                result[key] = redact_secrets(value)
+            result[key] = _redact_field(key, value)
         return result
     if isinstance(data, list):
-        return [redact_secrets(item) for item in data]
+        return [redact_secrets(item) for item in cast("list[object]", data)]
     if isinstance(data, tuple):
-        return tuple(redact_secrets(item) for item in data)
+        return tuple(redact_secrets(item) for item in cast("tuple[object, ...]", data))
     return data
 
 
 def envelope(
-    data: Any,
+    data: object,
     *,
     schema_version: str = "1.0",
-    meta: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    meta: dict[str, object] | None = None,
+) -> dict[str, object]:
     return {
         "ok": True,
         "schema_version": schema_version,
@@ -72,9 +79,9 @@ def error_envelope(
     message: str,
     *,
     schema_version: str = "1.0",
-    details: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    err_obj: dict[str, Any] = {"code": code, "message": message}
+    details: dict[str, object] | None = None,
+) -> dict[str, object]:
+    err_obj: dict[str, object] = {"code": code, "message": message}
     if details:
         err_obj["details"] = redact_secrets(details)
     return {
@@ -84,7 +91,7 @@ def error_envelope(
     }
 
 
-def format_output(payload: dict[str, Any], output_format: str = "json") -> str:
+def format_output(payload: dict[str, object], output_format: str = "json") -> str:
     if output_format == "jsonl":
         return json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)

@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
 from .auth import SamsungHealthCloudError
@@ -21,6 +22,7 @@ __all__ = [
     "validate_master_state_v1",
 ]
 
+_HTTPS_PORT = 443
 ALLOWED_AUTH_HOST_SUFFIXES = ("samsungosp.com", "samsungcloud.com", "samsung.com")
 _V1_AUTH_SERVER_PATTERN = re.compile(
     r"^https://(?:(?:[A-Za-z0-9-]+\.)*samsungosp\.com|account\.samsung\.com)/?$"
@@ -40,6 +42,13 @@ class MasterCredentials:
         return "MasterCredentials(token='<redacted>', login_id='<redacted>')"
 
 
+def _trusted_legacy_host(hostname: str) -> bool:
+    return any(
+        hostname == suffix or hostname.endswith(f".{suffix}")
+        for suffix in ALLOWED_AUTH_HOST_SUFFIXES
+    )
+
+
 def _validate_legacy_auth_url(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme != "https":
@@ -48,24 +57,26 @@ def _validate_legacy_auth_url(url: str) -> str:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: missing hostname")
     if parsed.username or parsed.password:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
+    if parsed.port not in (None, _HTTPS_PORT):
         raise SamsungHealthCloudError(
             "invalid Samsung auth server authority: non-443 port forbidden"
         )
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         raise SamsungHealthCloudError("invalid Samsung auth server authority: root URL required")
     hostname = parsed.hostname.lower()
-    if not any(
-        hostname == suffix or hostname.endswith(f".{suffix}")
-        for suffix in ALLOWED_AUTH_HOST_SUFFIXES
-    ):
+    if not _trusted_legacy_host(hostname):
         raise SamsungHealthCloudError(
             f"invalid Samsung auth server authority: untrusted host domain '{hostname}'"
         )
     return f"https://{hostname}"
 
 
-def validate_master_state_v1(payload: dict) -> MasterCredentials:
+def _validate_v1_timestamp(field: str, timestamp: object) -> None:
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or timestamp < 0:
+        raise SamsungHealthCloudError(f"invalid master state {field}")
+
+
+def _validate_v1_header(payload: dict[str, object]) -> None:
     expected_top_keys = {
         "schema",
         "schema_version",
@@ -91,53 +102,52 @@ def validate_master_state_v1(payload: dict) -> MasterCredentials:
         )
     if not isinstance(payload["generation"], str) or not payload["generation"]:
         raise SamsungHealthCloudError("invalid master state generation")
-    if (
-        isinstance(payload["created_at"], bool)
-        or not isinstance(payload["created_at"], (int, float))
-        or payload["created_at"] < 0
-    ):
-        raise SamsungHealthCloudError("invalid master state created_at")
-    if (
-        isinstance(payload["updated_at"], bool)
-        or not isinstance(payload["updated_at"], (int, float))
-        or payload["updated_at"] < 0
-    ):
-        raise SamsungHealthCloudError("invalid master state updated_at")
+    for field in ("created_at", "updated_at"):
+        _validate_v1_timestamp(field, payload[field])
 
-    account = payload["account"]
+
+def _required_v1_text(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise SamsungHealthCloudError(f"invalid master state {field}")
+    return value
+
+
+def _validate_v1_account(account: object) -> tuple[str, str]:
     if not isinstance(account, dict):
         raise SamsungHealthCloudError("invalid master state account object")
+    account = cast("dict[str, object]", account)
     if set(account.keys()) - {"login_id", "user_id"} != set() or "login_id" not in account:
         raise SamsungHealthCloudError(
             "invalid master state account keys (missing login_id or unknown keys)"
         )
-    login_id = account["login_id"]
-    if not isinstance(login_id, str) or not login_id:
-        raise SamsungHealthCloudError("invalid master state login_id")
+    login_id = _required_v1_text(account["login_id"], "login_id")
     user_id = account.get("user_id")
     if user_id is not None and not isinstance(user_id, str):
         raise SamsungHealthCloudError("invalid master state user_id")
 
-    installation = payload["installation"]
-    if not isinstance(installation, dict) or set(installation.keys()) != {"physical_address"}:
-        raise SamsungHealthCloudError("invalid master state installation keys")
-    physical_address = installation["physical_address"]
-    if not isinstance(physical_address, str) or not physical_address:
-        raise SamsungHealthCloudError("invalid master state physical_address")
+    return login_id, user_id or ""
 
-    identity = payload["identity"]
-    if not isinstance(identity, dict) or set(identity.keys()) != {
+
+def _validate_v1_installation(installation: object) -> str:
+    if not isinstance(installation, dict):
+        raise SamsungHealthCloudError("invalid master state installation keys")
+    installation = cast("dict[str, object]", installation)
+    if set(installation) != {"physical_address"}:
+        raise SamsungHealthCloudError("invalid master state installation keys")
+    return _required_v1_text(installation["physical_address"], "physical_address")
+
+
+def _validate_v1_identity(identity: object) -> tuple[str, str]:
+    if not isinstance(identity, dict):
+        raise SamsungHealthCloudError("invalid master state identity keys")
+    identity = cast("dict[str, object]", identity)
+    if set(identity) != {
         "auth_server_url",
         "userauth_token",
     }:
         raise SamsungHealthCloudError("invalid master state identity keys")
-    userauth_token = identity["userauth_token"]
-    if not isinstance(userauth_token, str) or not userauth_token:
-        raise SamsungHealthCloudError("invalid master state userauth_token")
-
-    auth_server_url = identity["auth_server_url"]
-    if not isinstance(auth_server_url, str) or not auth_server_url:
-        raise SamsungHealthCloudError("invalid master state auth_server_url")
+    userauth_token = _required_v1_text(identity["userauth_token"], "userauth_token")
+    auth_server_url = _required_v1_text(identity["auth_server_url"], "auth_server_url")
 
     # Strict URL validation matching schema
     if not _V1_AUTH_SERVER_PATTERN.fullmatch(auth_server_url):
@@ -145,29 +155,21 @@ def validate_master_state_v1(payload: dict) -> MasterCredentials:
             f"invalid Samsung auth server authority domain: {auth_server_url}"
         )
 
-    parsed = urlparse(auth_server_url)
-    if parsed.scheme != "https":
-        raise SamsungHealthCloudError("invalid Samsung auth server authority: must be HTTPS")
-    if parsed.path not in ("", "/"):
-        raise SamsungHealthCloudError("invalid Samsung auth server authority: path must be root")
-    if parsed.query or parsed.fragment:
-        raise SamsungHealthCloudError(
-            "invalid Samsung auth server authority: query/fragment forbidden"
-        )
-    if parsed.username or parsed.password:
-        raise SamsungHealthCloudError("invalid Samsung auth server authority: userinfo forbidden")
-    if parsed.port is not None and parsed.port != 443:
-        raise SamsungHealthCloudError(
-            "invalid Samsung auth server authority: non-443 port forbidden"
-        )
+    return userauth_token, auth_server_url
 
+
+def validate_master_state_v1(payload: dict[str, object]) -> MasterCredentials:
+    _validate_v1_header(payload)
+    login_id, user_id = _validate_v1_account(payload["account"])
+    physical_address = _validate_v1_installation(payload["installation"])
+    userauth_token, auth_server_url = _validate_v1_identity(payload["identity"])
     return MasterCredentials(
         token=userauth_token,
         login_id=login_id,
         physical_address=physical_address,
         auth_server_url=auth_server_url,
-        user_id=user_id or "",
-        generation=payload["generation"],
+        user_id=user_id,
+        generation=cast("str", payload["generation"]),
     )
 
 
@@ -176,12 +178,13 @@ def load_master_credentials(path: Path) -> MasterCredentials:
     lock_path = path.with_name(f"{path.name}.lock")
     content = secure_read_file(path, sidecar_lock_path=lock_path, require_private=True)
     try:
-        payload = json.loads(content)
+        payload = cast("object", json.loads(content))
     except ValueError as exc:
         raise SamsungHealthCloudError("unable to parse Samsung master state as JSON") from exc
 
     if not isinstance(payload, dict):
         raise SamsungHealthCloudError("invalid Samsung master state payload structure")
+    payload = cast("dict[str, object]", payload)
 
     # Check if payload is schema-versioned v1
     if (
@@ -190,9 +193,14 @@ def load_master_credentials(path: Path) -> MasterCredentials:
     ):
         return validate_master_state_v1(payload)
 
-    # Legacy fallback format
-    tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else {}
-    account = payload.get("account") if isinstance(payload.get("account"), dict) else {}
+    return _load_legacy_credentials(payload)
+
+
+def _legacy_identity(payload: dict[str, object]) -> tuple[object, object]:
+    tokens_value = payload.get("tokens")
+    account_value = payload.get("account")
+    tokens = cast("dict[str, object]", tokens_value) if isinstance(tokens_value, dict) else {}
+    account = cast("dict[str, object]", account_value) if isinstance(account_value, dict) else {}
     token = (
         payload.get("userauth_token")
         or tokens.get("persistent_master_token")
@@ -204,6 +212,11 @@ def load_master_credentials(path: Path) -> MasterCredentials:
         or payload.get("email")
         or account.get("email")
     )
+    return token, login_id
+
+
+def _load_legacy_credentials(payload: dict[str, object]) -> MasterCredentials:
+    token, login_id = _legacy_identity(payload)
     physical_address = payload.get("device_id")
     auth_server_url = payload.get("auth_server_url")
     user_id = payload.get("user_id") or ""
@@ -214,6 +227,7 @@ def load_master_credentials(path: Path) -> MasterCredentials:
             "Samsung master state is missing required authentication fields"
         )
 
+    token, login_id, physical_address, auth_server_url = cast("tuple[str, str, str, str]", required)
     _validate_legacy_auth_url(auth_server_url)
 
     return MasterCredentials(
@@ -263,10 +277,9 @@ def resolve_master_state_path(
     if not default_path.exists():
         legacy = legacy_find_state_path()
         if legacy.exists():
-            print(
+            sys.stderr.write(
                 f"Warning: using legacy Samsung Find state at {legacy}. "
-                f"Migrate to neutral master state v1 ({default_path}).",
-                file=sys.stderr,
+                f"Migrate to neutral master state v1 ({default_path}).\n"
             )
             return legacy
 

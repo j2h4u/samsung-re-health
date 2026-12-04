@@ -1,3 +1,5 @@
+import secrets
+
 import httpx
 import pytest
 
@@ -52,12 +54,12 @@ def test_data_client_rejects_untrusted_host():
 def test_auth_client_rejects_untrusted_auth_server():
     with (
         httpx.Client() as client,
-        pytest.raises(SamsungHealthCloudError, match="authority|domain|untrusted"),
+        pytest.raises(SamsungHealthCloudError, match=r"authority|domain|untrusted"),
     ):
         auth_client = HealthAuth(client)
         auth_client.issue(
             auth_server_url="https://attacker.com",
-            master_token="test-token",
+            master_token=secrets.token_hex(16),
             login_id="user@example.com",
             physical_address="test-addr",
         )

@@ -7,7 +7,7 @@ from samsung_health_cloud.exceptions import UsageError
 from samsung_health_cloud.sql_execution import SqlTable, execute_sql
 
 
-def run(sql, tables=None, seconds=5):
+def run(sql: str, tables: dict[str, SqlTable] | None = None, seconds: float = 5):
     return execute_sql(sql, tables or {}, deadline=time.monotonic() + seconds)
 
 
@@ -58,13 +58,10 @@ def test_json_inspection_and_table_functions():
         "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x) SELECT * FROM x",
     ],
 )
-def test_rejects_unsafe_queries_before_consuming_rows(sql):
-    def rows():
-        raise AssertionError("rows must not be consumed")
-        yield
-
+def test_rejects_unsafe_queries_before_consuming_rows(sql: str) -> None:
+    rows = iter(lambda: pytest.fail("rows must not be consumed"), None)
     with pytest.raises(UsageError) as error:
-        run(sql, {"data": SqlTable((("n", "INTEGER"),), rows())})
+        run(sql, {"data": SqlTable((("n", "INTEGER"),), rows)})
     assert "secret" not in str(error.value)
 
 

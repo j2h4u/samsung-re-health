@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, cast
 from uuid import uuid4
 
 
@@ -42,13 +42,13 @@ def _run(row: sqlite3.Row | None) -> Run | None:
     if row is None:
         return None
     return Run(
-        row["id"],
-        row["state"],
-        _datetime(row["requested_at"]),
-        _datetime(row["started_at"]),
-        _datetime(row["finished_at"]),
-        row["outcome"],
-        row["phase"],
+        cast(str, row["id"]),
+        cast(str, row["state"]),
+        cast(datetime, _datetime(cast(str | None, row["requested_at"]))),
+        _datetime(cast(str | None, row["started_at"])),
+        _datetime(cast(str | None, row["finished_at"])),
+        cast(str | None, row["outcome"]),
+        cast(str | None, row["phase"]),
     )
 
 
@@ -88,10 +88,16 @@ class ScheduleStore:
         scheduled = _stamp(slot) if slot is not None else None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            state = db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone()
-            row = db.execute(
-                "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
-            ).fetchone()
+            state = cast(
+                sqlite3.Row,
+                db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone(),
+            )
+            row = cast(
+                sqlite3.Row | None,
+                db.execute(
+                    "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
+                ).fetchone(),
+            )
             if scheduled is not None:
                 if state["handled_slot"] is not None and scheduled <= state["handled_slot"]:
                     return _run(row)
@@ -102,7 +108,10 @@ class ScheduleStore:
                     "INSERT INTO runs(job,id,state,requested_at) VALUES (?,?, 'pending',?)",
                     (self.job, run_id, requested),
                 )
-                row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+                row = cast(
+                    sqlite3.Row | None,
+                    db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone(),
+                )
             return _run(row)
 
     def claim(self, now: datetime) -> Run | None:
@@ -111,13 +120,18 @@ class ScheduleStore:
             if db.execute(query, (self.job,)).fetchone() is None:
                 return None
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute(query, (self.job,)).fetchone()
+            row = cast(sqlite3.Row | None, db.execute(query, (self.job,)).fetchone())
             if row is None:
                 return None
             db.execute(
                 "UPDATE runs SET state='running', started_at=? WHERE id=?", (_stamp(now), row["id"])
             )
-            return _run(db.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone())
+            return _run(
+                cast(
+                    sqlite3.Row | None,
+                    db.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone(),
+                )
+            )
 
     def update_phase(self, run_id: str, phase: str) -> None:
         with self._connect() as db:
@@ -145,7 +159,15 @@ class ScheduleStore:
             db.execute(
                 "DELETE FROM runs WHERE job=? AND state='finished' AND id<>?", (self.job, run_id)
             )
-            return _run(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
+            return cast(
+                Run,
+                _run(
+                    cast(
+                        sqlite3.Row | None,
+                        db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone(),
+                    )
+                ),
+            )
 
     def recover(self) -> None:
         with self._connect() as db:
@@ -157,16 +179,25 @@ class ScheduleStore:
     def status(self) -> ScheduleStatus:
         with self._connect() as db:
             db.execute("BEGIN")
-            state = db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone()
-            active = db.execute(
-                "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
-            ).fetchone()
-            latest = db.execute(
-                "SELECT * FROM runs WHERE job=? AND state='finished'", (self.job,)
-            ).fetchone()
+            state = cast(
+                sqlite3.Row,
+                db.execute("SELECT * FROM schedules WHERE job=?", (self.job,)).fetchone(),
+            )
+            active = cast(
+                sqlite3.Row | None,
+                db.execute(
+                    "SELECT * FROM runs WHERE job=? AND state IN ('pending','running')", (self.job,)
+                ).fetchone(),
+            )
+            latest = cast(
+                sqlite3.Row | None,
+                db.execute(
+                    "SELECT * FROM runs WHERE job=? AND state='finished'", (self.job,)
+                ).fetchone(),
+            )
             return ScheduleStatus(
                 _run(active),
                 _run(latest),
-                _datetime(state["last_success"]),
-                _datetime(state["handled_slot"]),
+                _datetime(cast(str | None, state["last_success"])),
+                _datetime(cast(str | None, state["handled_slot"])),
             )

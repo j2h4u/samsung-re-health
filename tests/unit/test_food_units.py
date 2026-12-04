@@ -1,11 +1,26 @@
 import json
+import pathlib
+from collections.abc import Callable
+from contextlib import closing
 
 from samsung_health_cloud import HealthConfig
 from samsung_health_cloud.cache import HealthCache
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
+from samsung_health_cloud.metric_definitions import Registry, RegistryField
 
 
-def test_food_servings_and_meals_preserve_source_units(tmp_path):
+def _object_dict(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise AssertionError("expected an object")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise AssertionError("expected string object keys")
+        result[key] = item
+    return result
+
+
+def _seed_food_cache(tmp_path: pathlib.Path) -> pathlib.Path:
     path = tmp_path / "cache.sqlite3"
     cache = HealthCache(path)
     info = "com.samsung.health.food_info"
@@ -20,7 +35,7 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
         "default_number_of_serving_unit",
     ]
     intake_fields = ["calorie", "amount", "unit", "meal_type"]
-    with cache._connect() as db:
+    with closing(cache._connect()) as db, db:
         db.executemany("INSERT INTO manifests VALUES (?, 1, 1, '')", [(info,), (intake,)])
     registry = path.parent / "metric-registry/registry.json"
     registry.parent.mkdir()
@@ -115,12 +130,34 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
             },
         ],
     )
+    return path
+
+
+def _check_intake_inventory(call: Callable[[str, dict[str, object]], dict[str, object]]) -> None:
+    intake = "com.samsung.health.food_intake"
+    table = "com_samsung_health_food_intake_scalars"
+    intake_inventory = call("inventory", {"manifest_id": intake})
+    sql_tables = intake_inventory["sql_tables"]
+    assert isinstance(sql_tables, list)
+    table_info = next(_object_dict(t) for t in sql_tables if _object_dict(t)["name"] == table)
+    intake_columns = table_info["columns"]
+    assert isinstance(intake_columns, list)
+    unit_column = next(_object_dict(c) for c in intake_columns if _object_dict(c)["name"] == "unit")
+    meaning = unit_column["meaning"]
+    assert isinstance(meaning, str)
+    assert "120005 millilitre" in meaning
+
+
+def test_food_servings_and_meals_preserve_source_units(tmp_path: pathlib.Path):
+    path = _seed_food_cache(tmp_path)
+    info = "com.samsung.health.food_info"
+    intake = "com.samsung.health.food_intake"
     server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
 
-    def call(tool, args):
+    def call(tool: str, args: dict[str, object]):
         result = invoke_tool(server, tool, args)
         assert result["ok"], result
-        return result["data"]
+        return _object_dict(result["data"])
 
     for field, unit in (("calorie", "kcal"), ("protein", "g"), ("iron", "percent")):
         assert call("inventory", {"manifest_id": info, "field": field})["unit"] == unit
@@ -129,27 +166,24 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
     rows = call(
         "query",
         {
-            "sql": f"SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM {info_table} ORDER BY calorie",
+            "sql": "SELECT calorie, carbohydrate, metric_serving_amount, metric_serving_unit FROM com_samsung_health_food_info_scalars ORDER BY calorie",
             "tables": [info_table],
             **window,
         },
     )["rows"]
+    assert isinstance(rows, list)
     assert rows == [[0, 0, 100, "g"], [3, None, 20, None]]
     table = "com_samsung_health_food_intake_scalars"
-    intake_inventory = call("inventory", {"manifest_id": intake})
-    intake_columns = next(
-        t["columns"] for t in intake_inventory["sql_tables"] if t["name"] == table
-    )
-    unit_column = next(c for c in intake_columns if c["name"] == "unit")
-    assert "120005 millilitre" in unit_column["meaning"]
+    _check_intake_inventory(call)
     rows = call(
         "query",
         {
-            "sql": f"SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM {table} ORDER BY calorie",
+            "sql": "SELECT calorie, amount, unit, meal_type, meal_type_category, meal_type_status FROM com_samsung_health_food_intake_scalars ORDER BY calorie",
             "tables": [table],
             **window,
         },
     )["rows"]
+    assert isinstance(rows, list)
     assert rows == [
         [0, 0, "120002", 100001, "Breakfast", "rated"],
         [1, 2, "120005", 999999, None, "unknown"],
@@ -165,12 +199,14 @@ def test_food_servings_and_meals_preserve_source_units(tmp_path):
     filtered = call(
         "query",
         {
-            "sql": f"SELECT meal_type, amount, unit FROM {table} WHERE meal_type_category = 'Breakfast'",
+            "sql": "SELECT meal_type, amount, unit FROM com_samsung_health_food_intake_scalars WHERE meal_type_category = 'Breakfast'",
             "tables": [table],
             **window,
         },
     )
-    assert filtered["rows"] == [[100001, 0, "120002"]]
+    filtered_rows = filtered["rows"]
+    assert isinstance(filtered_rows, list)
+    assert filtered_rows == [[100001, 0, "120002"]]
 
 
 def test_food_variable_unit_columns_cannot_be_selected_with_misleading_schema():
@@ -180,6 +216,11 @@ def test_food_variable_unit_columns_cannot_be_selected_with_misleading_schema():
         ("com.samsung.health.food_info", "metric_serving_amount"),
         ("com.samsung.health.food_intake", "amount"),
     ):
-        item = {"path": [field], "type": "float", "attributes": {"unit": "g"}}
-        assert field_selection_policy(manifest, field, {manifest: {"fields": [item]}}) == "invalid"
+        item: RegistryField = {
+            "path": [field],
+            "type": "float",
+            "attributes": {"unit": "g"},
+        }
+        schemas: Registry = {manifest: {"fields": [item]}}
+        assert field_selection_policy(manifest, field, schemas) == "invalid"
         assert metric_unit(manifest, field, item) is None

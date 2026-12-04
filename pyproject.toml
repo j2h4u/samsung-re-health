@@ -19,13 +19,20 @@ classifiers = [
 ]
 dependencies = [
     "cryptography>=43.0",
+    "defusedxml>=0.7.1",
     "httpx>=0.27,<0.29",
     "platformdirs>=4.0",
     "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp==1.30.0"]
+mcp = [
+    "anyio>=4.5",
+    "mcp==1.30.0",
+    "starlette>=0.27; python_version < '3.14'",
+    "starlette>=0.48.0; python_version >= '3.14'",
+    "uvicorn>=0.31.1; sys_platform != 'emscripten'",
+]
 dev = [
     "build",
     "jsonschema>=4.20",
@@ -83,19 +90,161 @@ include = [
 exclude = [
     ".agy",
     ".github",
+    "scripts/check_clones.py",
+    "scripts/clone_audit.py",
+    "scripts/clone_tools.py",
+    "scripts/crap_gate.py",
+    "scripts/check_suppression_budget.py",
+    "scripts/check_supply_chain_pins.py",
+    "scripts/check_mutation_gate.py",
+    "scripts/validate_pr_commits.py",
+    "scripts/validate_pr_title.py",
+    "scripts/validate_release_notes.py",
+    "scripts/TEMPLATE-QA-LICENSE",
+    "tests/qa",
     "*.sqlite3",
     "*.jsonl",
 ]
 
 [tool.pytest.ini_options]
-addopts = "-q"
+addopts = ["-q", "--strict-config", "--strict-markers", "-W", "error", "-W", "ignore:assertions not in test modules or plugins will be ignored:pytest.PytestConfigWarning"]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
+xfail_strict = true
+markers = [
+    "integration: tests that cross process, service, container, or network boundaries",
+    "slow: tests that are too slow for the default unit gate",
+]
 pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
+src = ["src", "deploy", "scripts", "tests"]
 line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "BLE"]
-ignore = ["E501", "UP007", "UP035"]
+preview = true
+explicit-preview-rules = true
+select = [
+    "E", "F", "W", "I", "B", "BLE", "UP", "C4", "PIE", "RET", "ISC", "RSE",
+    "FLY", "FURB", "RUF", "PERF", "SIM", "PTH", "DTZ", "PGH", "PLE", "LOG",
+    "G", "N818", "ARG", "S", "C90", "PLR09", "PLR0914", "PLR0916", "PLR0917",
+    "PLR17", "PLR2004", "T20",
+]
+ignore = ["E501", "UP007", "UP035", "ISC001"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["DTZ", "PERF401", "PLR2004", "T20", "S101"]
+"scripts/**" = ["T20"]
+"deploy/**" = ["T20"]
+"src/samsung_health_cloud/cli.py" = ["T20"]
+"src/samsung_health_cloud/ops_journal.py" = ["T20"]
+# QA adapters invoke fixed commands or the executable under test.
+"scripts/clone_audit.py" = ["S603"]
+"scripts/clone_tools.py" = ["S603"]
+"scripts/qa_crap.py" = ["S603"]
+"scripts/qa_deps_audit.py" = ["S603", "S607"]
+"scripts/qa_docker_config.py" = ["S603"]
+"scripts/qa_fitness.py" = ["S607"]
+"scripts/qa_package.py" = ["S603", "S607"]
+"scripts/qa_release_metadata.py" = ["S603", "S607"]
+"scripts/qa_runtime.py" = ["S603", "S607"]
+"scripts/smoke_wheel_mcp.py" = ["S603"]
+"scripts/validate_pr_commits.py" = ["S603"]
+"tests/qa/test_crap_local_classes.py" = ["S102"]
+
+[dependency-groups]
+qa = [
+    "actionlint-py>=1.7.12.24",
+    "basedpyright>=1.39.10",
+    "deptry>=0.25.1",
+    "import-linter>=2.13",
+    "jscpd==5.4.3",
+    "mutmut>=3.8.0",
+    "pip-audit>=2.10.1",
+    "pyscn==1.33.2",
+    "pytest-cov>=7",
+    "pytest-xdist>=3.8.0",
+    "radon>=6.0.1",
+    "ruff>=0.16.3",
+    "vulture>=2.16",
+]
+fitness = ["smellcheck==0.4.0"]
+
+[tool.uv.dependency-groups]
+qa = { requires-python = ">=3.13" }
+fitness = { requires-python = ">=3.13" }
+
+[tool.pyright]
+include = ["src/samsung_health_cloud", "deploy", "scripts", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+reportAny = "error"
+reportExplicitAny = "error"
+reportUnknownVariableType = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownParameterType = "none"
+reportUnknownLambdaType = "none"
+reportMissingParameterType = "error"
+reportMissingTypeArgument = "none"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
+reportImplicitStringConcatenation = "none"
+reportPrivateUsage = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src"
+reportUnknownVariableType = "error"
+reportUnknownArgumentType = "error"
+reportUnknownMemberType = "error"
+reportUnknownParameterType = "error"
+reportUnknownLambdaType = "error"
+reportMissingTypeArgument = "error"
+
+[tool.vulture]
+paths = ["src/samsung_health_cloud", "deploy", "scripts", "tests"]
+min_confidence = 80
+
+[tool.deptry]
+known_first_party = ["samsung_health_cloud", "scripts"]
+optional_dependencies_dev_groups = ["dev"]
+per_rule_ignores = { DEP002 = ["tzdata"], DEP004 = ["radon"] }
+
+[tool.coverage.run]
+source = ["src/samsung_health_cloud"]
+branch = true
+sigterm = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mutmut]
+source_paths = ["src/samsung_health_cloud"]
+also_copy = ["deploy/", "scripts/", "schemas/"]
+pytest_add_cli_args_test_selection = ["tests/"]
+pytest_add_cli_args = ["-q", "-p", "no:tach"]
+on_dependency_change = "rerun"
+
+[tool.importlinter]
+root_package = "samsung_health_cloud"
+
+[[tool.importlinter.contracts]]
+id = "application-independent-of-entrypoints"
+name = "Application modules stay independent of CLI and MCP entrypoints"
+type = "forbidden"
+source_modules = ["samsung_health_cloud.client", "samsung_health_cloud.analysis_engine", "samsung_health_cloud.cloud_operations", "samsung_health_cloud.local_operations"]
+forbidden_modules = ["samsung_health_cloud.cli", "samsung_health_cloud.mcp_server", "samsung_health_cloud.mcp_transport"]
+
+[tool.samsung_re_health.suppressions]
+paths = ["src", "deploy", "scripts", "tests", "pyproject.toml", "Justfile", ".github/workflows"]
+
+[tool.samsung_re_health.suppressions.baseline]
+# 15 production sites and 4 test sites. See docs/qa.md.
+noqa = 19
+type_ignore = 0
+pyright = 0
+pylint = 0
+ruff = 0

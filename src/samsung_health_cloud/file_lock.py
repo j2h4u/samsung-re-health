@@ -6,34 +6,63 @@ import os
 import stat
 import tempfile
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO, TypedDict
 
 from .exceptions import SamsungHealthCloudError
 
 try:
-    import fcntl
+    import fcntl as _fcntl
 except ImportError:
-    fcntl = None  # type: ignore[assignment]
+    fcntl = None
+else:
+    fcntl = _fcntl
 
 try:
-    import msvcrt
+    import msvcrt as _msvcrt
 except ImportError:
-    msvcrt = None  # type: ignore[assignment]
+    msvcrt = None
+else:
+    msvcrt = _msvcrt
 
 __all__ = [
     "InterprocessLock",
     "SidecarLock",
+    "atomic_binary_writer",
     "secure_atomic_write",
     "secure_read_file",
     "verify_directory_security",
 ]
 
 
+@contextmanager
+def atomic_binary_writer(path: Path) -> Iterator[BinaryIO]:
+    """Publish a private file after its streamed contents are flushed to disk."""
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if os.name != "nt":
+                os.fchmod(stream.fileno(), 0o600)
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class _HeldLock(TypedDict):
+    exclusive: bool
+    depth: int
+
+
 class _ThreadLockRegistry(threading.local):
     def __init__(self) -> None:
         super().__init__()
-        # Map canonical lock path string to dict of {exclusive: bool, depth: int, fd: int}
-        self.held: dict[str, dict[str, object]] = {}
+        self.held: dict[str, _HeldLock] = {}
 
 
 _LOCK_STATE = _ThreadLockRegistry()
@@ -53,6 +82,10 @@ def verify_directory_security(parent: Path, *, create_if_missing: bool = True) -
             return
         raise SamsungHealthCloudError(f"parent directory does not exist: {parent}")
 
+    _inspect_directory(parent)
+
+
+def _inspect_directory(parent: Path) -> None:
     # Inspect existing directory without following symlinks where possible
     try:
         st = parent.stat()
@@ -109,8 +142,41 @@ class InterprocessLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.release()
+
+
+def _open_sidecar(path: Path, *, exclusive: bool) -> int:
+    flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+
+    try:
+        if os.name != "nt" and not exclusive:
+            try:
+                fd = os.open(path, (flags & ~(os.O_CREAT | os.O_RDWR)) | os.O_RDONLY)
+            except FileNotFoundError:
+                fd = os.open(path, flags, 0o600)
+        else:
+            fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise SamsungHealthCloudError(f"cannot open sidecar lock {path}") from exc
+
+    return fd
+
+
+def _verify_sidecar(fd: int, path: Path) -> None:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise SamsungHealthCloudError(f"lock target is not a regular file: {path}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise SamsungHealthCloudError(f"lock file owner mismatch: {path}")
+    if os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o077 != 0):
+        raise SamsungHealthCloudError(
+            f"lock file permissions must be private (0600), found {oct(stat.S_IMODE(st.st_mode))}: {path}"
+        )
 
 
 class SidecarLock:
@@ -130,7 +196,7 @@ class SidecarLock:
             # Current thread already holds a lock on this file
             held_exclusive = held["exclusive"]
             if held_exclusive or (not self.exclusive and not held_exclusive):
-                held["depth"] = int(held["depth"]) + 1
+                held["depth"] = held["depth"] + 1
                 self._reentrant = True
                 return
 
@@ -140,35 +206,10 @@ class SidecarLock:
         if self.lock_path.is_symlink():
             raise SamsungHealthCloudError(f"lock file must not be a symlink: {self.lock_path}")
 
-        flags = os.O_CREAT | os.O_RDWR
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        if hasattr(os, "O_CLOEXEC"):
-            flags |= os.O_CLOEXEC
+        fd = _open_sidecar(self.lock_path, exclusive=self.exclusive)
 
         try:
-            if os.name != "nt" and not self.exclusive:
-                try:
-                    fd = os.open(self.lock_path, (flags & ~(os.O_CREAT | os.O_RDWR)) | os.O_RDONLY)
-                except FileNotFoundError:
-                    fd = os.open(self.lock_path, flags, 0o600)
-            else:
-                fd = os.open(self.lock_path, flags, 0o600)
-        except OSError as exc:
-            raise SamsungHealthCloudError(f"cannot open sidecar lock {self.lock_path}") from exc
-
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise SamsungHealthCloudError(
-                    f"lock target is not a regular file: {self.lock_path}"
-                )
-            if hasattr(os, "getuid") and st.st_uid != os.getuid():
-                raise SamsungHealthCloudError(f"lock file owner mismatch: {self.lock_path}")
-            if os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o077 != 0):
-                raise SamsungHealthCloudError(
-                    f"lock file permissions must be private (0600), found {oct(stat.S_IMODE(st.st_mode))}: {self.lock_path}"
-                )
+            _verify_sidecar(fd, self.lock_path)
 
             ip_lock = InterprocessLock(fd, exclusive=self.exclusive)
             ip_lock.acquire()
@@ -177,8 +218,6 @@ class SidecarLock:
             _LOCK_STATE.held[self._key] = {
                 "exclusive": self.exclusive,
                 "depth": 1,
-                "fd": fd,
-                "lock": ip_lock,
             }
         except Exception:
             os.close(fd)
@@ -190,13 +229,13 @@ class SidecarLock:
             return
 
         if self._reentrant:
-            held["depth"] = int(held["depth"]) - 1
+            held["depth"] = held["depth"] - 1
             if held["depth"] <= 0:
                 del _LOCK_STATE.held[self._key]
             self._reentrant = False
             return
 
-        held["depth"] = int(held["depth"]) - 1
+        held["depth"] = held["depth"] - 1
         if held["depth"] <= 0:
             if self._ip_lock is not None:
                 self._ip_lock.release()
@@ -209,7 +248,7 @@ class SidecarLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+    def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
         self.release()
 
 
@@ -235,6 +274,20 @@ def lock_is_held(path: Path) -> bool | None:
         return None
     finally:
         os.close(fd)
+
+
+def _verify_read_file(fd: int, path: Path, *, require_private: bool) -> None:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise SamsungHealthCloudError(f"target is not a regular file: {path}")
+
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise SamsungHealthCloudError(f"file has unexpected owner uid: {path}")
+
+    if require_private and os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o077 != 0):
+        raise SamsungHealthCloudError(
+            f"file permissions must be private (0600), found {oct(stat.S_IMODE(st.st_mode))}: {path}"
+        )
 
 
 def secure_read_file(
@@ -267,17 +320,7 @@ def secure_read_file(
         raise SamsungHealthCloudError(f"unable to securely open file: {path}") from exc
 
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise SamsungHealthCloudError(f"target is not a regular file: {path}")
-
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
-            raise SamsungHealthCloudError(f"file has unexpected owner uid: {path}")
-
-        if require_private and os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o077 != 0):
-            raise SamsungHealthCloudError(
-                f"file permissions must be private (0600), found {oct(stat.S_IMODE(st.st_mode))}: {path}"
-            )
+        _verify_read_file(fd, path, require_private=require_private)
 
         with open(fd, encoding="utf-8", closefd=False) as f:
             return f.read()
@@ -317,7 +360,7 @@ def secure_atomic_write(
 
     try:
         if os.name != "nt":
-            os.chmod(temp_path, file_mode)
+            Path(temp_path).chmod(file_mode)
 
         with open(temp_fd, "w", encoding="utf-8", closefd=False) as f:
             f.write(content)
@@ -327,7 +370,7 @@ def secure_atomic_write(
         os.close(temp_fd)
 
         # Atomic replace
-        os.replace(temp_path, path)
+        Path(temp_path).replace(path)
 
         # Fsync parent directory where supported
         if hasattr(os, "O_DIRECTORY") and hasattr(os, "fsync") and os.name != "nt":

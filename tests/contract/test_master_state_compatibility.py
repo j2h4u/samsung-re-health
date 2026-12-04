@@ -13,6 +13,8 @@ from samsung_health_cloud.credentials import (
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+SYNTHETIC_MASTER = "synthetic-test-master-token-not-real"
+LEGACY_MASTER = "synthetic-legacy-token"
 
 
 def test_load_master_credentials_v1_valid(tmp_path: Path):
@@ -23,13 +25,14 @@ def test_load_master_credentials_v1_valid(tmp_path: Path):
 
     creds = load_master_credentials(target)
     assert isinstance(creds, MasterCredentials)
-    assert creds.token == "synthetic-test-master-token-not-real"
+
+    assert creds.token == SYNTHETIC_MASTER
     assert creds.login_id == "synthetic-test-user@example.invalid"
     assert creds.physical_address == "synthetic-test-physical-address"
     assert creds.auth_server_url == "https://synthetic-test.samsungosp.com"
     assert creds.user_id == "synthetic-test-user-id"
     assert creds.generation == "synthetic-test-generation-0001"
-    assert "synthetic-test-master-token-not-real" not in repr(creds)
+    assert SYNTHETIC_MASTER not in repr(creds)
     assert "synthetic-test-user@example.invalid" not in repr(creds)
 
 
@@ -40,7 +43,8 @@ def test_load_master_credentials_legacy_fallback(tmp_path: Path):
     target.chmod(0o600)
 
     creds = load_master_credentials(target)
-    assert creds.token == "synthetic-legacy-token"
+
+    assert creds.token == LEGACY_MASTER
     assert creds.login_id == "synthetic-legacy@example.com"
     assert creds.physical_address == "synthetic-legacy-device"
     assert creds.auth_server_url == "https://eu-auth2.samsungosp.com"
@@ -78,11 +82,11 @@ def test_load_master_credentials_rejects_untrusted_authority(tmp_path: Path):
     )
     target.chmod(0o600)
 
-    with pytest.raises(SamsungHealthCloudError, match="authority|host|domain|server"):
+    with pytest.raises(SamsungHealthCloudError, match=r"authority|host|domain|server"):
         load_master_credentials(target)
 
 
-def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch):
+def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     custom_injected = tmp_path / "injected.json"
     assert resolve_master_state_path(custom_injected) == custom_injected
 
@@ -108,7 +112,7 @@ def test_resolve_master_state_path_priority(tmp_path: Path, monkeypatch):
 )
 def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     platform: str,
     master_relative: Path,
     legacy_relative: Path,
@@ -119,7 +123,7 @@ def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     xdg_config = tmp_path / "xdg-config"
     appdata = tmp_path / "roaming-appdata"
     monkeypatch.setattr(credentials.sys, "platform", platform)
-    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda _cls: home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
     monkeypatch.setenv("APPDATA", str(appdata))
 
@@ -134,12 +138,14 @@ def test_shared_master_and_legacy_paths_match_find_on_each_platform(
     assert legacy_find_state_path() == root / legacy_relative
 
 
-def test_windows_shared_paths_fall_back_to_roaming_profile(tmp_path: Path, monkeypatch):
+def test_windows_shared_paths_fall_back_to_roaming_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from samsung_health_cloud import credentials
 
     home = tmp_path / "home"
     monkeypatch.setattr(credentials.sys, "platform", "win32")
-    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(credentials.Path, "home", classmethod(lambda _cls: home))
     monkeypatch.delenv("APPDATA", raising=False)
 
     expected = home / "AppData" / "Roaming"
@@ -198,7 +204,9 @@ def test_load_master_credentials_rejects_bool_numbers(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shared flock")
-def test_credentials_read_with_existing_lock_on_read_only_filesystem(tmp_path, monkeypatch):
+def test_credentials_read_with_existing_lock_on_read_only_filesystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import errno
 
     target = tmp_path / "master.json"
@@ -208,10 +216,11 @@ def test_credentials_read_with_existing_lock_on_read_only_filesystem(tmp_path, m
     lock_path.touch(mode=0o600)
     real_open = os.open
 
-    def read_only_open(path, flags, *args):
+    def read_only_open(path: str | os.PathLike[str], flags: int, *args: int) -> int:
         if Path(path).parent == tmp_path and flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
             raise OSError(errno.EROFS, "read-only filesystem")
         return real_open(path, flags, *args)
 
     monkeypatch.setattr(os, "open", read_only_open)
-    assert load_master_credentials(target).token == "synthetic-test-master-token-not-real"
+
+    assert load_master_credentials(target).token == SYNTHETIC_MASTER

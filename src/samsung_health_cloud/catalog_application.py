@@ -1,12 +1,14 @@
 """Application operations for the published metric catalog."""
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict, cast
 
 from .analysis_engine import MAX_MS, HealthAnalysisEngine
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .exceptions import SamsungHealthCloudError, UsageError
-from .metric_definitions import load_registry
+from .metric_definitions import Registry, load_registry
 from .metric_discovery import (
     GROUPS,
     _field_presence,
@@ -23,8 +25,36 @@ from .scale_catalog import scales
 from .semantics import field_semantics
 from .universal import resolve_manifest
 
+_MAX_DISCOVERY_PARAMETER_LENGTH = 255
 
-def catalog_types(manifests, query=None, *, resolve=False):
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryRequest:
+    manifest_id: str | None = None
+    group: str | None = None
+    query: str | None = None
+    field: str | None = None
+    limit: int = 50
+    offset: int = 0
+
+
+_DEFAULT_DISCOVERY_REQUEST = DiscoveryRequest()
+
+
+class _FieldCoverage(TypedDict):
+    manifest_id: str
+    observed_fields: int
+    officially_documented_fields: int
+    official_schema_convention_fields: int
+    apk_documented_fields: int
+    open_source_documented_fields: int
+    raw_fallback_fields: int
+    ignored_fields: int
+
+
+def catalog_types(
+    manifests: list[ManifestInfo], query: str | None = None, *, resolve: bool = False
+) -> list[ManifestInfo]:
     if not query:
         return sorted(manifests, key=lambda item: item.manifest_id) if resolve else manifests
     if resolve:
@@ -36,7 +66,12 @@ def catalog_types(manifests, query=None, *, resolve=False):
     return sorted(matches, key=lambda item: item.manifest_id) if resolve else matches
 
 
-def inventory(cache, manifest_id=None, *, manifests=None):
+def inventory(
+    cache: HealthCache,
+    manifest_id: str | None = None,
+    *,
+    manifests: list[ManifestInfo] | None = None,
+):
     if manifest_id:
         manifests = cache.load() if manifests is None else manifests
         return cache.manifest_inventory(resolve_manifest(manifests, manifest_id).manifest_id)
@@ -44,39 +79,29 @@ def inventory(cache, manifest_id=None, *, manifests=None):
 
 
 def discovery_inventory(
-    cache,
-    cache_path,
-    allow_records,
-    *,
-    manifest_id=None,
-    group=None,
-    query=None,
-    field=None,
-    limit=50,
-    offset=0,
+    cache: HealthCache,
+    cache_path: Path,
+    allow_records: bool,
+    request: DiscoveryRequest = _DEFAULT_DISCOVERY_REQUEST,
 ):
+    manifest_id, group, query, field = (
+        request.manifest_id,
+        request.group,
+        request.query,
+        request.field,
+    )
     with cache.publication_lock():
         if any(value is not None for value in (group, query, field)):
-            return discover(
-                cache,
-                cache_path,
-                allow_records,
-                group=group,
-                query=query,
-                manifest_id=manifest_id,
-                field=field,
-                limit=limit,
-                offset=offset,
-            )
+            return discover(cache, cache_path, allow_records, request)
         try:
-            result = inventory(cache, manifest_id)
+            result = cast("dict[str, object]", inventory(cache, manifest_id))
         except SamsungHealthCloudError:
             if not (allow_records and manifest_id and cache.total_records(manifest_id)):
                 raise
             result = cache.manifest_inventory(manifest_id)
         if manifest_id:
             result["measurement_forms"] = measurement_forms(
-                result["manifest_id"], allow_records, load_registry(cache_path)[0]
+                cast("str", result["manifest_id"]), allow_records, load_registry(cache_path)[0]
             )
             if allow_records:
                 from .sql_datasets import sql_datasets
@@ -84,7 +109,7 @@ def discovery_inventory(
                 result["sql_tables"] = [
                     dataset.describe()
                     for dataset in sql_datasets(
-                        cache, cache_path, manifest_id=result["manifest_id"]
+                        cache, cache_path, manifest_id=cast("str", result["manifest_id"])
                     ).values()
                 ]
         else:
@@ -92,90 +117,51 @@ def discovery_inventory(
         return result
 
 
-def discover(
-    cache,
-    cache_path: Path,
-    allow_records: bool,
-    *,
-    group=None,
-    query=None,
-    manifest_id=None,
-    field=None,
-    limit=50,
-    offset=0,
-):
-    schemas, status = load_registry(cache_path)
-    if any(value is not None and not value.strip() for value in (group, query, field)):
-        raise UsageError("discovery parameters cannot be blank")
+def _validate_discovery_mode(
+    group: str | None, query: str | None, manifest_id: str | None, field: str | None
+) -> None:
     if field and not manifest_id:
         raise UsageError("field requires manifest_id")
     if sum(x is not None for x in (group, query, field)) > 1 or (
         manifest_id and (group is not None or query is not None)
     ):
         raise UsageError("choose one discovery mode")
-    if any(len(x) > 255 for x in (group, query, field) if x):
+
+
+def _validate_discovery(
+    group: str | None, query: str | None, manifest_id: str | None, field: str | None
+) -> None:
+    if any(value is not None and not value.strip() for value in (group, query, field)):
+        raise UsageError("discovery parameters cannot be blank")
+    _validate_discovery_mode(group, query, manifest_id, field)
+    if any(len(x) > _MAX_DISCOVERY_PARAMETER_LENGTH for x in (group, query, field) if x):
         raise UsageError("discovery parameter is too long")
+
+
+def discover(
+    cache: HealthCache,
+    cache_path: Path,
+    allow_records: bool,
+    request: DiscoveryRequest = _DEFAULT_DISCOVERY_REQUEST,
+):
+    manifest_id, group, query, field = (
+        request.manifest_id,
+        request.group,
+        request.query,
+        request.field,
+    )
+    schemas, status = load_registry(cache_path)
+    _validate_discovery(group, query, manifest_id, field)
     if query is not None:
         try:
             local = {item.manifest_id for item in cache.load()}
         except SamsungHealthCloudError:
-            local = set()
-        return search(schemas, status, query, limit, offset, local)
+            local = set[str]()
+        return search(schemas, status, query, (request.limit, request.offset), local)
     if group:
-        selected = next(
-            (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
-        )
-        if selected is None:
-            raise UsageError("unknown metric group")
-        return {
-            "group": selected,
-            "types": sorted(name for name in schemas if group_for(name) == selected),
-            "registry": status,
-        }
+        return _discover_group(schemas, status, group)
     if field:
-        present, selectable = _field_presence(cache, schemas, manifest_id, field)
-        active = manifest_id in {item.manifest_id for item in cache.load()}
-        detail = field_detail(
-            schemas,
-            manifest_id,
-            field,
-            present,
-            cache.total_records(manifest_id) > 0,
-            allow_records,
-            active,
-            selectable,
-        )
-        if active and allow_records and (manifest_id, field) in scales():
-            from .sql_datasets import sql_datasets
-
-            for dataset in sql_datasets(cache, cache_path, manifest_id=manifest_id).values():
-                for column in dataset.columns:
-                    if column.source_path == field and column.category_part == "scale_id":
-                        prefix = column.name.removesuffix("_scale_id")
-                        detail["sql"] = {
-                            "table": dataset.name,
-                            "column": prefix,
-                            "category_column": prefix + "_category",
-                            "status_column": prefix + "_status",
-                            "scale_id_column": column.name,
-                            "category_code_column": prefix + "_category_code",
-                            "category_table": "metric_scale_categories",
-                        }
-                        break
-            if (manifest_id, field) in ((EXERCISE, MYOTEST_SCORE), (EXERCISE, MYOTEST_OVERALL)):
-                point = field == MYOTEST_SCORE
-                prefix = "score" if point else "overall_score"
-                category = "score" if point else "overall"
-                detail["sql"] = {
-                    "table": "running_dynamics_points" if point else "running_dynamics_ratings",
-                    "column": prefix,
-                    "category_column": category + "_category",
-                    "status_column": category + "_status",
-                    "scale_id_column": prefix + "_scale_id",
-                    "category_code_column": prefix + "_category_code",
-                    "category_table": "metric_scale_categories",
-                }
-        return detail
+        return _discover_field(cache, cache_path, allow_records, schemas, request)
     stored = cache.manifests_with_records()
     result = overview(schemas, status, stored)
     if allow_records and (without_schema := stored - schemas.keys()):
@@ -183,7 +169,82 @@ def discover(
     return result
 
 
-def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str | None) -> dict:
+def _discover_group(schemas: Registry, status: str, group: str) -> dict[str, object]:
+    selected = next(
+        (name for name in [*GROUPS, "Ungrouped"] if normalize(name) == normalize(group)), None
+    )
+    if selected is None:
+        raise UsageError("unknown metric group")
+    return {
+        "group": selected,
+        "types": sorted(name for name in schemas if group_for(name) == selected),
+        "registry": status,
+    }
+
+
+def _discover_field(
+    cache: HealthCache,
+    cache_path: Path,
+    allow_records: bool,
+    schemas: Registry,
+    request: DiscoveryRequest,
+):
+    manifest_id = cast("str", request.manifest_id)
+    field = cast("str", request.field)
+    present, selectable = _field_presence(cache, schemas, manifest_id, field)
+    active = manifest_id in {item.manifest_id for item in cache.load()}
+    detail = field_detail(
+        schemas,
+        manifest_id,
+        field,
+        (present, cache.total_records(manifest_id) > 0, allow_records, active, selectable),
+    )
+    if active and allow_records and (manifest_id, field) in scales():
+        _add_field_sql(cache, cache_path, manifest_id, field, detail)
+    return detail
+
+
+def _add_field_sql(
+    cache: HealthCache,
+    cache_path: Path,
+    manifest_id: str,
+    field: str,
+    detail: dict[str, object],
+) -> None:
+    from .sql_datasets import sql_datasets
+
+    for dataset in sql_datasets(cache, cache_path, manifest_id=manifest_id).values():
+        for column in dataset.columns:
+            if column.source_path == field and column.category_part == "scale_id":
+                prefix = column.name.removesuffix("_scale_id")
+                detail["sql"] = {
+                    "table": dataset.name,
+                    "column": prefix,
+                    "category_column": prefix + "_category",
+                    "status_column": prefix + "_status",
+                    "scale_id_column": column.name,
+                    "category_code_column": prefix + "_category_code",
+                    "category_table": "metric_scale_categories",
+                }
+                break
+    if (manifest_id, field) in ((EXERCISE, MYOTEST_SCORE), (EXERCISE, MYOTEST_OVERALL)):
+        point = field == MYOTEST_SCORE
+        prefix = "score" if point else "overall_score"
+        category = "score" if point else "overall"
+        detail["sql"] = {
+            "table": "running_dynamics_points" if point else "running_dynamics_ratings",
+            "column": prefix,
+            "category_column": category + "_category",
+            "status_column": category + "_status",
+            "scale_id_column": prefix + "_scale_id",
+            "category_code_column": prefix + "_category_code",
+            "category_table": "metric_scale_categories",
+        }
+
+
+def schema_report(
+    cache: HealthCache, manifests: list[ManifestInfo], query: str | None
+) -> dict[str, object]:
     if query:
         manifest = resolve_manifest(manifests, query)
         result = HealthAnalysisEngine(cache).generic(manifest.manifest_id, 0, MAX_MS)
@@ -192,10 +253,10 @@ def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str 
     observed = official_count = convention_count = apk_count = open_source_count = (
         manifests_with_records
     ) = 0
-    per_manifest = []
+    per_manifest: list[_FieldCoverage] = []
     for manifest in manifests:
         inventory = cache.manifest_inventory(manifest.manifest_id)
-        fields = inventory["fields"]
+        fields = cast("list[str]", inventory["fields"])
         if not fields:
             continue
         manifests_with_records += 1
@@ -223,7 +284,7 @@ def schema_report(cache: HealthCache, manifests: list[ManifestInfo], query: str 
     }
 
 
-def _manifest_field_coverage(manifest_id: str, fields: list[str]) -> dict:
+def _manifest_field_coverage(manifest_id: str, fields: list[str]) -> _FieldCoverage:
     statuses = [
         (field_semantics(manifest_id, field) or {"provenance": {"status": "raw_observed"}})[
             "provenance"

@@ -1,7 +1,6 @@
 from pathlib import Path
 
 from conftest import seed_published_catalog
-
 from samsung_health_cloud import (
     DeviceProfile,
     HealthConfig,

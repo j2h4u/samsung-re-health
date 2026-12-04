@@ -6,13 +6,12 @@ import json
 import stat
 import sys
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from samsung_health_cloud import cli
@@ -36,21 +35,22 @@ def _public_key_b64() -> str:
     return base64.b64encode(der).decode()
 
 
-def _encrypt_callback(value: str, key: str) -> str:
-    key_bytes = key.encode()[:16].ljust(16, b"\0")
-    padder = padding.PKCS7(128).padder()
-    padded = padder.update(value.encode()) + padder.finalize()
-    encryptor = Cipher(algorithms.AES(key_bytes), modes.ECB()).encryptor()
-    return (encryptor.update(padded) + encryptor.finalize()).hex()
-
-
 def _redirect(state_key: str, *, auth_server: str = "https://synthetic.samsungosp.com") -> str:
-    response_key = "response-key-001"
+    # Fixed synthetic AES-ECB/PKCS7 known-answer values preserve the legacy callback contract.
+    server_values = {
+        "https://synthetic.samsungosp.com": "f2aebbb5b5698836ca76dd5416c231c6fa6d2a010e8a8202dddd33f519908c6d1a190c99bd2d04ef85e4903e323f6319",
+        "http://synthetic.samsungosp.com": "1ae98eef9d57d5325c347f5246831940b9196129456c251c00ccfc4f3d7a7388",
+        "synthetic.samsungosp.com": "8f7626440161f8b87c15ca626b19c16890629d719c04c1ef129faecc98f8ad47",
+    }
+    response_key_values = {
+        "pending-state-001": "499bf9b0d14170d8165f94d9098adc04adecda6e0cfbade50b7987f65477d085",
+        "s": "3cc10c8e0bd78048c27b1aef8d7dad94fd5b8506bbc6b107b8819c7af4478d96",
+    }
     values = {
-        "state": _encrypt_callback(response_key, state_key),
-        "auth_server_url": _encrypt_callback(auth_server, response_key),
-        "code": _encrypt_callback("synthetic-code", response_key),
-        "retValue": _encrypt_callback("synthetic@example.invalid", response_key),
+        "state": response_key_values[state_key],
+        "auth_server_url": server_values[auth_server],
+        "code": "ca3726d6ded01d23ba2e26525745bef9",
+        "retValue": "1619e719fbb4b80ac218bcf09a42954bc709f0af7c87d3aa251140742875b963",
     }
     return f"{REDIRECT_URI}?" + str(httpx.QueryParams(values))
 
@@ -88,21 +88,21 @@ def test_auth_start_uses_exact_entry_point_without_redirect_and_writes_account_p
     assert query["mode"] == ["C"]
     assert query["svcParam"][0] != ""
     pending_path = master.parent / "pending.json"
-    pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    pending = cast(dict[str, object], json.loads(pending_path.read_text(encoding="utf-8")))
     assert set(pending) == {"code_verifier", "created_at", "device_id", "state"}
-    assert len(pending["code_verifier"]) == 43
+    assert len(cast(str, pending["code_verifier"])) == 43
     if sys.platform != "win32":
         assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600
         assert stat.S_IMODE(master.parent.stat().st_mode) == 0o700
     assert not (tmp_path / "samsung-find").exists()
 
 
-def test_auth_start_rejects_hostile_final_entry_response_url(tmp_path: Path):
+def test_auth_start_rejects_hostile_final_entry_response_url():
     response = httpx.Response(
         200,
         request=httpx.Request("GET", "https://evil.invalid/accounts/ANDROIDSDK/getEntryPoint"),
     )
-    with pytest.raises(SamsungHealthCloudError, match="untrusted|URL|authority"):
+    with pytest.raises(SamsungHealthCloudError, match=r"untrusted|URL|authority"):
         _validate_response_url(response, expected_url=ENTRY_POINT_URL, operation="entry point")
 
 
@@ -125,7 +125,7 @@ def test_auth_start_rejects_hostile_redirect_without_following_it(tmp_path: Path
 
 
 def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     master = tmp_path / "samsung-account" / "master.json"
     pending = master.parent / "pending.json"
@@ -178,12 +178,14 @@ def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
     assert len(seen) == 1
     assert seen[0].method == "POST"
     assert str(seen[0].url) == "https://synthetic.samsungosp.com/auth/oauth2/authenticate"
-    payload = json.loads(master.read_text(encoding="utf-8"))
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload = cast(dict[str, object], json.loads(master.read_text(encoding="utf-8")))
+    fixture = cast(dict[str, object], json.loads(FIXTURE.read_text(encoding="utf-8")))
     assert payload.keys() == fixture.keys()
-    assert payload["account"].keys() == fixture["account"].keys()
-    assert payload["installation"].keys() == fixture["installation"].keys()
-    assert payload["identity"].keys() == fixture["identity"].keys()
+    for section in ("account", "installation", "identity"):
+        assert (
+            cast(dict[str, object], payload[section]).keys()
+            == cast(dict[str, object], fixture[section]).keys()
+        )
     assert payload["schema"] == fixture["schema"]
     assert payload["schema_version"] == fixture["schema_version"]
     if sys.platform != "win32":
@@ -194,7 +196,7 @@ def test_auth_complete_writes_only_private_neutral_master_with_fixture_schema(
 
 
 def test_auth_complete_rejects_secret_post_redirect_and_does_not_write_master(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     master = tmp_path / "samsung-account" / "master.json"
     pending = master.parent / "pending.json"
@@ -241,7 +243,7 @@ def test_callback_target_is_exact(callback: str):
     assert not is_expected_redirect_uri(callback)
 
 
-def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch):
+def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     master = tmp_path / "samsung-account" / "master.json"
     pending = master.parent / "pending.json"
     pending.parent.mkdir(mode=0o700)
@@ -255,7 +257,7 @@ def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch):
     auth = AccountBootstrap(
         master_path=master,
         client=httpx.Client(
-            transport=httpx.MockTransport(lambda request: pytest.fail("network called"))
+            transport=httpx.MockTransport(lambda _request: pytest.fail("network called"))
         ),
     )
     callback = master.parent / "redirect.uri"
@@ -266,15 +268,15 @@ def test_expired_pending_is_deleted_before_network(tmp_path: Path, monkeypatch):
     assert not callback.exists()
 
 
-def test_generated_attempt_ownership(tmp_path: Path, monkeypatch):
+def test_generated_attempt_ownership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Exercise generated replacement and exchange outcomes against a separate model."""
     monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
     monkeypatch.setattr(
-        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "encrypted"
+        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *_args: "encrypted"
     )
     monkeypatch.setattr(
         "samsung_health_cloud.account_auth._decrypt_redirect",
-        lambda *args: ("https://synthetic.samsungosp.com", "code", "login"),
+        lambda *_args: ("https://synthetic.samsungosp.com", "code", "login"),
     )
     for index, (replace, success) in enumerate(itertools.product((False, True), repeat=2)):
         master = tmp_path / str(index) / "master.json"
@@ -283,7 +285,13 @@ def test_generated_attempt_ownership(tmp_path: Path, monkeypatch):
         newer = {**attempt, "state": "b"}
         write_json(pending, attempt)
 
-        def handler(request, replace=replace, pending=pending, newer=newer, success=success):
+        def handler(
+            request: httpx.Request,
+            replace: bool = replace,
+            pending: Path = pending,
+            newer: dict[str, object] = newer,
+            success: bool = success,
+        ) -> httpx.Response:
             if replace:
                 write_json(pending, newer)
             return httpx.Response(
@@ -308,12 +316,12 @@ def test_generated_attempt_ownership(tmp_path: Path, monkeypatch):
         )
 
 
-def test_failed_start_keeps_existing_pending(tmp_path: Path, monkeypatch):
+def test_failed_start_keeps_existing_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pending = tmp_path / "pending.json"
     old = {"state": "old", "code_verifier": "v", "device_id": "d", "created_at": 1000}
     write_json(pending, old)
     monkeypatch.setattr(
-        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "encrypted"
+        "samsung_health_cloud.account_auth.encrypt_svc_param", lambda *_args: "encrypted"
     )
     client = httpx.Client(
         transport=httpx.MockTransport(
@@ -329,15 +337,15 @@ def test_failed_start_keeps_existing_pending(tmp_path: Path, monkeypatch):
     assert json.loads(pending.read_text()) == old
 
 
-def test_generated_login_sequences(tmp_path: Path, monkeypatch):
+def test_generated_login_sequences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("samsung_health_cloud.account_auth.time.time", lambda: 1001)
-    monkeypatch.setattr("samsung_health_cloud.account_auth.encrypt_svc_param", lambda *args: "x")
+    monkeypatch.setattr("samsung_health_cloud.account_auth.encrypt_svc_param", lambda *_args: "x")
     monkeypatch.setattr(
         "samsung_health_cloud.account_auth._decrypt_redirect",
-        lambda *args: ("https://synthetic.samsungosp.com", "code", "login"),
+        lambda *_args: ("https://synthetic.samsungosp.com", "code", "login"),
     )
 
-    def handler(request):
+    def handler(request: httpx.Request):
         if request.method == "GET":
             return httpx.Response(
                 200,
@@ -377,7 +385,7 @@ def test_generated_login_sequences(tmp_path: Path, monkeypatch):
             assert master.exists() == published
 
 
-def test_expiry_does_not_remove_replacement(tmp_path: Path, monkeypatch):
+def test_expiry_does_not_remove_replacement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pending = tmp_path / "pending.json"
     old = {"state": "old", "code_verifier": "v", "device_id": "d", "created_at": 1000}
     newer = {**old, "state": "new"}
@@ -396,7 +404,7 @@ def test_expiry_does_not_remove_replacement(tmp_path: Path, monkeypatch):
 
 
 def test_capture_redirect_writes_private_account_file_and_rejects_wrong_callback(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     target = tmp_path / "samsung-account" / "redirect.uri"
     monkeypatch.setenv("SAMSUNG_ACCOUNT_REDIRECT_PATH", str(target))
@@ -414,7 +422,7 @@ def test_capture_redirect_writes_private_account_file_and_rejects_wrong_callback
 def test_account_status_is_non_secret(tmp_path: Path):
     master = tmp_path / "samsung-account" / "master.json"
     master.parent.mkdir(mode=0o700)
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    fixture = cast(dict[str, object], json.loads(FIXTURE.read_text(encoding="utf-8")))
     master.write_text(json.dumps(fixture), encoding="utf-8")
     master.chmod(0o600)
 
@@ -435,10 +443,12 @@ def test_health_cli_exposes_independent_account_bootstrap_commands():
         (["auth-complete"], "auth-complete"),
         (["account-status"], "account-status"),
     ):
-        assert parser.parse_args(argv).command == command
+        assert parser.parse_args(argv, namespace=cli.CliArgs()).command == command
 
 
-def test_cli_account_status_emits_non_secret_envelope(tmp_path: Path, capsys):
+def test_cli_account_status_emits_non_secret_envelope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
     master = tmp_path / "samsung-account" / "master.json"
     master.parent.mkdir(mode=0o700)
     master.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -446,14 +456,14 @@ def test_cli_account_status_emits_non_secret_envelope(tmp_path: Path, capsys):
 
     assert cli.main(["--master-state", str(master), "account-status"]) == 0
     output = capsys.readouterr().out
-    payload = json.loads(output)
-    assert payload["data"]["authenticated"] is True
+    payload = cast(dict[str, object], json.loads(output))
+    assert cast(dict[str, object], payload["data"])["authenticated"] is True
     assert "synthetic-test-master-token-not-real" not in output
     assert "synthetic-test-user@example.invalid" not in output
 
 
 def test_cli_auth_complete_keeps_redirect_when_local_validation_fails(
-    tmp_path: Path, capsys, monkeypatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
     master = tmp_path / "samsung-account" / "master.json"
     redirect = master.parent / "redirect.uri"
@@ -472,14 +482,17 @@ def test_cli_auth_complete_keeps_redirect_when_local_validation_fails(
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="xdg-mime handler installation is Linux-only"
 )
-def test_install_handler_targets_health_capture_module(tmp_path: Path, monkeypatch):
+def test_install_handler_targets_health_capture_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
-        "samsung_health_cloud.account_operations.shutil.which", lambda name: "/usr/bin/xdg-mime"
+        "samsung_health_cloud.account_operations.shutil.which",
+        lambda _name: "/usr/bin/xdg-mime",
     )
     calls: list[list[str]] = []
 
-    def fake_run(command: list[str], **kwargs: object) -> None:
+    def fake_run(command: list[str], **_kwargs: object) -> None:
         calls.append(command)
 
     monkeypatch.setattr("samsung_health_cloud.account_operations.subprocess.run", fake_run)
@@ -502,7 +515,9 @@ def test_install_handler_targets_health_capture_module(tmp_path: Path, monkeypat
     ]
 
 
-def test_cli_account_commands_delegate_to_operations(tmp_path, monkeypatch):
+def test_cli_account_commands_delegate_to_operations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     calls = []
     monkeypatch.setattr(cli, "account_status", lambda path: calls.append(("status", path)) or {})
     monkeypatch.setattr(
@@ -514,8 +529,8 @@ def test_cli_account_commands_delegate_to_operations(tmp_path, monkeypatch):
     master = tmp_path / "master.json"
     parser = cli.build_parser()
     for command in (["account-status"], ["auth-start", "--country", "fr"], ["auth-complete"]):
-        result, code = cli._account_command(
-            parser.parse_args(["--master-state", str(master), *command])
+        _result, code = cli._account_command(
+            parser.parse_args(["--master-state", str(master), *command], namespace=cli.CliArgs())
         )
         assert code == 0
     assert calls == [("status", master), ("start", master, "fr", "en-US"), ("complete", master)]

@@ -10,32 +10,26 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import cast
+
+from .unix_http import UnixHTTPConnection
 
 DEFAULT_SOCKET = "/run/shmcp/admin/cli.sock"
 MAX_REQUEST = 65536
 
 
-class _Connection(http.client.HTTPConnection):
-    def __init__(self, path: str):
-        super().__init__("localhost")
-        self.path = path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(self.path)
-
-
 def request(path: str, argv: list[str]) -> int:
-    connection = _Connection(path)
+    connection = UnixHTTPConnection(path, timeout=socket.getdefaulttimeout())
     try:
         body = json.dumps(argv).encode()
         if len(body) > MAX_REQUEST:
             raise ValueError("CLI arguments are too large")
         connection.request("POST", "/cli", body, {"Content-Type": "application/json"})
         response = connection.getresponse()
-        if response.status != 200:
+        if response.status != HTTPStatus.OK:
             raise ValueError("CLI service rejected the request")
         stdout_size = int(response.getheader("X-Stdout-Length", "-1"))
         stderr_size = int(response.getheader("X-Stderr-Length", "-1"))
@@ -52,14 +46,14 @@ def request(path: str, argv: list[str]) -> int:
                 stream.write(decoder.decode(chunk, final=size == 0))
         return status
     except (OSError, http.client.HTTPException, ValueError, UnicodeError) as exc:
-        print(f"error: CLI service unavailable: {exc}", file=sys.stderr)
+        sys.stderr.write(f"error: CLI service unavailable: {exc}\n")
         return 5
     finally:
         connection.close()
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
     def do_POST(self):
@@ -67,16 +61,21 @@ class _Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "-1"))
             if self.path != "/cli" or not 0 <= size <= MAX_REQUEST:
                 raise ValueError
-            argv = json.loads(self.rfile.read(size))
-            if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+            payload = cast(object, json.loads(self.rfile.read(size)))
+            if not isinstance(payload, list):
                 raise ValueError
+            values = cast(list[object], payload)
+            if not all(isinstance(arg, str) for arg in values):
+                raise ValueError
+            argv = cast(list[str], values)
         except (ValueError, UnicodeError):
             self.send_error(400)
             return
         env = os.environ.copy()
         env.pop("SAMSUNG_HEALTH_CLI_SOCKET", None)
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            result = subprocess.run(
+            # The private socket can pass CLI arguments to this fixed Python module.
+            result = subprocess.run(  # noqa: S603
                 [sys.executable, "-m", "samsung_health_cloud.cli", *argv],
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
@@ -96,19 +95,21 @@ class _Handler(BaseHTTPRequestHandler):
                 shutil.copyfileobj(stream, self.wfile)
 
 
-class _Server(socketserver.ThreadingUnixStreamServer):
-    daemon_threads = True
-
-
 def main() -> None:
+    if not hasattr(socketserver, "ThreadingUnixStreamServer"):
+        raise SystemExit("CLI RPC server requires Unix stream socket support")
+
+    class Server(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+
     path = Path(os.environ.get("SAMSUNG_HEALTH_CLI_SOCKET", DEFAULT_SOCKET))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path.parent, 0o700)
+    Path(path.parent).chmod(0o700)
     path.unlink(missing_ok=True)
     try:
         previous_umask = os.umask(0o177)
         try:
-            server = _Server(str(path), _Handler)
+            server = Server(str(path), _Handler)
         finally:
             os.umask(previous_umask)
         with server:

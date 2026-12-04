@@ -18,7 +18,7 @@ from samsung_health_cloud.measurement_values import is_epoch_millis, is_measurem
         (None, False),
     ],
 )
-def test_measurement_number(value, expected):
+def test_measurement_number(value: object, expected: bool):
     assert is_measurement_number(value) is expected
 
 
@@ -34,5 +34,5 @@ def test_measurement_number(value, expected):
         (None, False),
     ],
 )
-def test_epoch_millis(value, expected):
+def test_epoch_millis(value: object, expected: bool):
     assert is_epoch_millis(value) is expected

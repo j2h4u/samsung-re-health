@@ -33,7 +33,7 @@ def test_document_download_budget_counts_compressed_bytes_across_pages():
 
 
 def test_document_download_budget_stops_a_page_that_crosses_the_limit():
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, stream=httpx.ByteStream(b'{"documents": []}'))
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -68,14 +68,17 @@ def test_list_documents_is_a_bounded_get_with_cloud_auth():
             end_time=2000,
         )
 
-    assert payload["items"][0]["uuid"] == "record-1"
+    items = payload["items"]
+    assert isinstance(items, list)
+    assert len(items) == 1 and isinstance(items[0], dict)
+    assert items[0]["uuid"] == "record-1"
 
 
 def test_iter_documents_follows_all_pages_and_detects_pagination_loops():
-    requested_tokens = []
+    requested_tokens: list[str | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        token = request.url.params.get("pageToken")
+        token = dict(request.url.params).get("pageToken")
         requested_tokens.append(token)
         pages = {
             None: {
@@ -105,15 +108,18 @@ def test_iter_documents_follows_all_pages_and_detects_pagination_loops():
                 page_size=2,
             )
         )
-    assert [record["data"]["count"] for record in records] == [1, 2, 3]
+    values = [record["data"] for record in records]
+    assert all(isinstance(value, dict) for value in values)
+    assert [value["count"] for value in values if isinstance(value, dict)] == [1, 2, 3]
     assert requested_tokens == [None, "p2", "p3"]
 
-    def looping_handler(request: httpx.Request) -> httpx.Response:
+    def looping_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             json={"documents": [], "hasNext": True, "nextPageToken": "same"},
         )
 
+    cursor = "same"
     with (
         httpx.Client(transport=httpx.MockTransport(looping_handler)) as client,
         pytest.raises(SamsungHealthCloudError, match="pagination loop"),
@@ -122,13 +128,15 @@ def test_iter_documents_follows_all_pages_and_detects_pagination_loops():
             manifest_id="com.samsung.health.sleep",
             schema_revision=18,
             cloud_authorization="Bearer cloud-secret",
-            start_page_token="same",
+            start_page_token=cursor,
         )
         next(pages)
 
 
 def test_list_documents_rejects_unsafe_manifest_and_large_limit():
-    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500))) as client:
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(500))
+    ) as client:
         data = CloudDataClient(client)
         for manifest_id, limit in (
             ("../tokens", 1),
@@ -172,7 +180,7 @@ def test_list_documents_rejects_redirects_and_prevents_request_replay():
 def test_list_events_uses_get_and_rejects_redirect_without_replaying_credentials():
     requests = []
 
-    def handler(request):
+    def handler(request: httpx.Request):
         requests.append(request)
         assert request.method == "GET"
         assert request.url.path == "/data/v3/com.samsung.health.sleep/events"

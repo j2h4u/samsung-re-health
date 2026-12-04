@@ -25,7 +25,10 @@ def test_mcp_default_tool_discovery_contains_only_six_safe_tools():
         "samsung_health_cache_status",
         "samsung_health_refresh",
     ):
-        assert invoke_tool(server, old_name, {})["error"]["code"] == "tool_not_found"
+        response = invoke_tool(server, old_name, {})
+        error = response["error"]
+        assert isinstance(error, dict)
+        assert error["code"] == "tool_not_found"
 
     # Gated tools are not in default discovery
     assert "read_records" not in tool_names
@@ -61,4 +64,6 @@ def test_mcp_calling_disabled_tool_returns_error_envelope():
     server = create_mcp_server(allow_records=False)
     res = invoke_tool(server, "read_records", {"manifest_id": "sleep"})
     assert res["ok"] is False
-    assert res["error"]["code"] == "tool_not_found"
+    error = res["error"]
+    assert isinstance(error, dict)
+    assert error["code"] == "tool_not_found"

@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-import argparse
 from datetime import date, datetime
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
 from .analysis_engine import MAX_MS, HealthAnalysisEngine, period_bounds
-from .analysis_request import analyze_request, daily_analysis, exercise_previous_bounds
+from .analysis_request import (
+    AnalysisConfig,
+    Catalog,
+    analyze_request,
+    daily_analysis,
+    exercise_previous_bounds,
+)
 from .analytics import HealthAnalytics
 from .cache import HealthCache
 from .catalog import ManifestInfo
 from .catalog_application import schema_report as schema_report
 from .exceptions import UsageError
 from .filters import parse_instant_ms, parse_until_ms
+
+if TYPE_CHECKING:
+    from .cli_parser import CliArgs
 
 
 def parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
@@ -27,65 +36,74 @@ def parse_day(value: str | None, timezone: str | ZoneInfo = "UTC") -> date:
 
 def daily_report(
     command: str, cache: HealthCache, day_value: str | None, timezone: str | ZoneInfo = "UTC"
-) -> dict:
+) -> dict[str, object]:
     tz = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
     analytics = HealthAnalytics(cache, timezone=tz)
     day = parse_day(day_value, timezone=tz)
     return daily_analysis(analytics, command, day)
 
 
-def _validate_analysis_options(args: argparse.Namespace, query: str) -> None:
-    if args.latest and (args.period or args.since or args.until or args.all_history):
+def _validate_interval_options(args: CliArgs) -> None:
+    has_bounds = bool(args.since or args.until)
+    has_interval = any((args.period, has_bounds, args.all_history))
+    if args.latest and has_interval:
         raise ValueError("--latest cannot be combined with an interval selector")
-    if (args.since or args.until) and args.period:
+    if has_bounds and args.period:
         raise ValueError("--period cannot be combined with --since/--until")
-    if args.all_history and (args.period or args.since or args.until):
+    if args.all_history and (args.period or has_bounds):
         raise ValueError("--all-history cannot be combined with an interval selector")
+
+
+def _validate_query_options(args: CliArgs, query: str) -> None:
     if query in {"sleep", "night", "sleep_analysis"}:
-        if args.period or args.since or args.until or args.all_history or args.compare:
+        if any((args.period, args.since, args.until, args.all_history, args.compare)):
             raise ValueError("sleep analysis only supports --latest")
         return
     if query in {"activity", "distance", "steps", "step_daily_trend"} and args.latest:
         raise ValueError("--latest is not supported for activity")
     if query in {"exercise", "workout"} and args.latest:
         raise ValueError("--latest is not supported for exercise")
-    if (
-        query
-        not in {
-            "activity",
-            "distance",
-            "steps",
-            "step_daily_trend",
-            "exercise",
-            "workout",
-        }
-        and args.compare
-    ):
+    if args.compare and query not in {
+        "activity",
+        "distance",
+        "steps",
+        "step_daily_trend",
+        "exercise",
+        "workout",
+    }:
         raise ValueError("--compare is only supported for activity and exercise")
 
 
-def validate_analysis_args(args: argparse.Namespace) -> None:
-    query = getattr(args, "query", "").lower().replace("-", "_")
+def _validate_analysis_options(args: CliArgs, query: str) -> None:
+    _validate_interval_options(args)
+    _validate_query_options(args, query)
+
+
+def validate_analysis_args(args: CliArgs) -> None:
+    query = cast(str, getattr(args, "query", "")).lower().replace("-", "_")
     _validate_analysis_options(args, query)
     since_ms, until_ms = _analysis_bounds(args)
     if query in {"exercise", "workout"} and args.compare == "previous":
-        period = None if args.all_history or args.since or args.until else args.period or "week"
-        tz = getattr(args, "timezone", None) or "UTC"
-        tz = ZoneInfo(tz) if isinstance(tz, str) else tz
-        try:
-            exercise_previous_bounds(
-                since_ms,
-                until_ms,
-                period=period,
-                today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
-                timezone=tz,
-                bounded=bool(args.since and args.until),
-            )
-        except UsageError as exc:
-            raise ValueError(str(exc)) from exc
+        _validate_exercise_comparison(args, since_ms, until_ms)
 
 
-def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
+def _validate_exercise_comparison(args: CliArgs, since_ms: int, until_ms: int) -> None:
+    period = None if args.all_history or args.since or args.until else args.period or "week"
+    tz = getattr(args, "timezone", None) or "UTC"
+    tz = ZoneInfo(tz) if isinstance(tz, str) else tz
+    try:
+        exercise_previous_bounds(
+            (since_ms, until_ms),
+            period=period,
+            today=datetime.fromtimestamp(since_ms / 1000, tz).date() if period else None,
+            timezone=tz,
+            bounded=bool(args.since and args.until),
+        )
+    except UsageError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _analysis_bounds(args: CliArgs) -> tuple[int, int]:
     if args.all_history:
         return 0, MAX_MS
     tz = (
@@ -104,33 +122,33 @@ def _analysis_bounds(args: argparse.Namespace) -> tuple[int, int]:
 
 
 def analysis_report(
-    args: argparse.Namespace, cache: HealthCache, manifests: list[ManifestInfo]
-) -> dict:
+    args: CliArgs, cache: HealthCache, manifests: list[ManifestInfo]
+) -> dict[str, object]:
     tz = (
         ZoneInfo(args.timezone)
         if isinstance(getattr(args, "timezone", None), str)
         else ZoneInfo("UTC")
     )
     engine = HealthAnalysisEngine(cache, timezone=tz)
-    query = args.query.lower().replace("-", "_")
+    query = cast(str, args.query).lower().replace("-", "_")
     _validate_analysis_options(args, query)
     aliases = {
         **dict.fromkeys(("sleep", "night", "sleep_analysis"), "sleep"),
         **dict.fromkeys(("activity", "distance", "steps", "step_daily_trend"), "activity"),
         **dict.fromkeys(("exercise", "workout"), "exercise"),
     }
-    selected = aliases.get(query, args.query)
+    selected = aliases.get(query, cast(str, args.query))
     since_ms, until_ms = _analysis_bounds(args) if selected != "sleep" else (0, 0)
     today = (
         datetime.fromtimestamp(since_ms / 1000, tz).date()
-        if not (args.all_history or args.since or args.until) and selected != "sleep"
+        if not any((args.all_history, args.since, args.until, selected == "sleep"))
         else None
     )
     result = analyze_request(
         cache,
         engine,
-        SimpleNamespace(load=lambda: manifests),
-        SimpleNamespace(timezone=tz),
+        cast(Catalog, SimpleNamespace(load=lambda: manifests)),
+        cast(AnalysisConfig, SimpleNamespace(timezone=tz)),
         selected,
         period=args.period,
         latest=args.latest,
@@ -144,7 +162,9 @@ def analysis_report(
     if selected == "activity":
         result["period"] = args.period or "week"
     elif selected == "exercise" and "comparison" in result:
-        result["comparison_previous"] = result.pop("comparison")["previous_period"]
+        result["comparison_previous"] = cast(dict[str, object], result.pop("comparison"))[
+            "previous_period"
+        ]
     elif query not in aliases and not args.latest:
         result.update({"since_ms": since_ms, "until_ms": until_ms})
     return result

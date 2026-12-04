@@ -4,16 +4,20 @@ import json
 import os
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from .exceptions import SamsungHealthCloudError
 from .file_lock import SidecarLock, secure_atomic_write, secure_read_file
 
 
 def _absolute_lexical(path: str | Path) -> Path:
-    return Path(os.path.abspath(os.path.expanduser(str(path))))
+    target = Path(path)
+    # Unknown users remain literal, as with os.path.expanduser.
+    with suppress(RuntimeError):
+        target = target.expanduser()
+    return Path(os.path.normpath(target.absolute()))
 
 
 def verify_no_symlink_components(path: str | Path) -> Path:
@@ -39,7 +43,7 @@ def verify_no_symlink_components(path: str | Path) -> Path:
     return target
 
 
-def write_json(path: str | Path, value: dict[str, Any]) -> None:
+def write_json(path: str | Path, value: dict[str, object]) -> None:
     target = verify_no_symlink_components(path)
     secure_atomic_write(
         target,
@@ -61,7 +65,7 @@ def write_text(path: str | Path, value: str) -> None:
     )
 
 
-def read_json(path: str | Path) -> dict[str, Any]:
+def read_json(path: str | Path) -> dict[str, object]:
     target = verify_no_symlink_components(path)
     content = secure_read_file(
         target,
@@ -69,16 +73,16 @@ def read_json(path: str | Path) -> dict[str, Any]:
         require_private=True,
     )
     try:
-        value = json.loads(content)
+        value = cast("object", json.loads(content))
     except ValueError as exc:
         raise SamsungHealthCloudError(f"invalid JSON in {target.name}") from exc
     if not isinstance(value, dict):
         raise SamsungHealthCloudError(f"invalid object structure in {target.name}")
-    return value
+    return cast("dict[str, object]", value)
 
 
 @contextmanager
-def matching_json(path: str | Path, expected: dict[str, Any]) -> Iterator[bool]:
+def matching_json(path: str | Path, expected: dict[str, object]) -> Iterator[bool]:
     target = verify_no_symlink_components(path)
     with SidecarLock(target.with_name(f"{target.name}.lock"), exclusive=True):
         yield target.exists() and read_json(target) == expected

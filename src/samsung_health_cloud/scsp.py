@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import SupportsInt, cast
 
 import httpx
 
 from .auth import (
     HEALTH_CLIENT_ID,
     SamsungHealthCloudError,
+    json_response,
     safe_http_call,
     validate_response_url,
 )
@@ -69,7 +70,7 @@ class ScspIdentity:
             expected_path="/identity/v1/register",
             operation="SCSP registration",
         )
-        payload = self._json(response, "SCSP registration")
+        payload = json_response(response, "SCSP registration")
         registration_id = payload.get("registrationId")
         if not isinstance(registration_id, str) or not registration_id:
             raise SamsungHealthCloudError("SCSP registration response missing registration id")
@@ -92,11 +93,11 @@ class ScspIdentity:
             expected_path="/identity/v1/tokens",
             operation="SCSP token",
         )
-        payload = self._json(response, "SCSP token")
+        payload = json_response(response, "SCSP token")
         try:
             token_type = str(payload["tokenType"])
             access_token = str(payload["accessToken"])
-            expires_at = int(payload["expiresAt"])
+            expires_at = int(cast(SupportsInt, payload["expiresAt"]))
         except (KeyError, TypeError, ValueError) as exc:
             raise SamsungHealthCloudError("SCSP token response missing expected fields") from exc
         if not token_type or not access_token:
@@ -118,17 +119,3 @@ class ScspIdentity:
             "x-sc-access-token": health_access_token,
             "x-sc-uid": user_id,
         }
-
-    @staticmethod
-    def _json(response: httpx.Response, operation: str) -> dict[str, Any]:
-        if getattr(response, "history", None) or response.is_redirect:
-            raise SamsungHealthCloudError(f"{operation} redirect not allowed")
-        if response.status_code != 200:
-            raise SamsungHealthCloudError(f"{operation} failed with HTTP {response.status_code}")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise SamsungHealthCloudError(f"{operation} returned invalid JSON") from exc
-        if not isinstance(payload, dict):
-            raise SamsungHealthCloudError(f"{operation} returned an invalid payload")
-        return payload
