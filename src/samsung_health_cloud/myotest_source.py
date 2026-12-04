@@ -21,7 +21,7 @@ def iter_myotest_workouts(
     until_ms: int,
     check_document: Callable[[int], None],
     on_unreadable: Callable[[], None],
-) -> Iterator[tuple[str, int, list[MyotestPoint], list[MyotestSeries]]]:
+) -> Iterator[tuple[str, int, list[MyotestPoint], list[MyotestSeries], dict[str, object]]]:
     """Yield complete projections from an existing SQLite snapshot."""
     cursor = snapshot.document_candidates(
         EXERCISE, since_ms=since_ms, until_ms=until_ms, selection="myotest"
@@ -40,4 +40,4 @@ def iter_myotest_workouts(
         except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
             on_unreadable()
             continue
-        yield document_id, start_ms, points, summaries
+        yield document_id, start_ms, points, summaries, record

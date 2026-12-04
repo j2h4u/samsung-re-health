@@ -584,6 +584,7 @@ depends_on = [
 path = "samsung_health_cloud.sql_datasets"
 depends_on = [
     "samsung_health_cloud.cache",
+    "samsung_health_cloud.device_sources",
     "samsung_health_cloud.grouped_analysis",
     "samsung_health_cloud.metric_definitions",
     "samsung_health_cloud.metric_forms",
@@ -684,4 +685,8 @@ depends_on = []
 
 [[modules]]
 path = "qa_runtime"
+depends_on = []
+
+[[modules]]
+path = "samsung_health_cloud.device_sources"
 depends_on = []

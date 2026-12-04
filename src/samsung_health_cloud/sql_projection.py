@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import cast
 from zoneinfo import ZoneInfo
@@ -59,6 +59,7 @@ class ProjectionContext:
     classify: Callable[..., tuple[str | None, str, str, str | None]]
     session_bounds: tuple[object, object] | None = None
     exercise_linked: bool = False
+    device_models: Mapping[str, str] = field(default_factory=lambda: dict[str, str]())
 
 
 def opaque_id(mid: str, document_id: str) -> str:
@@ -137,13 +138,13 @@ def _scalar_prefix(
 ) -> tuple[tuple[object, ...], tuple[SqlColumn, ...]] | None:
     if isinstance(axis, int):
         day = datetime.fromtimestamp(axis / 1000, timezone).date().isoformat()
-        return (record_id, axis, day), dataset.columns[3:]
+        return (record_id, axis, day), dataset.payload_columns[3:]
     since_ms, until_ms = window
     first = datetime.fromtimestamp(since_ms / 1000, timezone).date().isoformat()
     last = datetime.fromtimestamp(until_ms / 1000, timezone).date().isoformat()
     if not first <= axis <= last:
         return None
-    return (record_id, axis), dataset.columns[2:]
+    return (record_id, axis), dataset.payload_columns[2:]
 
 
 def _scalar_axis(

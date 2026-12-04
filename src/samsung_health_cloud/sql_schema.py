@@ -91,15 +91,43 @@ class SqlColumn:
         return result
 
 
+_SOURCE_COLUMNS = (
+    SqlColumn(
+        "source_app_id", "TEXT", "pkg_name", meaning="Android app that wrote the Samsung record"
+    ),
+    SqlColumn(
+        "reported_source_app_id",
+        "TEXT",
+        "source_pkg_name",
+        meaning="Original source package separately reported by Samsung, when present",
+    ),
+    SqlColumn(
+        "source_device_key",
+        "TEXT",
+        "deviceuuid",
+        meaning="Stable pseudonym for the device associated with this Samsung record",
+    ),
+    SqlColumn(
+        "source_device_model", "TEXT", meaning="Device model from a matched Samsung device profile"
+    ),
+)
+
+
 @dataclass(frozen=True)
 class SqlDataset:
     manifest_id: str
     name: str
-    columns: tuple[SqlColumn, ...]
+    payload_columns: tuple[SqlColumn, ...]
     time_axis: str
     source: str | None = None
     forms: tuple[MetricForm, ...] = ()
     binary_fields: frozenset[str] = frozenset()
+
+    @property
+    def columns(self) -> tuple[SqlColumn, ...]:
+        if self.source == "scale_categories":
+            return self.payload_columns
+        return (*self.payload_columns, *_SOURCE_COLUMNS)
 
     def describe(self) -> dict[str, object]:
         return {
@@ -114,6 +142,17 @@ class SqlDataset:
             "time_basis": self.time_axis,
             "time_axis": self.time_axis,
             "columns": [column.describe() for column in self.columns],
+            **(
+                {
+                    "source_attribution_join": {
+                        "table": _table_prefix(SLEEP) + "_intervals",
+                        "column": "sleep_id",
+                        "meaning": "Join on sleep_id for the watch associated with the parent session. The stage row has its own recorded source.",
+                    }
+                }
+                if self.manifest_id == SLEEP_STAGE and self.source == "interval"
+                else {}
+            ),
         }
 
 
@@ -733,11 +772,11 @@ def _mark_non_measurement_columns(result: dict[str, SqlDataset]) -> None:
         non_measurements = _NON_MEASUREMENT_COLUMNS.get(name, set())
         result[name] = replace(
             dataset,
-            columns=tuple(
+            payload_columns=tuple(
                 replace(column, unit_status="not_applicable")
                 if column.name in non_measurements
                 else column
-                for column in dataset.columns
+                for column in dataset.payload_columns
             ),
         )
 
