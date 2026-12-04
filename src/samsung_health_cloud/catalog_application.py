@@ -10,6 +10,7 @@ from .catalog import ManifestInfo
 from .exceptions import SamsungHealthCloudError, UsageError
 from .metric_definitions import Registry, load_registry
 from .metric_discovery import (
+    SearchSources,
     _field_presence,
     field_detail,
     group_for,
@@ -173,7 +174,16 @@ def discover(
             local = {item.manifest_id for item in cache.load()}
         except SamsungHealthCloudError:
             local = set[str]()
-        return search(schemas, status, query, (request.limit, request.offset), local)
+        return search(
+            schemas,
+            status,
+            query,
+            (request.limit, request.offset),
+            SearchSources(
+                frozenset(local),
+                frozenset(cache.known_manifest_ids()) if allow_records else frozenset(),
+            ),
+        )
     if group:
         return _discover_group(schemas, status, group)
     if field:

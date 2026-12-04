@@ -1,11 +1,14 @@
 """Offline discovery of Samsung's published metric schemas."""
 
 import re
+import sqlite3
+from contextlib import closing
 from typing import NamedTuple, Protocol, Required, TypedDict, cast
 
 from .exceptions import UsageError
 from .metric_definitions import (
     Registry,
+    RegistryDocumentation,
     RegistryField,
     RegistrySchema,
     field_selection_policy,
@@ -45,6 +48,7 @@ from .samsung_field_dictionary import (
 )
 from .scale_catalog import scales
 from .semantics import ENERGY_SCORE, ENERGY_SCORE_COMPONENTS, SCALAR_MISSING_VALUES, SEMANTICS
+from .sql_schema import SqlDataset, build_sql_datasets
 
 PENDING_GROUP = "Needs classification"
 _GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
@@ -193,16 +197,31 @@ class _FieldValueCache(Protocol):
 
 
 class SearchMatch(TypedDict, total=False):
-    manifest_id: str
-    field: str
+    manifest_id: Required[str]
+    field: Required[str]
     description: str | None
     unit: str | None
     display_name: str
     measurement_form: str
     provenance: str
+    group: str
+    time_basis: str
+    time_field: str
+    sql: dict[str, object]
 
 
-_SearchRow = tuple[int, str, str, SearchMatch]
+class SearchSources(NamedTuple):
+    local: frozenset[str] = frozenset()
+    sql: frozenset[str] = frozenset()
+
+
+_NO_SEARCH_SOURCES = SearchSources()
+
+
+class _SearchCard(NamedTuple):
+    match: SearchMatch
+    names: list[str]
+    details: list[str]
 
 
 class SearchResult(TypedDict):
@@ -366,123 +385,219 @@ def _coaching_search_terms(name: str, path: str, texts: list[str]) -> None:
         )
 
 
-def _schema_matches(schemas: Registry, needle: str) -> list[_SearchRow]:
-    matches: list[_SearchRow] = []
-    for name, schema in schemas.items():
-        matches.extend(
-            row for item in schema.get("fields", []) if (row := _schema_match(name, item, needle))
-        )
-    return matches
+def _document_text(documents: list[RegistryDocumentation]) -> list[str]:
+    return [doc.get("text", "") for doc in documents]
 
 
-def _schema_match(name: str, item: RegistryField, needle: str) -> _SearchRow | None:
-    path = ".".join(item.get("path", []))
-    if myotest_field(name, path):
-        return None
-    descriptions = item.get("descriptions", [])
-    titles = item.get("titles", [])
-    texts = [name, path, *[d.get("text", "") for d in descriptions + titles]]
-    _search_terms(name, path, texts)
-    component = ENERGY_SCORE_COMPONENTS.get(path) if name == ENERGY_SCORE else None
-    normalized = [normalize(t) for t in texts]
-    if not any(needle in t for t in normalized):
-        return None
+def _field_card(name: str, item: RegistryField, field: str) -> _SearchCard:
+    descriptions = _document_text(item.get("descriptions", []))
+    names = [field, field.rsplit(".", 1)[-1], *_document_text(item.get("titles", []))]
+    details = descriptions.copy()
+    _search_terms(name, field, details)
+    semantic = SEMANTICS.get((name, field))
+    if semantic:
+        details.append(semantic.get("meaning", ""))
+        details.extend((semantic.get("enum") or {}).values())
     match: SearchMatch = {
         "manifest_id": name,
-        "field": path,
-        "description": descriptions[0].get("text") if descriptions else None,
-        "unit": metric_unit(name, path, item),
+        "field": field,
+        "description": next((value for value in details if value), None),
+        "unit": metric_unit(name, field, item),
     }
-    if component:
+    if name == ENERGY_SCORE and field == "total_score":
+        match["display_name"] = "Energy Score"
+    if (component := ENERGY_SCORE_COMPONENTS.get(field)) and name == ENERGY_SCORE:
         match["display_name"] = f"Energy Score: {component}"
-    return (0 if needle in normalized else 1, name, path, match)
+    return _SearchCard(match, names, details)
 
 
-def _form_meaning(name: str, form: MetricForm) -> str:
+def _apply_form(card: _SearchCard, form: MetricForm) -> None:
+    card.match["measurement_form"] = form.shape
+    card.match["time_basis"] = form.time_basis
+    if form.time_field:
+        card.match["time_field"] = form.time_field
+
+
+def _form_card(name: str, field: str, form: MetricForm) -> _SearchCard:
+    semantic = SEMANTICS.get((name, field))
+    meaning = semantic["meaning"] if semantic else ""
     if name == EXERCISE and form.source == "sensing_status":
-        return HEART_RATE_THRESHOLDS.get(form.value_key, (None, ""))[1]
-    return ""
+        meaning = HEART_RATE_THRESHOLDS.get(form.value_key, (None, meaning))[1]
+    match: SearchMatch = {
+        "manifest_id": name,
+        "field": field,
+        "description": meaning or None,
+        "unit": metric_unit(name, field),
+        "provenance": "observed_local_payload",
+    }
+    card = _SearchCard(match, [field, field.rsplit(".", 1)[-1]], [meaning])
+    _apply_form(card, form)
+    return card
 
 
-def _form_is_unlisted(schemas: Registry, name: str, path: str, local: set[str] | None) -> bool:
-    return (name in schemas or name in (local or set())) and not any(
-        ".".join(item.get("path", [])) == path for item in schemas.get(name, {}).get("fields", [])
+def _myotest_cards(schemas: Registry) -> list[_SearchCard]:
+    fields = {
+        ".".join(item.get("path", [])): item for item in schemas.get(EXERCISE, {}).get("fields", [])
+    }
+    result: list[_SearchCard] = []
+    for data_type, definition in myotest_value_fields().items():
+        field = myotest_field_path(data_type)
+        item = fields.get(field, {})
+        match: SearchMatch = {
+            "manifest_id": EXERCISE,
+            "field": field,
+            "display_name": definition.title,
+            "description": definition.description,
+            "unit": definition.unit,
+        }
+        result.append(
+            _SearchCard(
+                match,
+                [field, definition.title, *_document_text(item.get("titles", []))],
+                [definition.description, *_document_text(item.get("descriptions", []))],
+            )
+        )
+    return result
+
+
+def _declared_cards(
+    schemas: Registry, sources: frozenset[str]
+) -> dict[tuple[str, str], _SearchCard]:
+    cards: dict[tuple[str, str], _SearchCard] = {}
+    for name, schema in schemas.items():
+        for item in schema.get("fields", []):
+            field = ".".join(item.get("path", []))
+            if field and not myotest_field(name, field):
+                cards[name, field] = _field_card(name, item, field)
+    for (name, field), semantic in SEMANTICS.items():
+        if name in sources and semantic.get("enum") and (name, field) not in cards:
+            cards[name, field] = _field_card(name, {}, field)
+    return cards
+
+
+def _registry_cards(schemas: Registry, local: frozenset[str]) -> list[_SearchCard]:
+    sources = local.union(schemas)
+    cards = _declared_cards(schemas, sources)
+    for key, form in {**DESCRIBED_FORMS, **FORMS}.items():
+        if key in cards:
+            _apply_form(cards[key], form)
+        elif key[0] in sources:
+            cards[key] = _form_card(*key, form)
+    cards.update(
+        ((card.match["manifest_id"], card.match["field"]), card) for card in _myotest_cards(schemas)
+    )
+    return list(cards.values())
+
+
+def _interval_duration_cards(dataset: SqlDataset) -> list[_SearchCard]:
+    cards: list[_SearchCard] = []
+    if dataset.source != "interval" or not any(
+        col.name == "duration_ms" for col in dataset.columns
+    ):
+        return cards
+    topic = dataset.manifest_id.rsplit(".", 1)[-1].removesuffix("_stage")
+    for column in dataset.columns:
+        for code, label in (column.enum or {}).items():
+            title = f"{label} {topic} duration"
+            match: SearchMatch = {
+                "manifest_id": dataset.manifest_id,
+                "field": column.source_path or column.name,
+                "display_name": title,
+                "description": "Duration of each interval in this category",
+                "unit": "ms",
+                "measurement_form": "intervals",
+                "time_basis": dataset.time_axis,
+                "sql": {
+                    "table": dataset.name,
+                    "column": "duration_ms",
+                    "filter_column": column.name,
+                    "filter_value": code,
+                },
+            }
+            cards.append(_SearchCard(match, [title], [dataset.name, "duration_ms"]))
+    return cards
+
+
+def _search_cards(schemas: Registry, sources: SearchSources) -> list[_SearchCard]:
+    cards = _registry_cards(schemas, sources.local)
+    by_field = {(card.match["manifest_id"], card.match["field"]): card for card in cards}
+    for dataset in build_sql_datasets(schemas, set(sources.sql)).values():
+        if dataset.source == "raw_record":
+            continue
+        for column in dataset.columns:
+            key = (dataset.manifest_id, column.source_path or column.name)
+            if (card := by_field.get(key)) is None:
+                continue
+            card.details.extend((dataset.name, column.name, column.meaning or ""))
+            card.details.extend((column.enum or {}).values())
+            card.match.setdefault("sql", {"table": dataset.name, "column": column.name})
+        cards.extend(_interval_duration_cards(dataset))
+    return cards
+
+
+def _term_key(value: str) -> str:
+    return " ".join(sorted(set(normalize(value).split())))
+
+
+def _index_row(card: _SearchCard, schema: RegistrySchema) -> tuple[str, str, str, str]:
+    match = card.match
+    group = group_for(match["manifest_id"])
+    match["group"] = group
+    aliases = [*card.names, match.get("display_name", ""), match["manifest_id"]]
+    context = [
+        group,
+        *_document_text(schema.get("titles", [])),
+        match.get("unit") or "",
+        match.get("measurement_form", ""),
+        match.get("time_basis", ""),
+        match.get("time_field", ""),
+    ]
+    return (
+        "\n".join(sorted({_term_key(alias) for alias in aliases if alias})),
+        normalize(" ".join(aliases)),
+        normalize(" ".join(context)),
+        normalize(" ".join(card.details)),
     )
 
 
-def _form_matches(schemas: Registry, needle: str, local: set[str] | None) -> list[_SearchRow]:
-    matches: list[_SearchRow] = []
-    for (name, path), form in {**DESCRIBED_FORMS, **FORMS}.items():
-        if not _form_is_unlisted(schemas, name, path, local):
-            continue
-        meaning = _form_meaning(name, form)
-        if needle in normalize(name) or needle in normalize(path) or needle in normalize(meaning):
-            matches.append(
-                (
-                    0 if needle in (normalize(name), normalize(path)) else 1,
-                    name,
-                    path,
-                    {
-                        "manifest_id": name,
-                        "field": path,
-                        "description": meaning or None,
-                        "unit": form.unit,
-                        "measurement_form": form.shape,
-                        "provenance": "observed_local_payload",
-                    },
-                )
-            )
-    return matches
+def _rank_cards(cards: list[_SearchCard], schemas: Registry, terms: str) -> list[int]:
+    expression = " AND ".join(f'"{word}"' for word in terms.split())
+    with closing(sqlite3.connect(":memory:")) as index:
+        index.execute(
+            "CREATE VIRTUAL TABLE cards USING fts5(exact UNINDEXED, name, context, details)"
+        )
+        index.executemany(
+            "INSERT INTO cards VALUES (?, ?, ?, ?)",
+            (_index_row(card, schemas.get(card.match["manifest_id"], {})) for card in cards),
+        )
+        rows = index.execute(
+            """
+            SELECT rowid FROM cards WHERE cards MATCH ?
+            ORDER BY instr(char(10) || exact || char(10), char(10) || ? || char(10)) > 0 DESC,
+                     bm25(cards, 0, 5, 1, 1), rowid
+            """,
+            (expression, terms),
+        )
+        return [row[0] - 1 for row in cast("list[tuple[int]]", rows.fetchall())]
 
 
-def _myotest_matches(schemas: Registry, needle: str) -> list[_SearchRow]:
-    matches: list[_SearchRow] = []
-    for data_type, definition in myotest_value_fields().items():
-        path = myotest_field_path(data_type)
-        texts = [EXERCISE, path, definition.title, definition.description]
-        for item in schemas.get(EXERCISE, {}).get("fields", []):
-            if ".".join(item.get("path", [])) == path:
-                texts.extend(
-                    d.get("text", "") for d in item.get("descriptions", []) + item.get("titles", [])
-                )
-        normalized = [normalize(text) for text in texts]
-        if any(needle in text for text in normalized):
-            matches.append(
-                (
-                    0 if needle in normalized else 1,
-                    EXERCISE,
-                    path,
-                    {
-                        "manifest_id": EXERCISE,
-                        "field": path,
-                        "display_name": definition.title,
-                        "description": definition.description,
-                        "unit": definition.unit,
-                    },
-                )
-            )
-    return matches
-
-
-# Catalog callers supply pagination and the optional local-manifest filter independently.
 def search(
     schemas: Registry,
     status: str,
     query: str,
     pagination: tuple[int, int],
-    local: set[str] | None = None,
+    sources: SearchSources = _NO_SEARCH_SOURCES,
 ) -> SearchResult:
     limit, offset = pagination
-    needle = normalize(query)
-    if not needle:
+    terms = _term_key(query)
+    if not terms:
         raise UsageError("query cannot be blank")
-    matches = _schema_matches(schemas, needle)
-    matches.extend(_form_matches(schemas, needle, local))
-    matches.extend(_myotest_matches(schemas, needle))
-    matches.sort(key=lambda row: row[:3])
+    cards = _search_cards(schemas, sources)
+    cards.sort(key=lambda card: (card.match["manifest_id"], card.match["field"], card.names))
+    matches = _rank_cards(cards, schemas, terms)
     return {
         "query": query,
-        "matches": [row[3] for row in matches[offset : offset + limit]],
+        "matches": [cards[i].match for i in matches[offset : offset + limit]],
         "total": len(matches),
         "offset": offset,
         "limit": limit,

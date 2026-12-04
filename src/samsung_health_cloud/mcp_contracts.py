@@ -154,7 +154,7 @@ class ToolContracts:
         # 3. inventory
         self._register_tool(
             name="inventory",
-            description="Discover Samsung Health metric groups and searchable fields. Inspect definitions, local data availability, and record coverage.",
+            description="Discover Samsung Health metrics by group or search their cards by words in any order. Inspect definitions, local data availability, and record coverage.",
             input_schema={
                 "type": "object",
                 "properties": {

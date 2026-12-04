@@ -122,6 +122,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "159ce60c80c47d6b10934720f36f1dbbfdf8788c9af14c50d3d4cc65fa1f7a36",
+      "count": 1,
+      "reason": "The status/types/inventory and analyze/summary/sync status registration blocks declare different input contracts and handlers. The updated inventory description shifts the previously reviewed match."
+    },
+    {
+      "detector": "jscpd",
       "identity": "1606797480a9730b52fcc7b69b3b796fcc59c539a8d6e97c3f6111f038daecbf",
       "count": 1,
       "reason": "The windows overlap the same exception declarations. Each type represents a different failure and supports existing catches and error reporting."
@@ -131,12 +137,6 @@
       "identity": "168fc1bd8caf38f5d9039a07a18da3e83a3bfd1b1158158f93f094f401db4412",
       "count": 1,
       "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs exercise.duration, exercise.distance, exercise.calorie. These name separate metrics/fields on their respective records."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "18f7d2d428bf1724b593175e29448afdfc1f449d5285954fab43153bd14d9bba",
-      "count": 1,
-      "reason": "Different semantic-map keys: sleep.sleep_efficiency_with_latency, sleep_stage.start_time, sleep_stage.end_time vs heart_rate.comment, oxygen_saturation.start_time, oxygen_saturation.end_time. These name separate metrics/fields on their respective records."
     },
     {
       "detector": "jscpd",
@@ -179,6 +179,12 @@
       "identity": "36027cca426b850887df85d17479563d69514c5c490d8fbc422f88fbf28dd8cf",
       "count": 1,
       "reason": "Different semantic-map keys: heart_rate.start_time, heart_rate.end_time, heart_rate.heart_rate vs oxygen_saturation.start_time, oxygen_saturation.end_time, oxygen_saturation.spo2. These name separate metrics/fields on their respective records."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "3d0d9db0b8c6ec9f8525d74238d0493409b5890bd85d317ccb5119ebb0e21876",
+      "count": 1,
+      "reason": "Separate semantic-map entries for sleep stage timestamps, offset and sleep ID versus exercise timestamps, duration and distance. These document different Samsung fields."
     },
     {
       "detector": "jscpd",
@@ -281,12 +287,6 @@
       "identity": "57778051d17a83d8f3387d405ca80f69ab2e6dd63f6c40b224e01e4c58a1a841",
       "count": 1,
       "reason": "Both ranges are slices of one sleep calculation metadata mapping, and repeated keys/formulas for stage coverage, awake/REM block counts, heart-rate, and oxygen metrics are literally shared catalog content. Detector windows overlap within the same dictionary rather than separate implementations."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "58c070ab86622960be7007635774581d962e3b7503b42437b5e19f816c4e04dd",
-      "count": 1,
-      "reason": "The registration blocks declare distinct MCP tools (`status`, `types`, `inventory`) with different handlers and schemas. Repeated `_register_tool` structure is the tool registry's per-tool declarative format."
     },
     {
       "detector": "jscpd",
@@ -422,12 +422,6 @@
     },
     {
       "detector": "jscpd",
-      "identity": "84ab2298c949e144834e300807fee33d1401ee90279a7c8a2480921275e544cd",
-      "count": 1,
-      "reason": "Different semantic-map keys: heart_rate.binning_data, heart_rate.comment, oxygen_saturation.start_time vs oxygen_saturation.comment, exercise.start_time, exercise.end_time. These name separate metrics/fields on their respective records."
-    },
-    {
-      "detector": "jscpd",
       "identity": "85c05277fb23a2471a7f4acfab957e773cfea06a4cad7301fcd2a28bf6a1ed4e",
       "count": 1,
       "reason": "Sleep output formulas for awake/REM detection differ from MCP tool parameter schema for period/latest. Output calculation metadata and input validation have separate responsibilities."
@@ -440,6 +434,12 @@
     },
     {
       "detector": "jscpd",
+      "identity": "8615d9a9ff80a8e1630775c34c99b9e38654466562a27983dadc01cf8a161430",
+      "count": 1,
+      "reason": "Separate semantic-map entries for sleep stage timestamps and offset versus oxygen saturation measurement timestamps and SpO2. These document different Samsung fields."
+    },
+    {
+      "detector": "jscpd",
       "identity": "874b39284ebde7191262f3bb0fc790331718f0613f031c2c114ff05adcde78d2",
       "count": 1,
       "reason": "`_string_maps` and `_fields` each check a list and validate every element with a per-item validator, but item contracts differ (string maps versus metric fields), so the common list-validation form is not duplicated domain responsibility."
@@ -449,12 +449,6 @@
       "identity": "8b37117b88faed2b17f21607e773c68e82b8a39db155ddd875ba7aa1d2d7d407",
       "count": 1,
       "reason": "Both ranges return adjacent health-refresh/cloud credential presence and expiry metadata from the same auth state and timestamp. This is one account-status response construction responsibility, and the overlap at lines 179-185 reflects detector windowing of one continuous dictionary literal."
-    },
-    {
-      "detector": "jscpd",
-      "identity": "8dcd52d1be6fdf02a343ff2aea13afb73036a21e0601e7ea8c34649c50ffd3f1",
-      "count": 1,
-      "reason": "The status/types and analysis/summary/sync status registration blocks define different MCP schemas and handlers. Repeated contract structure is required per tool."
     },
     {
       "detector": "jscpd",
@@ -494,9 +488,9 @@
     },
     {
       "detector": "jscpd",
-      "identity": "a022bb9646124555c7a3452df32539ea4a4ad0688c7fac84eabed40565b94fde",
+      "identity": "9c1bbac41ae4644e0e4e7482bab236f0ae8b114ce60b8dbe094859352a6c2001",
       "count": 1,
-      "reason": "Different semantic-map keys: sleep_stage.start_time, sleep_stage.end_time, sleep_stage.time_offset vs exercise.start_time, exercise.end_time, exercise.duration. These name separate metrics/fields on their respective records."
+      "reason": "The status/types and inventory blocks declare different MCP tools, schemas, and handlers using the same registration API. The updated inventory description shifts the previously reviewed match."
     },
     {
       "detector": "jscpd",

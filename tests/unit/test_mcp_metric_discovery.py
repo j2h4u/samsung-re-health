@@ -213,6 +213,11 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     ]
     matches = _object(call("inventory", {"query": " BODY-fat "}))["matches"]
     assert _object(call("inventory", {"query": "Body—Fat"}))["matches"] == matches
+    assert _object(call("inventory", {"query": "fat body"}))["matches"] == matches
+    assert _object(call("inventory", {"query": "percent fat body", "limit": 1}))["total"] == 1
+    second = call("inventory", {"query": "fat body", "limit": 1, "offset": 1})
+    assert _object(second)["matches"] == _array(matches)[1:2]
+    assert _object(call("inventory", {"query": 'absent" OR fat'}))["matches"] == []
     assert (
         _object(_array(matches)[0])["manifest_id"] == WEIGHT
         and _object(_array(matches)[0])["field"] == "body_fat"
@@ -272,6 +277,55 @@ def test_discovery_and_selected_records(tmp_path: pathlib.Path):
     discovery = _object(_object(call("inventory", {}))["discovery"])
     assert discovery["registry"] == "unavailable"
     assert discovery["classification_complete"] is False
+
+
+def test_inventory_search_finds_category_duration_and_resting_tag(tmp_path: pathlib.Path):
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+
+    result = invoke_tool(server, "inventory", {"query": "duration deep sleep", "limit": 1})
+    duration = _object(_array(_object(result["data"])["matches"])[0])
+    assert duration["unit"] == "ms"
+    assert duration["sql"] == {
+        "table": "com_samsung_health_sleep_stage_intervals",
+        "column": "duration_ms",
+        "filter_column": "stage",
+        "filter_value": 40003,
+    }
+
+    result = invoke_tool(server, "inventory", {"query": "daily resting heart rate", "limit": 1})
+    resting = _object(_array(_object(result["data"])["matches"])[0])
+    assert (resting["manifest_id"], resting["field"]) == ("com.samsung.health.heart_rate", "tag_id")
+    detail = invoke_tool(
+        server, "inventory", {"manifest_id": resting["manifest_id"], "field": resting["field"]}
+    )
+    assert _object(_object(detail["data"])["documented_semantics"])["enum"] == {
+        "21301": "Resting",
+        "21311": "Automatic resting",
+        "21313": "Continuous",
+        "21316": "Daily resting",
+    }
+
+
+def test_inventory_search_lands_on_intraday_recovery(tmp_path: pathlib.Path):
+    path = tmp_path / "cache.sqlite3"
+    with closing(HealthCache(path)._connect()) as db, db:
+        db.execute(
+            "INSERT INTO manifests VALUES (?, 1, 1, '')", ("com.samsung.shealth.training_load",)
+        )
+    server = create_mcp_server(HealthConfig(cache_path=path), allow_records=True)
+    result = invoke_tool(server, "inventory", {"query": "recovery time intraday", "limit": 1})
+    card = _object(_array(_object(result["data"])["matches"])[0])
+    assert (card["field"], card["time_field"], card["unit"]) == (
+        "binning_data.recovery_time",
+        "time_in_millis",
+        "min",
+    )
+    assert card["sql"] == {
+        "table": "com_samsung_shealth_training_load_binning_data_points_time_in_millis",
+        "column": "recovery_time",
+    }
 
 
 def test_inventory_taxonomy_covers_published_schemas(
@@ -740,6 +794,7 @@ def test_daily_cardio_load_is_indexed_by_its_own_timestamp(tmp_path: pathlib.Pat
     assert {_object(match)["field"] for match in _array(found)} == {
         "accumulated_training_load",
         "recovery_time",
+        "time",
     }
     detail = call("inventory", {"manifest_id": manifest, "field": "recovery_time"})
     assert (

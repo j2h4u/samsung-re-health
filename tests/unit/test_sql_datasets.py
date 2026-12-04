@@ -1666,7 +1666,12 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
 
 
 def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path):
-    from samsung_health_cloud.metric_discovery import field_detail, measurement_forms, search
+    from samsung_health_cloud.metric_discovery import (
+        SearchSources,
+        field_detail,
+        measurement_forms,
+        search,
+    )
 
     cache, path, _ = setup_cache(tmp_path)
     t = 1704067200000
@@ -1720,11 +1725,15 @@ def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path
     assert any(item["field"] == field for item in measurement_forms(EXERCISE, True))
     assert any(
         item.get("field") == field
-        for item in search({}, "available", field, (20, 0), {EXERCISE})["matches"]
+        for item in search({}, "available", field, (20, 0), SearchSources(frozenset({EXERCISE})))[
+            "matches"
+        ]
     )
     assert any(
         item.get("field") == field
-        for item in search({}, "available", "anaerobic threshold", (20, 0), {EXERCISE})["matches"]
+        for item in search(
+            {}, "available", "anaerobic threshold", (20, 0), SearchSources(frozenset({EXERCISE}))
+        )["matches"]
     )
     detail = field_detail({}, EXERCISE, field, (False, True, True, True, False))
     assert detail["unit"] == "bpm"
