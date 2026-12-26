@@ -8,7 +8,7 @@
     ],
     "tools": {
       "pyscn": {
-        "version": "1.33.2",
+        "version": "1.34.0",
         "min_lines": 8,
         "min_nodes": 20,
         "max_edit_distance": 50,
@@ -43,7 +43,7 @@
         ]
       },
       "jscpd": {
-        "version": "5.4.3",
+        "version": "5.4.4",
         "minTokens": 50,
         "minLines": 5,
         "maxLines": 1000000,
@@ -929,6 +929,30 @@
       "identity": "feb6a86b7557e4b6d7a437d625bc99909ec4b344f45686ff6556c1573a6ea679",
       "count": 1,
       "reason": "A single scheduler run and a snapshot of the overall schedule are separate data records. Their field declarations share syntax and contain no duplicate operations."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "02f4f247a6eb5ab21cd56845e83762cc17d0da34d4721013eabdbf26e394f82d",
+      "count": 1,
+      "reason": "One schema table (sql_schema.py): the two spans are slices of the same column list overlapping by three of five lines — jscpd 5.4.4 pairs a slice of one literal with its neighbour; no column is written twice."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "3123a1eb6cabdf09f1781d3d1fd67661d981ed69feeb7fa58663a8422b926419",
+      "count": 1,
+      "reason": "One dict literal (cache.py, the counts of a sync): the spans overlap by four of five lines — a slice of one literal paired with its neighbour by jscpd 5.4.4; nothing is written twice."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "3a2beccb7c0fe0a287c8f4cd6e024ec25c3964bf9366783b390ffd40f6334439",
+      "count": 1,
+      "reason": "One column list (relative_rows.py): the spans overlap by four of five lines — a slice of one literal paired with its neighbour by jscpd 5.4.4; nothing is written twice."
+    },
+    {
+      "detector": "jscpd",
+      "identity": "7cc2a05a9279fddad170dd2025fd99c9146f90c9489a919bd84f6549d4af2c57",
+      "count": 1,
+      "reason": "The wheel smoke calls two safe tools one after another — types, then status — in the same four steps: call, require no error, read the content, parse; the tool, its id and what is read of the answer differ."
     }
   ]
 }
