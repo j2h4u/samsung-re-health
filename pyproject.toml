@@ -20,7 +20,7 @@ classifiers = [
 dependencies = [
     "cryptography>=43.0",
     "defusedxml>=0.7.1",
-    "httpx>=0.27,<0.29",
+    "httpx>=0.27,<0.30",
     "platformdirs>=4.0",
     "tzdata>=2025.2",
 ]
@@ -160,10 +160,10 @@ qa = [
     "basedpyright>=1.39.10",
     "deptry>=0.25.1",
     "import-linter>=2.13",
-    "jscpd==5.4.3",
+    "jscpd==5.4.4",
     "mutmut>=3.8.0",
     "pip-audit>=2.10.1",
-    "pyscn==1.33.2",
+    "pyscn==1.34.0",
     "pytest-cov>=7",
     "pytest-xdist>=3.8.0",
     "radon>=6.0.1",
