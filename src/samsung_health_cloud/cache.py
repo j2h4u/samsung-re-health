@@ -500,10 +500,10 @@ class HealthCache:
         with closing(self._connect()) as db, db:
             written = self._upsert_documents(db, manifest_id, documents)
             deleted = 0
-            for document_id in deleted_ids:
+            for deleted_id in deleted_ids:
                 deleted += db.execute(
                     "DELETE FROM documents WHERE manifest_id = ? AND document_id = ?",
-                    (manifest_id, document_id),
+                    (manifest_id, deleted_id),
                 ).rowcount
             db.execute(
                 "INSERT OR REPLACE INTO sync_checkpoints VALUES (?, ?, ?)",
