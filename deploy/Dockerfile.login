@@ -1,4 +1,4 @@
-FROM ghcr.io/j2h4u/playwright-chromium-runtime:pw-1.65.2
+FROM ghcr.io/j2h4u/playwright-chromium-runtime:pw-1.66.1
 
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" \
