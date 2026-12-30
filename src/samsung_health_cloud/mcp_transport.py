@@ -23,6 +23,15 @@ if TYPE_CHECKING:
     from .mcp_tools import SamsungHealthMcpServer
 
 
+INSTRUCTIONS = (
+    "The user's own Samsung Health data, copied from Samsung Cloud to a local store: sleep, steps, "
+    "heart rate, exercise, weight and more. Start with summary for a day, analyze for sleep, activity "
+    "or exercise over a period, and inventory to find any other metric, then query to read it with "
+    "SQL. Answers come from the local copy: check sync_status before judging recent days, and use "
+    "refresh=true there to update it. Nothing here changes the Samsung account."
+)
+
+
 def _call_remote_tool(
     backend_socket: str,
     _server: SamsungHealthMcpServer,
@@ -167,6 +176,7 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
     return Server(
         "samsung-re-health",
         version=version("samsung-re-health"),
+        instructions=INSTRUCTIONS,
         on_list_tools=handle_list_tools,
         on_call_tool=handle_call_tool,
     )

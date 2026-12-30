@@ -385,6 +385,7 @@ def _check_stdio_handshake(proc: subprocess.Popen[str]) -> None:
     )
     assert _object(init_resp["serverInfo"])["name"] == "samsung-re-health"
     assert _object(init_resp["serverInfo"])["version"] == "0.7.2"
+    assert "Samsung Health" in cast(str, init_resp["instructions"])
 
     # Notification
     proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
