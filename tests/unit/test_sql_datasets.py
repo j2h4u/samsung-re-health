@@ -190,7 +190,7 @@ def test_catalog_and_grouped_points(tmp_path: pathlib.Path):
     )
     datasets = sql_datasets(cache, path)
     scalar = next(ds for ds in datasets.values() if ds.manifest_id == daily)
-    assert [c.name for c in scalar.columns] == ["record_id", "day", "total_score"]
+    assert [c.name for c in scalar.payload_columns] == ["record_id", "day", "total_score"]
     selected = (datasets["stress_points"], datasets["exercise_points"])
     with dataset_rows(
         cache,
@@ -242,7 +242,7 @@ def test_daily_uses_calendar_dates_in_negative_zone_and_readonly_snapshot(tmp_pa
         cache.upsert_documents(
             daily, [{"data": {"datauuid": "b", "day_time": day, "total_score": 90}}]
         )
-        assert [row[1:] for row in rows[dataset.name]] == [("2024-01-01", 80)]
+        assert [row[1:3] for row in rows[dataset.name]] == [("2024-01-01", 80)]
 
 
 def test_unreadable_and_budget(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
@@ -641,7 +641,7 @@ def test_sql_only_fields_and_stress_event_interval(tmp_path: pathlib.Path):
             "com_samsung_shealth_alerted_stress_intervals",
         )
     )
-    assert {c.name for c in selected[1].columns} == {
+    assert {c.name for c in selected[1].payload_columns} == {
         "record_id",
         "time_ms",
         "day",
@@ -720,10 +720,10 @@ def test_exercise_zone_settings_preserve_activity_type(tmp_path: pathlib.Path):
         ),
     ) as rows:
         result = list(rows[dataset.name])
-    running = next(row for row in result if row[-1] == 2)
-    unknown = next(row for row in result if row[-1] == 99)
-    assert running[3:] == ("1002", 1, 2)
-    assert unknown[3:] == (None, None, 99)
+    running = next(row for row in result if row[5] == 2)
+    unknown = next(row for row in result if row[5] == 99)
+    assert running[3:6] == ("1002", 1, 2)
+    assert unknown[3:6] == (None, None, 99)
     assert any(row[3] == "01002" for row in result)
     assert "workout_id" not in {c.name for c in dataset.columns}
 
@@ -834,9 +834,9 @@ def test_document_projections_use_source_clocks_and_hide_private_payloads(tmp_pa
     ) as rows:
         coaching_row = next(iter(rows["sleep_coaching_sessions"]))
     assert best_row[1:6] == (day + 100, "2024-01-01", 2, 3, 42)
-    assert photo_row[1] == best_row[-1] and photo_row[2:] == (day + 200, "2024-01-01", 1)
-    assert coaching_row[1:] == ("2024-01-01", "2024-01-02", 1, 4, None, None, None, None)
-    assert mood_row[3:] == (2, 1)
+    assert photo_row[1] == best_row[6] and photo_row[2:5] == (day + 200, "2024-01-01", 1)
+    assert coaching_row[1:9] == ("2024-01-01", "2024-01-02", 1, 4, None, None, None, None)
+    assert mood_row[3:5] == (2, 1)
     assert all(
         secret not in str((best_row, photo_row, mood_row))
         for secret in (
@@ -911,7 +911,10 @@ def test_sleep_coaching_missions_join_by_session_day_with_structured_answers(
         results = list(rows[missions.name])
     assert len(results) == 2
     assert all(row[1:6] == (session[0], "2024-01-02", 1, "SP_SVY_01", 1) for row in results)
-    assert {row[-1] for row in results} == {None, '["SP_SVY1_ANS_02"]'}
+    assert {row[len(missions.payload_columns) - 1] for row in results} == {
+        None,
+        '["SP_SVY1_ANS_02"]',
+    }
     assert "private-session" not in str(results)
 
 
@@ -969,7 +972,7 @@ def test_fitness_mission_uses_source_week_and_local_day(tmp_path: pathlib.Path):
             unreadable={},
         ),
     ) as rows:
-        assert sorted(row[1:] for row in rows[table.name]) == [
+        assert sorted(row[1:5] for row in rows[table.name]) == [
             (since, "2024-01-01", 45, "W01-2024"),
             (since + 1, "2024-01-01", None, "W01-2024"),
         ]
@@ -1164,7 +1167,7 @@ def test_calorie_components_preserve_zero_and_samsung_day(tmp_path: pathlib.Path
         ],
     )
     table = sql_datasets(cache, path)["com_samsung_shealth_calories_burned_scalars"]
-    assert all(c.unit == "kcal" for c in table.columns[2:])
+    assert all(c.unit == "kcal" for c in table.payload_columns[2:])
     with dataset_rows(
         cache,
         (table,),
@@ -1616,7 +1619,7 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
     inventory = invoke_tool(server, "inventory", {"manifest_id": manifest})["data"]
     assert set(names) <= {table["name"] for table in items(obj(inventory)["sql_tables"])}
     assert selected[0].columns[2].source_path == "extra_data.mActivityList[]"
-    assert selected[1].columns[-1].unit == "ms"
+    assert selected[1].payload_columns[-1].unit == "ms"
     with dataset_rows(
         cache,
         selected,
@@ -1629,11 +1632,11 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
         ),
     ) as rows:
         intervals, units = (list(rows[name]) for name in names)
-    assert [row[1:] for row in intervals] == [
+    assert [row[1:6] for row in intervals] == [
         ("2024-01-01", 0, 0, 600000, 600000),
         ("2024-01-01", 3, 86399999, 86400000, 1),
     ]
-    assert [row[1:] for row in units] == [
+    assert [row[1:5] for row in units] == [
         ("2024-01-01", 0, 0, 600000),
         ("2024-01-01", 1, 85800000, 600000),
     ]
@@ -1666,7 +1669,12 @@ def test_activity_day_relative_tables_use_samsung_date_and_validate_points(tmp_p
 
 
 def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path):
-    from samsung_health_cloud.metric_discovery import field_detail, measurement_forms, search
+    from samsung_health_cloud.metric_discovery import (
+        SearchSources,
+        field_detail,
+        measurement_forms,
+        search,
+    )
 
     cache, path, _ = setup_cache(tmp_path)
     t = 1704067200000
@@ -1720,13 +1728,108 @@ def test_workout_heart_rate_thresholds_join_and_discovery(tmp_path: pathlib.Path
     assert any(item["field"] == field for item in measurement_forms(EXERCISE, True))
     assert any(
         item.get("field") == field
-        for item in search({}, "available", field, (20, 0), {EXERCISE})["matches"]
+        for item in search({}, "available", field, (20, 0), SearchSources(frozenset({EXERCISE})))[
+            "matches"
+        ]
     )
     assert any(
         item.get("field") == field
-        for item in search({}, "available", "anaerobic threshold", (20, 0), {EXERCISE})["matches"]
+        for item in search(
+            {}, "available", "anaerobic threshold", (20, 0), SearchSources(frozenset({EXERCISE}))
+        )["matches"]
     )
     detail = field_detail({}, EXERCISE, field, (False, True, True, True, False))
     assert detail["unit"] == "bpm"
     assert obj(detail["sql"])["table"] == "exercise_heart_rate_thresholds"
     assert obj(detail["documented_semantics"])["source_path"] == field
+
+
+def test_source_attribution_across_streams_and_linked_sleep(tmp_path: pathlib.Path):
+    from conftest import seed_published_catalog
+    from samsung_health_cloud.device_sources import DEVICE_PROFILE
+
+    path = tmp_path / "cache.sqlite3"
+    seed_published_catalog(path)
+    cache = HealthCache(path)
+    (path.parent / "metric-registry").mkdir()
+    (path.parent / "metric-registry" / "registry.json").write_text(
+        '{"version":1,"schemas":{"com.samsung.health.weight":{"fields":[{"path":["body_fat"],"type":"float"}]}}}'
+    )
+    day = 1704067200000
+    phone, watch = "phone+id/", "watch-identifier"
+    cache.upsert_documents(
+        DEVICE_PROFILE,
+        [
+            {"data": {"deviceuuid": phone, "model": "SM-S911B", "name": "private-label"}},
+            {"data": {"deviceuuid": watch, "model": "SM-L350"}},
+        ],
+    )
+    cache.upsert_documents(
+        "com.samsung.health.weight",
+        [
+            {
+                "data": {
+                    "start_time": day,
+                    "body_fat": 23,
+                    "pkg_name": "com.picooc.app",
+                    "deviceuuid": phone,
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        "com.samsung.health.sleep",
+        [
+            {
+                "data": {
+                    "datauuid": "sleep",
+                    "start_time": day,
+                    "end_time": day + 3600000,
+                    "deviceuuid": watch,
+                }
+            }
+        ],
+    )
+    cache.upsert_documents(
+        "com.samsung.health.sleep_stage",
+        [
+            {
+                "data": {
+                    "sleep_id": "sleep",
+                    "start_time": day,
+                    "end_time": day + 3600000,
+                    "stage": 40003,
+                    "deviceuuid": phone,
+                    "pkg_name": "com.samsung.health",
+                    "source_pkg_name": "com.samsung.watch",
+                }
+            }
+        ],
+    )
+    datasets = sql_datasets(cache, path)
+    weight = "com_samsung_health_weight_scalars"
+    stages = "com_samsung_health_sleep_stage_intervals"
+    sessions = "com_samsung_health_sleep_intervals"
+    result = query(
+        HealthConfig(cache_path=path, timezone="UTC"),
+        sql="SELECT w.source_app_id, w.source_device_model, s.reported_source_app_id, "
+        "s.source_device_model, p.source_device_model, w.source_device_key = s.source_device_key "
+        "FROM com_samsung_health_weight_scalars w CROSS JOIN com_samsung_health_sleep_stage_intervals s "
+        "JOIN com_samsung_health_sleep_intervals p ON s.sleep_id = p.sleep_id",
+        tables=[weight, stages, sessions],
+        since="2024-01-01",
+        until="2024-01-01",
+    )
+    assert result["rows"] == [
+        ["com.picooc.app", "SM-S911B", "com.samsung.watch", "SM-S911B", "SM-L350", 1]
+    ]
+    profiles = next(ds for ds in datasets.values() if ds.manifest_id == DEVICE_PROFILE)
+    with dataset_rows(
+        cache,
+        (profiles,),
+        DatasetRowsOptions(day, day + 3600000, ZoneInfo("UTC"), time.monotonic() + 5, {}),
+    ) as rows:
+        projected = list(rows[profiles.name])
+    assert len(projected) == 2
+    assert phone not in str(projected) and watch not in str(projected)
+    assert "private-label" not in str(projected)

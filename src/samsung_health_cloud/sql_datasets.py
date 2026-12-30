@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from .cache import HealthCache
+from .device_sources import DEVICE_PROFILE, profile_models, source_columns
 from .grouped_analysis import utc_date_bounds
 from .metric_definitions import load_registry
 from .metric_forms import (
@@ -94,7 +95,7 @@ def _myotest_rows(
     check_document: Callable[[int], None],
     on_unreadable: Callable[[], None],
 ) -> Iterator[tuple[object, ...]]:
-    for document_id, start_time, points, ratings in iter_myotest_workouts(
+    for document_id, start_time, points, ratings, record in iter_myotest_workouts(
         snapshot,
         since_ms=context.start,
         until_ms=context.end,
@@ -111,13 +112,14 @@ def _myotest_rows(
             scored = ((row, row.score) for row in points)
         else:
             scored = ((row, row.overall_score) for row in ratings)
+        source = source_columns(record, context.device_models)
         for row, value in scored:
             key = (
                 EXERCISE,
                 MYOTEST_SCORE if dataset.name.endswith("points") else MYOTEST_OVERALL,
             )
             _, _, sid, code = context.classify(key, value, row.source_version)
-            yield (record_id, start_time, day, record_id, *row, sid, code)
+            yield (record_id, start_time, day, record_id, *row, sid, code, *source)
 
 
 def _needs_stress_variant(datasets: tuple[SqlDataset, ...]) -> bool:
@@ -142,30 +144,46 @@ def _ages_dataset(
     return selected
 
 
+def _raw_payload(
+    dataset: SqlDataset, record: dict[str, object], source_model: str | None
+) -> dict[str, object]:
+    if dataset.manifest_id == DEVICE_PROFILE:
+        return {
+            **{
+                field: record[field]
+                for field in ("device_group", "device_type")
+                if type(record.get(field)) is int
+            },
+            "model": source_model,
+        }
+    return project_sql_record(record, binary_fields=dataset.binary_fields)
+
+
 def _raw_records(
     snapshot: ProjectionSnapshot,
     dataset: SqlDataset,
-    window: tuple[int, int],
+    context: ProjectionContext,
     check_document: Callable[[int], None],
     unreadable: dict[str, int],
 ) -> Iterator[tuple[object, ...]]:
-    start, end = window
     for document_id, length, source_start, source_end in snapshot.raw_candidates(
-        dataset.manifest_id, since_ms=start, until_ms=end
+        dataset.manifest_id, since_ms=context.start, until_ms=context.end
     ):
         check_document(length)
         try:
             record = record_from_envelope(
                 snapshot.envelope_json(dataset.manifest_id, document_id), error="Invalid record"
             )
+            source = source_columns(record, context.device_models)
             yield (
                 opaque_id(dataset.manifest_id, document_id),
                 source_start,
                 source_end,
                 json.dumps(
-                    project_sql_record(record, binary_fields=dataset.binary_fields),
+                    _raw_payload(dataset, record, source[-1]),
                     ensure_ascii=False,
                 ),
+                *source,
             )
         except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
             unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
@@ -188,6 +206,7 @@ def _projected_records(
             session_bounds, exercise_linked = _document_links(
                 snapshot, dataset, record, (context.start, context.end), context.timezone
             )
+            source = source_columns(record, context.device_models)
             for row, variant in project_record(
                 dataset,
                 record,
@@ -196,9 +215,23 @@ def _projected_records(
             ):
                 if variant is not None:
                     variants[variant.scale_id] = variant
-                yield row
+                yield (*row, *source)
         except (ValueError, AttributeError, RecursionError, OverflowError, OSError):
             unreadable[dataset.name] = unreadable.get(dataset.name, 0) + 1
+
+
+def _cloud_profiles(
+    snapshot: ProjectionSnapshot, check_document: Callable[[int], None]
+) -> Iterator[dict[str, object]]:
+    for identifier, size in snapshot.document_candidates(
+        DEVICE_PROFILE, since_ms=0, until_ms=0, selection="all"
+    ):
+        check_document(size)
+        try:
+            envelope = snapshot.envelope_json(DEVICE_PROFILE, identifier)
+            yield record_from_envelope(envelope, error="Invalid device profile")
+        except ValueError:
+            continue
 
 
 @dataclass(frozen=True)
@@ -243,14 +276,26 @@ def dataset_rows(
             {STRESS_VARIANT.scale_id: STRESS_VARIANT} if _needs_stress_variant(datasets) else {}
         )
 
+        device_models = profile_models(_cloud_profiles(snapshot, check_document))
+
         def raw_rows(dataset: SqlDataset) -> Iterator[tuple[object, ...]]:
             start, end = (
                 utc_date_bounds(since_ms, until_ms, timezone)
                 if dataset.time_axis in ("utc_date", "utc_midnight_date")
                 else (since_ms, until_ms)
             )
+            context = ProjectionContext(
+                since_ms,
+                until_ms,
+                start,
+                end,
+                timezone,
+                registered,
+                classify,
+                device_models=device_models,
+            )
             if dataset.source == "raw_record":
-                yield from _raw_records(snapshot, dataset, (start, end), check_document, unreadable)
+                yield from _raw_records(snapshot, dataset, context, check_document, unreadable)
                 return
             if dataset.name in ("running_dynamics_points", "running_dynamics_ratings"):
 
@@ -260,16 +305,11 @@ def dataset_rows(
                 yield from _myotest_rows(
                     snapshot,
                     dataset,
-                    ProjectionContext(
-                        since_ms, until_ms, start, end, timezone, registered, classify
-                    ),
+                    context,
                     check_document,
                     on_unreadable,
                 )
                 return
-            context = ProjectionContext(
-                since_ms, until_ms, start, end, timezone, registered, classify
-            )
             yield from _projected_records(
                 snapshot, dataset, context, check_document, (unreadable, variants)
             )

@@ -63,7 +63,7 @@ def _health_reason() -> str | None:
     if not _probe(cli, "POST", "/cli", 400):
         return "cli_unavailable"
     frontend = http.client.HTTPConnection("127.0.0.1", 80, timeout=2)
-    if not _probe(frontend, "GET", "/mcp", 406):
+    if not _probe(frontend, "GET", "/mcp", 405):
         return "mcp_unavailable"
     worker_socket = os.environ.get("SAMSUNG_HEALTH_SYNC_TRIGGER_SOCKET")
     if not worker_socket:

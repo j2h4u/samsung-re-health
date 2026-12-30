@@ -41,7 +41,7 @@ def _projected_measurements(
     deadline: float,
 ) -> Iterator[tuple[date | int, object]]:
     rows = 0
-    for _, start, points, summaries in iter_myotest_workouts(
+    for _, start, points, summaries, _ in iter_myotest_workouts(
         snapshot,
         since_ms=options["since_ms"],
         until_ms=options["until_ms"],

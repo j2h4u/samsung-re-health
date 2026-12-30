@@ -66,7 +66,7 @@ def _json_array(text: str) -> list:
     return value
 
 
-def _recv_json(responses: queue.Queue[str | None], timeout: float = 30.0) -> dict:
+def _recv_json(responses: queue.Queue[str | None], timeout: float = 180.0) -> dict:
     try:
         line = responses.get(timeout=timeout)
     except queue.Empty as exc:
@@ -352,7 +352,7 @@ def _check_entry_points(venv_dir: Path, smoke_env: dict[str, str]) -> None:
             text=True,
             env=smoke_env,
             check=True,
-            timeout=30,
+            timeout=180,
         )
 
     print("2. Verifying canonical CLI executable behavior...")

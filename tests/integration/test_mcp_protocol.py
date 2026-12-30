@@ -342,11 +342,11 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     payload_status = status_res.get("data") if status_res["ok"] else status_res["error"]
     res_status = CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload_status, sort_keys=True))],
-        structuredContent=payload_status if isinstance(payload_status, dict) else None,
-        isError=not status_res["ok"],
+        structured_content=payload_status if isinstance(payload_status, dict) else None,
+        is_error=not status_res["ok"],
     )
-    assert res_status.isError is False
-    assert isinstance(res_status.structuredContent, dict)
+    assert res_status.is_error is False
+    assert isinstance(cast(object, res_status.structured_content), dict)
 
     # 2. Test list payload (types) - must not crash with Pydantic validation error
     types_res = invoke_tool(server, "types", {})
@@ -354,11 +354,11 @@ def test_mcp_call_tool_result_structured_content_contract(tmp_path: Path):
     assert isinstance(payload_types, list)
     res_types = CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload_types, sort_keys=True))],
-        structuredContent=payload_types if isinstance(payload_types, dict) else None,
-        isError=not types_res["ok"],
+        structured_content=payload_types if isinstance(payload_types, dict) else None,
+        is_error=not types_res["ok"],
     )
-    assert res_types.isError is False
-    assert res_types.structuredContent is None
+    assert res_types.is_error is False
+    assert cast(object, res_types.structured_content) is None
 
 
 def _check_stdio_handshake(proc: subprocess.Popen[str]) -> None:

@@ -561,7 +561,7 @@ SEMANTICS: dict[tuple[str, str], FieldSemantics] = {
         (CARDIO, field): cast(
             "FieldSemantics",
             {
-                "meaning": "Samsung recovery time; matches the daily record at the same timestamp",
+                "meaning": meaning,
                 "unit": "min",
                 "provenance": {
                     "status": "observed_local_payload",
@@ -570,7 +570,13 @@ SEMANTICS: dict[tuple[str, str], FieldSemantics] = {
                 },
             },
         )
-        for field in ("recovery_time", "binning_data.recovery_time")
+        for field, meaning in (
+            ("recovery_time", "Latest Samsung recovery time on the parent record"),
+            (
+                "binning_data.recovery_time",
+                "Intraday Samsung recovery time at each sample timestamp",
+            ),
+        )
     },
     (CARDIO_DAILY, "recovery_time"): _registry(
         "Samsung's estimated recovery duration on this Daily Cardio Load record", unit="min"
@@ -871,6 +877,21 @@ SEMANTICS: dict[tuple[str, str], FieldSemantics] = {
     ("com.samsung.health.heart_rate", "comment"): _official(
         "Comment for the measurement", HEART_RATE, max_length=255
     ),
+    ("com.samsung.health.heart_rate", "tag_id"): {
+        "meaning": "Heart rate measurement category. Filter tag_id for the daily resting heart rate and read heart_rate in bpm.",
+        "enum": {
+            21301: "Resting",
+            21311: "Automatic resting",
+            21313: "Continuous",
+            21316: "Daily resting",
+        },
+        "enum_exhaustive": False,
+        "provenance": {
+            "status": "apk_decompiled",
+            "source": "Samsung Health HeartRateTag, corroborated by cloud records in SHMCP-20",
+            "apk_version": "7.1.4.003",
+        },
+    },
     # Oxygen saturation. Only fields explicitly covered by Samsung are marked.
     ("com.samsung.health.oxygen_saturation", "start_time"): _official(
         "UTC measurement start", OXYGEN, unit="ms_since_epoch"

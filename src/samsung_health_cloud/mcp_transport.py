@@ -6,15 +6,17 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
+from importlib.metadata import version
 from typing import TYPE_CHECKING, cast
 
 from . import ops_journal
 from .exceptions import SamsungHealthError
-from .mcp_context import call_run_id, call_stats
+from .mcp_context import bound_call
 from .mcp_tools import create_mcp_server, invoke_tool, list_registered_tools
 
 if TYPE_CHECKING:
-    from mcp.types import CallToolRequest, ServerResult
+    from mcp.server import ServerRequestContext
+    from mcp.types import CallToolRequestParams, PaginatedRequestParams
     from starlette.applications import Starlette
     from starlette.types import Receive, Scope, Send
 
@@ -45,35 +47,62 @@ def _call_remote_tool(
         return error_envelope("internal_error", "An internal error occurred during tool execution.")
 
 
+def _argument_error(
+    server: SamsungHealthMcpServer, name: str, arguments: dict[str, object]
+) -> str | None:
+    import jsonschema
+
+    for tool in list_registered_tools(server):
+        if tool["name"] == name:
+            try:
+                jsonschema.validate(arguments, cast(dict[str, object], tool["inputSchema"]))
+            except jsonschema.ValidationError as exc:
+                return exc.message
+    return None
+
+
 def build_sdk_server(mcp_server: SamsungHealthMcpServer):
     try:
         from anyio import CancelScope, CapacityLimiter, to_thread
-        from mcp.server.lowlevel import Server
-        from mcp.types import CallToolRequest, CallToolResult, TextContent, Tool, ToolAnnotations
+        from mcp.server import Server
+        from mcp.types import (
+            CallToolResult,
+            ListToolsResult,
+            TextContent,
+            Tool,
+            ToolAnnotations,
+        )
     except ImportError as exc:
         raise SamsungHealthError("MCP support requires installation with the 'mcp' extra") from exc
 
-    official = Server("samsung-re-health", version="0.7.2")
     backend_socket = os.environ.get("SAMSUNG_HEALTH_MCP_SOCKET")
 
     sync_limiter = CapacityLimiter(1)
     query_limiter = CapacityLimiter(1)
     tool_invoker = partial(_call_remote_tool, backend_socket) if backend_socket else invoke_tool
 
-    @official.list_tools()
-    async def handle_list_tools() -> list[Tool]:
-        return [
-            Tool(
-                name=tool["name"],
-                description=tool["description"],
-                inputSchema=cast(dict[str, object], tool["inputSchema"]),
-                annotations=ToolAnnotations(**tool["annotations"]),
-            )
-            for tool in list_registered_tools(mcp_server)
-        ]
+    async def handle_list_tools(
+        _ctx: ServerRequestContext, _params: PaginatedRequestParams | None
+    ) -> ListToolsResult:
+        return ListToolsResult(
+            tools=[
+                Tool(
+                    name=tool["name"],
+                    description=tool["description"],
+                    input_schema=cast(dict[str, object], tool["inputSchema"]),
+                    annotations=ToolAnnotations.model_validate(tool["annotations"]),
+                )
+                for tool in list_registered_tools(mcp_server)
+            ]
+        )
 
-    @official.call_tool(validate_input=True)
-    async def handle_call_tool(name: str, arguments: dict[str, object]) -> CallToolResult:
+    async def call_tool(name: str, arguments: dict[str, object]) -> CallToolResult:
+        problem = _argument_error(mcp_server, name, arguments)
+        if problem is not None:
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Input validation error: {problem}")],
+                is_error=True,
+            )
         result = await to_thread.run_sync(
             tool_invoker,
             mcp_server,
@@ -88,42 +117,39 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
         payload = result.get("data") if result["ok"] else result["error"]
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
-            structuredContent=cast(dict[str, object], payload)
+            structured_content=cast(dict[str, object], payload)
             if isinstance(payload, dict)
             else None,
-            isError=not result["ok"],
+            is_error=not result["ok"],
         )
 
-    sdk_handler = official.request_handlers[CallToolRequest]
-
-    async def logged_call(req: CallToolRequest) -> ServerResult:
-        name = req.params.name
+    async def handle_call_tool(
+        _ctx: ServerRequestContext, params: CallToolRequestParams
+    ) -> CallToolResult:
+        name = params.name
+        arguments = cast(dict[str, object], params.arguments or {})
         if not mcp_server.tools.has_tool(name) or not ops_journal.configured():
-            return await sdk_handler(req)
+            return await call_tool(name, arguments)
         run_id = ops_journal.new_run_id()
-        token = call_run_id.set(run_id)
-        stats: dict[str, int] = {}
-        stats_token = call_stats.set(stats)
-        start = time.monotonic()
-        outcome = "cancelled"
-        fields: dict[str, str] = {"tool": name}
-        arguments = cast(dict[str, object], req.params.arguments or {})
-        group_by = arguments.get("group_by")
-        if (
-            name == "analyze"
-            and isinstance(group_by, str)
-            and group_by in {"day", "week", "month", "year"}
-        ):
-            fields["group_by"] = group_by
-        try:
-            result = await sdk_handler(req)
-            outcome = "error" if cast(CallToolResult, result.root).isError else "ok"
-            return result
-        except Exception:
-            outcome = "error"
-            raise
-        finally:
+        with bound_call(run_id) as stats:
+            start = time.monotonic()
+            outcome = "cancelled"
+            fields: dict[str, str] = {"tool": name}
+            group_by = arguments.get("group_by")
+            if (
+                name == "analyze"
+                and isinstance(group_by, str)
+                and group_by in {"day", "week", "month", "year"}
+            ):
+                fields["group_by"] = group_by
             try:
+                result = await call_tool(name, arguments)
+                outcome = "error" if result.is_error else "ok"
+                return result
+            except Exception:
+                outcome = "error"
+                raise
+            finally:
                 with CancelScope(shield=True):
                     await to_thread.run_sync(
                         partial(
@@ -137,12 +163,13 @@ def build_sdk_server(mcp_server: SamsungHealthMcpServer):
                             **stats,
                         )
                     )
-            finally:
-                call_stats.reset(stats_token)
-                call_run_id.reset(token)
 
-    official.request_handlers[CallToolRequest] = logged_call
-    return official
+    return Server(
+        "samsung-re-health",
+        version=version("samsung-re-health"),
+        on_list_tools=handle_list_tools,
+        on_call_tool=handle_call_tool,
+    )
 
 
 def run_stdio_server(server: SamsungHealthMcpServer | None = None) -> int:
