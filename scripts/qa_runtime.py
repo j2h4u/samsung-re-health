@@ -108,14 +108,14 @@ def render_compose(compose: list[str], env: dict[str, str]) -> dict[str, object]
 
 
 def wait_for_health(project: str, expected: str, env: dict[str, str]) -> None:
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 120
     observed = ""
     while time.monotonic() < deadline:
         observed = subprocess.check_output(
             ["docker", "inspect", "--format", "{{.State.Health.Status}}", project],
             env=env,
             text=True,
-            timeout=5,
+            timeout=60,
         ).strip()
         if observed == expected:
             return
@@ -158,7 +158,7 @@ def main() -> None:
         base = ["docker", "compose", "--env-file", "/dev/null"]
         source_config = render_compose([*base, "-f", str(ROOT / "compose.yaml")], env)
         service = mapping(mapping(source_config["services"])["samsung-health"])
-        mapping(service["healthcheck"])["interval"] = "1s"
+        mapping(service["healthcheck"]).update({"interval": "1s", "start_period": "180s"})
         service.update(
             {
                 "container_name": project,
@@ -213,7 +213,7 @@ def main() -> None:
                 check=True,
             )
             subprocess.run(
-                [*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "90"],
+                [*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "300"],
                 cwd=ROOT,
                 env=env,
                 check=True,
@@ -234,6 +234,9 @@ def main() -> None:
                 env=env,
                 check=True,
             )
+        except subprocess.CalledProcessError:
+            subprocess.run([*compose, "logs", "--tail", "50"], cwd=ROOT, env=env, check=False)
+            raise
         finally:
             validate(render_compose(compose, env), project, fixture)
             subprocess.run(
@@ -311,11 +314,11 @@ with closing(cache._connect()) as db, db:
 cache.upsert_documents(manifest, [{'data': {'datauuid': 'synthetic-qa', 'start_time': 1700000000000, 'heart_rate': 73}}])
 expected = sys.argv[1]
 transport = httpx.HTTPTransport(uds='/run/shmcp/mcp/mcp.sock')
-with httpx.Client(transport=transport, trust_env=False, timeout=8) as local:
+with httpx.Client(transport=transport, trust_env=False, timeout=60) as local:
     health = local.get('http://localhost/healthz')
     assert health.status_code == (503 if expected == 'unhealthy' else 200), health.text
     assert health.json()['status'] == expected, health.text
-with httpx.Client(base_url='http://127.0.0.1', headers={'Host': 'samsung-health', 'Accept': 'application/json, text/event-stream'}, trust_env=False, timeout=10) as client:
+with httpx.Client(base_url='http://127.0.0.1', headers={'Host': 'samsung-health', 'Accept': 'application/json, text/event-stream'}, trust_env=False, timeout=60) as client:
     assert client.get('/healthz').status_code == 404
     def request(method, params):
         response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})

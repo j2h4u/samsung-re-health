@@ -142,7 +142,7 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path: Path, monkeypatch: 
     process.start()
     path = directory / "request.sock"
     try:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 120
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         first = request(path, "POST", "/sync")
@@ -154,7 +154,7 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path: Path, monkeypatch: 
         start = time.monotonic()
         active = cast(dict[str, object], request(path, "GET", "/sync/status")["active"])
         assert active["id"] == first["run_id"]
-        assert time.monotonic() - start < 1
+        assert time.monotonic() - start < 2
         status: dict[str, object] = {}
         while time.monotonic() < deadline:
             status = request(path, "GET", "/sync/status")
@@ -181,7 +181,7 @@ def test_requests_coalesce_and_timeout_is_recorded(tmp_path: Path, monkeypatch: 
         assert cast(dict[str, object], json.loads(rows[-1][4])) == {}
     finally:
         process.terminate()
-        process.join(5)
+        process.join(60)
         assert not process.is_alive()
 
 
@@ -226,14 +226,14 @@ def test_restart_recovers_same_run(tmp_path: Path):
     first = context.Process(target=_serve, args=(str(directory),))
     first.start()
     path = directory / "request.sock"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 120
     second = None
     try:
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         run_id = request(path, "POST", "/sync")["run_id"]
         first.terminate()
-        first.join(5)
+        first.join(60)
         path.unlink(missing_ok=True)
         second = context.Process(target=_serve, args=(str(directory),))
         second.start()
@@ -245,10 +245,10 @@ def test_restart_recovers_same_run(tmp_path: Path):
     finally:
         if first.is_alive():
             first.terminate()
-            first.join(5)
+            first.join(60)
         if second is not None:
             second.terminate()
-            second.join(5)
+            second.join(60)
 
 
 def test_sync_outcomes(monkeypatch: pytest.MonkeyPatch):

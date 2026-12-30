@@ -2,12 +2,13 @@ import asyncio
 import pathlib
 from collections.abc import Callable
 from typing import TypeVar, TypeVarTuple, Unpack
+from unittest.mock import MagicMock, patch
 
 import anyio
 import pytest
 from anyio import CapacityLimiter
 from anyio.to_thread import run_sync
-from mcp.types import CallToolRequest, CallToolRequestParams, CallToolResult
+from mcp.types import CallToolRequestParams, CallToolResult
 
 from samsung_health_cloud import ops_journal
 from samsung_health_cloud.mcp_server import create_mcp_server, invoke_tool
@@ -53,21 +54,20 @@ def test_tool_and_refresh_events_are_private_and_correlated(
 def test_sdk_validation_and_cancellation_are_recorded(events: list[tuple[str, dict[str, object]]]):
     server = create_mcp_server()
     official = build_sdk_server(server)
-    handler = official.request_handlers[CallToolRequest]
+    entry = official.get_request_handler("tools/call")
+    assert entry is not None
+    handler = entry.handler
+    ctx = MagicMock()
 
     async def run():
-        invalid = CallToolRequest(
-            params=CallToolRequestParams(name="status", arguments={"secret": "value"})
-        )
-        result = await handler(invalid)
-        assert isinstance(result.root, CallToolResult)
-        assert result.root.isError
+        invalid = CallToolRequestParams(name="status", arguments={"secret": "value"})
+        result = await handler(ctx, invalid)
+        assert isinstance(result, CallToolResult)
+        assert result.is_error
         assert events[-1][1]["outcome"] == "error"
         assert "secret" not in str(events)
 
         # The wrapper retains its registered SDK handler; cancel while it waits for a worker.
-        from unittest.mock import patch
-
         original_run_sync = run_sync
 
         async def cancel_worker(
@@ -87,12 +87,12 @@ def test_sdk_validation_and_cancellation_are_recorded(events: list[tuple[str, di
                 limiter=limiter,
             )
 
-        request = CallToolRequest(params=CallToolRequestParams(name="status", arguments={}))
+        request = CallToolRequestParams(name="status", arguments={})
         with (
             patch.object(anyio.to_thread, "run_sync", cancel_worker),
             pytest.raises(asyncio.CancelledError),
         ):
-            await handler(request)
+            await handler(ctx, request)
         assert events[-1][1]["outcome"] == "cancelled"
 
     asyncio.run(run())

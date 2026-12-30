@@ -13,7 +13,7 @@ from .client import SamsungHealthClient, SamsungHealthLocalClient
 from .config import HealthConfig
 from .exceptions import SamsungHealthError, UsageError
 from .local_operations import refresh_status
-from .mcp_context import call_run_id, call_stats
+from .mcp_context import bound_call, call_run_id, call_stats
 from .mcp_contracts import ToolContracts, ToolInfo
 from .state import StateStore
 from .sync_control import connection_status
@@ -271,24 +271,20 @@ def invoke_tool(
     ):
         return server.tools.call_tool(name, arguments)
     run_id = ops_journal.new_run_id()
-    token = call_run_id.set(run_id)
-    stats: dict[str, int] = {}
-    stats_token = call_stats.set(stats)
-    start = time.monotonic()
-    outcome = "cancelled"
-    try:
-        result = server.tools.call_tool(name, arguments)
-        outcome = "ok" if result["ok"] else "error"
-        return result
-    finally:
-        ops_journal.emit(
-            "mcp",
-            "tool_call",
-            run_id=run_id,
-            outcome=outcome,
-            duration_ms=int((time.monotonic() - start) * 1000),
-            tool=name,
-            **stats,
-        )
-        call_stats.reset(stats_token)
-        call_run_id.reset(token)
+    with bound_call(run_id) as stats:
+        start = time.monotonic()
+        outcome = "cancelled"
+        try:
+            result = server.tools.call_tool(name, arguments)
+            outcome = "ok" if result["ok"] else "error"
+            return result
+        finally:
+            ops_journal.emit(
+                "mcp",
+                "tool_call",
+                run_id=run_id,
+                outcome=outcome,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                tool=name,
+                **stats,
+            )
